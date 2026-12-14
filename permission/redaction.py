@@ -9,6 +9,8 @@ never stores the original sensitive value in the redacted object.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import re
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -101,7 +103,7 @@ _SENSITIVE_VALUE_PATTERNS: tuple[re.Pattern[str], ...] = (
         r"(?i)([?&](?:api[_-]?key|apikey|key|access[_-]?token|auth[_-]?token|auth|refresh[_-]?token|id[_-]?token|token|secret|client[_-]?secret|password|passwd|pwd|credential|credentials|authorization|cookie|signature|sig|x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|x-goog-credential|code|sas|sp|se|sr)=)([^\s&#\"']+)"
     ),
     re.compile(r"(?i)(bearer\s+)([A-Za-z0-9._~+\-/=]+)"),
-    re.compile(r"(?i)(basic\s+)([A-Za-z0-9+/=]{8,})"),
+    re.compile(r"(?i)((?:\b(?:authorization|auth)\s*[:=]\s*)?\bbasic\s+)([A-Za-z0-9+/_=-]+)"),
     re.compile(r"\b(sk-[A-Za-z0-9][A-Za-z0-9._\-]{8,})\b"),
     re.compile(
         r"\b(ghp_[A-Za-z0-9_]{12,}|gho_[A-Za-z0-9_]{12,}|glpat-[A-Za-z0-9_\-]{12,}|xox[baprs]-[A-Za-z0-9\-]{12,})\b"
@@ -114,6 +116,19 @@ _SENSITIVE_VALUE_PATTERNS: tuple[re.Pattern[str], ...] = (
         re.IGNORECASE | re.DOTALL,
     ),
 )
+
+
+def _redact_basic(match: re.Match[str]) -> str:
+    """Keep prose such as Basic Medicine, not an auth header or user:pass."""
+    prefix, token = match.groups()
+    if prefix.strip().lower() == "basic" and re.fullmatch(r"[A-Z]?[a-z]{1,16}", token):
+        try:
+            decoded = base64.b64decode(token + "===")
+        except binascii.Error:
+            decoded = b""
+        if b":" not in decoded:
+            return match.group()
+    return prefix + REDACTION_PLACEHOLDER
 
 
 def _is_sensitive_key(key: Any) -> bool:
@@ -198,9 +213,7 @@ def redact_sensitive(value: Any) -> Any:
         text = _SENSITIVE_VALUE_PATTERNS[3].sub(
             lambda match: f"{match.group(1)}{REDACTION_PLACEHOLDER}", text
         )
-        text = _SENSITIVE_VALUE_PATTERNS[4].sub(
-            lambda match: f"{match.group(1)}{REDACTION_PLACEHOLDER}", text
-        )
+        text = _SENSITIVE_VALUE_PATTERNS[4].sub(_redact_basic, text)
         text = _SENSITIVE_VALUE_PATTERNS[0].sub(
             lambda match: f"{match.group(1)}{REDACTION_PLACEHOLDER}{match.group(3)}",
             text,

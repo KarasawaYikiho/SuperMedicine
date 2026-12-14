@@ -236,11 +236,18 @@ def test_changed_local_input_blocks_before_network(inputs, monkeypatch, tampered
 
 
 @pytest.mark.parametrize(
-    "member", ["outside", "other/root", f"{ROOT}/../escape", f"{ROOT}/a\\b"]
+    "member",
+    ["outside", "other/root", f"{ROOT}/../escape", f"{ROOT}/a\\b", f"{ROOT}/a\x00b"],
 )
 def test_wrong_or_unsafe_archive_layout_is_rejected(inputs, member):
     with zipfile.ZipFile(inputs["archive"], "a") as bundle:
-        bundle.writestr(member, b"fixture")
+        # Constructor normalization otherwise turns a backslash into "/" on
+        # Windows before the supposed malformed archive reaches the verifier.
+        entry = zipfile.ZipInfo()
+        entry.filename = member
+        bundle.writestr(entry, b"fixture")
+    with zipfile.ZipFile(inputs["archive"]) as bundle:
+        assert bundle.infolist()[-1].orig_filename == member
     _checksum(inputs["archive"], inputs["checksum"])
     with pytest.raises(ValueError, match="invalid release archive member"):
         verifier.verify(inputs["archive"], inputs["checksum"])

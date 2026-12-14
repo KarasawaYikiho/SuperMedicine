@@ -205,6 +205,10 @@ class LocalRAGProvider(RAGProvider):
             for doc in documents
         ):
             raise ValueError("Malformed local RAG document index")
+        # Legacy BM25 snapshots included terminal punctuation in Latin terms.
+        # Normalize them in memory as well as newly tokenized text.
+        for doc in documents:
+            doc["tokens"] = [token.rstrip(".") for token in doc["tokens"]]
         return documents
 
     def _record(
@@ -255,19 +259,30 @@ class LocalRAGProvider(RAGProvider):
         """Synchronize bibliographic edits without re-parsing or re-chunking."""
         with exclusive_writer(self._lock_file):
             documents = self._load_index()
-            found = changed = False
+            chunk_ids: set[str] = set()
+            changed = False
+            count = 0
+            expected_counts: set[int] = set()
             for doc in documents:
                 metadata = doc.get("metadata", {})
                 if metadata.get("document_id") != document_id:
                     continue
-                found = True
+                count += 1
+                chunk_ids.add(str(metadata.get("chunk_id", "")))
+                expected_counts.add(metadata.get("chunk_count", 0))
                 for key, value in (("title", title), ("doi", doi), ("pmid", pmid)):
                     if metadata.get(key) != value:
                         metadata[key] = value
                         changed = True
             if changed:
                 atomic_json_write(self._index_file, documents)
-            return found
+            # Missing legacy counts trigger a one-time rebuild on reimport.
+            # A single surviving chunk cannot stand in for the complete paper.
+            return (
+                count > 0
+                and expected_counts == {count}
+                and chunk_ids == {f"{document_id}:{index}" for index in range(count)}
+            )
 
     def remove_document(self, document_id: str) -> int:
         """Remove every chunk belonging to one logical document."""
@@ -423,7 +438,7 @@ class LocalRAGProvider(RAGProvider):
                     for index in range(max(len(part) - 1, 1))
                 )
             else:
-                tokens.append(part)
+                tokens.append(part.rstrip("."))
         return tokens
 
     @staticmethod

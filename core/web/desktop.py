@@ -11,6 +11,7 @@ import socket
 import sys
 import threading
 import time
+from contextlib import ExitStack
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -140,12 +141,16 @@ class DesktopServer:
         self.url = f"http://{host}:{self.port}"
         self._server: Any = None
         self._thread: threading.Thread | None = None
+        self._stopped = False
 
     def start(self, *, timeout: float = 10.0) -> None:
         import uvicorn
 
+        if self._stopped or self._thread is not None:
+            raise RuntimeError("Desktop server can only be started once")
         config = uvicorn.Config(
-            self.app, log_level="warning", access_log=False, log_config=None
+            self.app, log_level="warning", access_log=False, log_config=None,
+            lifespan="on",
         )
         self._server = uvicorn.Server(config)
         self._thread = threading.Thread(
@@ -158,14 +163,24 @@ class DesktopServer:
         wait_for_url(f"{self.url}/api/v1/health", timeout=timeout)
 
     def stop(self) -> None:
-        if self._server is not None:
-            self._server.should_exit = True
-        if self._thread is not None:
-            self._thread.join(timeout=5.0)
+        """Drain Uvicorn before releasing SQLite handles or removing app data."""
+        if self._stopped:
+            return
         try:
+            if self._server is not None:
+                self._server.should_exit = True
+            if self._thread is not None and self._thread.ident is not None:
+                self._thread.join(timeout=5.0)
+                if self._thread.is_alive():
+                    raise TimeoutError("Desktop backend did not stop within five seconds")
+            # A startup failure can bypass ASGI shutdown. WebRuntime.close is
+            # idempotent; use it as a backstop only after the thread has exited.
+            runtime = getattr(getattr(self.app, "state", None), "runtime", None)
+            if runtime is not None:
+                runtime.close()
+            self._stopped = True
+        finally:
             self.socket.close()
-        except OSError:
-            pass
 
 
 def webview_diagnostics() -> dict[str, Any]:
@@ -199,69 +214,68 @@ def desktop_self_test(*, timeout: float = 10.0) -> dict[str, Any]:
         "webview": bool(webview_diagnostics()["available"]),
     }
     error = ""
-    server: DesktopServer | None = None
-    operation_root: TemporaryDirectory[str] | None = None
     try:
-        frontend = frontend_directory()
-        checks["resources"] = True
-        from core.runtime_paths import RuntimePaths
-        from core.web.server import create_app
+        with ExitStack() as resources:
+            frontend = frontend_directory()
+            checks["resources"] = True
+            from core.runtime_paths import RuntimePaths
+            from core.web.server import create_app
 
-        operation_root = TemporaryDirectory(prefix="supermedicine-desktop-operations-")
-        operation_paths = RuntimePaths.resolve(
-            project_root=operation_root.name,
-            source_root=Path(__file__).resolve().parents[2],
-            environ={},
-        )
-        server = DesktopServer(create_app(paths=operation_paths))
-        server.start(timeout=timeout)
-        checks["backend"] = True
-        health = json.loads(
-            wait_for_url(f"{server.url}/api/v1/health", timeout=timeout).decode("utf-8")
-        )
-        checks["health"] = health.get("status") == "ok"
-        page = wait_for_url(f"{server.url}/", timeout=timeout).decode("utf-8")
-        checks["frontend"] = "SuperMedicine" in page and frontend.is_dir()
-        workspace_id = "desktop-self-test"
-        created = request_json(
-            f"{server.url}/api/v1/workspaces",
-            method="POST",
-            payload={"id": workspace_id, "name": "Desktop self-test"},
-        )
-        listed = request_json(f"{server.url}/api/v1/workspaces")
-        request_json(
-            f"{server.url}/api/v1/workspaces/{workspace_id}",
-            method="DELETE",
-            payload={"confirm": workspace_id},
-        )
-        remaining = request_json(f"{server.url}/api/v1/workspaces")
-        checks["operations"] = (
-            created.get("id") == workspace_id
-            and any(item.get("id") == workspace_id for item in listed)
-            and not any(item.get("id") == workspace_id for item in remaining)
-        )
-        chat = request_json(
-            f"{server.url}/api/v1/chat",
-            method="POST",
-            payload={"message": "desktop runtime self-test"},
-        )
-        chat_error = chat.get("error") if isinstance(chat, dict) else None
-        # An isolated project has no model credentials. A controlled failure
-        # proves dispatch reached the model; arbitrary failures are not a pass.
-        checks["runtime"] = (
-            chat.get("status") == "llm_configuration_error"
-            and isinstance(chat_error, dict)
-            and chat_error.get("code") == "llm_configuration_error"
-        ) or (chat.get("status") == "success" and bool(chat.get("output")))
+            operation_root = resources.enter_context(
+                TemporaryDirectory(prefix="supermedicine-desktop-operations-")
+            )
+            operation_paths = RuntimePaths.resolve(
+                project_root=operation_root,
+                source_root=Path(__file__).resolve().parents[2],
+                environ={},
+            )
+            server = DesktopServer(create_app(paths=operation_paths))
+            # ExitStack is LIFO: finish the server before TemporaryDirectory.cleanup,
+            # including on startup errors and failed checks.
+            resources.callback(server.stop)
+            server.start(timeout=timeout)
+            checks["backend"] = True
+            health = json.loads(
+                wait_for_url(f"{server.url}/api/v1/health", timeout=timeout).decode("utf-8")
+            )
+            checks["health"] = health.get("status") == "ok"
+            page = wait_for_url(f"{server.url}/", timeout=timeout).decode("utf-8")
+            checks["frontend"] = "SuperMedicine" in page and frontend.is_dir()
+            workspace_id = "desktop-self-test"
+            created = request_json(
+                f"{server.url}/api/v1/workspaces",
+                method="POST",
+                payload={"id": workspace_id, "name": "Desktop self-test"},
+            )
+            listed = request_json(f"{server.url}/api/v1/workspaces")
+            request_json(
+                f"{server.url}/api/v1/workspaces/{workspace_id}",
+                method="DELETE",
+                payload={"confirm": workspace_id},
+            )
+            remaining = request_json(f"{server.url}/api/v1/workspaces")
+            checks["operations"] = (
+                created.get("id") == workspace_id
+                and any(item.get("id") == workspace_id for item in listed)
+                and not any(item.get("id") == workspace_id for item in remaining)
+            )
+            chat = request_json(
+                f"{server.url}/api/v1/chat",
+                method="POST",
+                payload={"message": "desktop runtime self-test"},
+            )
+            chat_error = chat.get("error") if isinstance(chat, dict) else None
+            # An isolated project has no model credentials. A controlled failure
+            # proves dispatch reached the model; arbitrary failures are not a pass.
+            checks["runtime"] = (
+                chat.get("status") == "llm_configuration_error"
+                and isinstance(chat_error, dict)
+                and chat_error.get("code") == "llm_configuration_error"
+            ) or (chat.get("status") == "success" and bool(chat.get("output")))
     except Exception as exc:  # report every self-test failure in one stable payload
-        error = str(exc)
-    finally:
-        if server is not None:
-            server.stop()
-        if operation_root is not None:
-            operation_root.cleanup()
+        error = str(exc) or type(exc).__name__
     report: dict[str, Any] = {
-        "ok": all(checks.values()),
+        "ok": not error and all(checks.values()),
         "checks": checks,
         "paths": {name: str(value) for name, value in asdict(paths).items()},
         "webview": webview_diagnostics(),
@@ -290,21 +304,23 @@ def launch_desktop(*, timeout: float = 15.0) -> None:
         continuous=True,
     )
     install_log_report_streams(paths.data_dir, session=session, surface="GUI")
-    server = DesktopServer(create_app(paths=runtime_paths))
-    reason = "normal"
+    reason = "error"
     try:
-        server.start(timeout=timeout)
-        try:
-            import webview
-        except ImportError as exc:
-            raise RuntimeError(webview_diagnostics()["action"]) from exc
-        webview.create_window("SuperMedicine", server.url, min_size=(960, 640))
-        try:
-            webview.start(gui="edgechromium" if sys.platform == "win32" else None)
-        except Exception as exc:
-            reason = "error"
-            action = webview_diagnostics().get("action", "Check the desktop runtime")
-            raise RuntimeError(f"Unable to start the desktop WebView: {exc}. {action}") from exc
+        with ExitStack() as resources:
+            server = DesktopServer(create_app(paths=runtime_paths))
+            resources.callback(server.stop)
+            server.start(timeout=timeout)
+            try:
+                import webview
+            except ImportError as exc:
+                raise RuntimeError(webview_diagnostics()["action"]) from exc
+            webview.create_window("SuperMedicine", server.url, min_size=(960, 640))
+            try:
+                webview.start(gui="edgechromium" if sys.platform == "win32" else None)
+            except Exception as exc:
+                reason = "error"
+                action = webview_diagnostics().get("action", "Check the desktop runtime")
+                raise RuntimeError(f"Unable to start the desktop WebView: {exc}. {action}") from exc
+        reason = "normal"
     finally:
-        server.stop()
         stop_application_log_storage(reason=reason)

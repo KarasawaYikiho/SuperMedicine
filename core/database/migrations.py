@@ -6,9 +6,13 @@ for the SQLite database, allowing incremental schema updates.
 
 from __future__ import annotations
 
+import logging
 from typing import Any, Callable
 
 from core.database.store import Database
+
+
+logger = logging.getLogger(__name__)
 
 
 class Migration:
@@ -120,74 +124,52 @@ class MigrationManager:
         Raises:
             Exception: If any migration fails
         """
-        pending = self.get_pending()
         applied = []
-
-        for migration in pending:
-            try:
-                # Apply the migration
-                migration.up(self._db)
-
-                # Record the migration
-                self._db.execute(
-                    "INSERT INTO migrations (version, name) VALUES (?, ?)",
-                    (migration.version, migration.name)
-                )
-
+        # Lock before checking the ledger, so two fresh app processes do not
+        # attempt the same non-idempotent migration concurrently.
+        with self._db.transaction(immediate=True):
+            for migration in self.get_pending():
+                try:
+                    migration.up(self._db)
+                    self._db.execute(
+                        "INSERT INTO migrations (version, name) VALUES (?, ?)",
+                        (migration.version, migration.name),
+                    )
+                except Exception:
+                    logger.exception("Migration %s (%s) failed", migration.version, migration.name)
+                    raise
                 applied.append(migration)
-            except Exception as e:
-                # Log the failure and re-raise
-                print(f"Migration {migration.version} ({migration.name}) failed: {e}")
-                raise
-
         return applied
 
     def rollback(self, target_version: int) -> list[Migration]:
-        """Rollback migrations to target version.
-
-        Args:
-            target_version: Version to rollback to (exclusive)
-
-        Returns:
-            List of migrations that were rolled back
-
-        Raises:
-            ValueError: If migration doesn't have a down function
-        """
-        current = self.get_current_version()
-        if target_version >= current:
-            return []
-
-        # Get migrations to rollback (in reverse order)
-        to_rollback = sorted(
-            [m for m in self._migrations.values() if m.version > target_version],
-            key=lambda m: m.version,
-            reverse=True
-        )
-
+        """Atomically roll back every applied version above the target."""
         rolled_back = []
-        for migration in to_rollback:
-            if migration.down is None:
-                raise ValueError(
-                    f"Migration {migration.version} ({migration.name}) "
-                    f"does not support rollback"
-                )
-
-            try:
-                # Apply the rollback
-                migration.down(self._db)
-
-                # Remove the migration record
-                self._db.execute(
-                    "DELETE FROM migrations WHERE version = ?",
-                    (migration.version,)
-                )
-
+        with self._db.transaction(immediate=True):
+            plan: list[tuple[Migration, Callable[[Database], None]]] = []
+            for record in reversed(self.get_applied()):
+                version = record["version"]
+                if version <= target_version:
+                    break
+                migration = self._migrations.get(version)
+                if migration is None:
+                    raise ValueError(f"Applied migration {version} is not registered")
+                if migration.down is None:
+                    raise ValueError(
+                        f"Migration version {migration.version} ({migration.name}) "
+                        "does not support rollback"
+                    )
+                plan.append((migration, migration.down))
+            for migration, down in plan:
+                try:
+                    down(self._db)
+                    self._db.execute(
+                        "DELETE FROM migrations WHERE version = ?",
+                        (migration.version,),
+                    )
+                except Exception:
+                    logger.exception("Rollback of migration %s failed", migration.version)
+                    raise
                 rolled_back.append(migration)
-            except Exception as e:
-                print(f"Rollback of migration {migration.version} failed: {e}")
-                raise
-
         return rolled_back
 
 

@@ -112,3 +112,13 @@ test("only a confirmed index state warrants a searchable notice", () => {
   expect(importNotice({ index_status: "not_indexed" })).toContain("仅保存元数据")
   expect(importNotice({})).toContain("索引状态未知")
 })
+
+test("research titles survive redaction but auth strings and display controls do not", async () => {
+  const { safeAnswer, safeUiText } = await import("../ui_safety.ts")
+  for (const render of [safeAnswer, safeUiText]) {
+    expect(render("Basic Medicine and Basic science")).toBe("Basic Medicine and Basic science")
+    expect(render("Basic dXNlcjpwYXNz")).not.toContain("dXNlcjpwYXNz")
+    expect(render("Authorization: Basic password")).not.toContain("password")
+    expect(render("A\u202eB\u009bC")).not.toMatch(/[\u202e\u009b]/)
+  }
+})

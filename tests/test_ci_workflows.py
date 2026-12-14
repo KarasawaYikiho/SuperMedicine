@@ -162,3 +162,34 @@ def test_release_jobs_form_a_validate_build_verify_publish_chain() -> None:
         "validate-tag",
         "verify-artifacts",
     }
+
+
+def test_ordinary_ci_runs_on_default_branch_and_allows_read_only_dispatch() -> None:
+    for name in ("ci.yml", "opentui.yml", "package-smoke.yml"):
+        workflow = load_workflow(name)
+        assert "workflow_dispatch" in workflow["on"]
+        assert workflow["on"]["push"] == {"branches": ["master", "main"]}
+        assert workflow["permissions"]["contents"] == "read"
+    for name in ("ci.yml", "_reusable-python.yml"):
+        for job in load_workflow(name)["jobs"].values():
+            for step in job.get("steps", []):
+                script = step.get("run", "")
+                if step.get("shell") == "pwsh" and script.count("python ") > 1:
+                    assert "$PSNativeCommandUseErrorActionPreference = $true" in script
+
+
+def test_windows_smoke_verifies_zip_before_extracting_and_waits_for_gui() -> None:
+    package = load_workflow("_reusable-windows-package.yml")
+    steps = package["jobs"]["packaging-smoke"]["steps"]
+    scripts = [step.get("run", "") for step in steps]
+    verify = next(i for i, script in enumerate(scripts) if "verify_release_artifacts.py" in script)
+    extract = next(i for i, script in enumerate(scripts) if "Expand-Archive" in script)
+    upload = next(i for i, step in enumerate(steps) if step.get("id") == "upload")
+    assert verify < extract < upload
+    assert "--sha $env:SOURCE_SHA" in scripts[verify]
+    assert steps[verify]["env"]["SOURCE_SHA"] == "${{ inputs.source-sha || github.sha }}"
+    assert "$verified.root" in scripts[extract]
+    assert "-WorkingDirectory $env:RUNNER_TEMP" in scripts[extract]
+    assert "--self-test-report" in scripts[extract]
+    assert "-Wait -PassThru" in scripts[extract] and "$process.ExitCode" in scripts[extract]
+    assert "timeout-minutes" in steps[extract]

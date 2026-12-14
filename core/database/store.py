@@ -82,7 +82,8 @@ class Database:
             db_path = Path(".supermedicine") / "data.db"
         self._db_path = Path(db_path)
         self._local = threading.local()
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
+        self._connections: set[sqlite3.Connection] = set()
 
     @property
     def path(self) -> Path:
@@ -90,27 +91,35 @@ class Database:
         return self._db_path
 
     def _get_connection(self) -> sqlite3.Connection:
-        """Get or create a thread-local connection."""
-        if not hasattr(self._local, "connection") or self._local.connection is None:
-            self._db_path.parent.mkdir(parents=True, exist_ok=True)
-            self._local.connection = sqlite3.connect(
-                str(self._db_path),
-                check_same_thread=False
-            )
-            self._local.connection.row_factory = sqlite3.Row
-            # Enable WAL mode for better concurrent read performance
-            self._local.connection.execute("PRAGMA journal_mode=WAL")
-        return self._local.connection
+        """Get or create the current thread's registered connection."""
+        with self._lock:
+            connection = getattr(self._local, "connection", None)
+            if connection is None or connection not in self._connections:
+                self._db_path.parent.mkdir(parents=True, exist_ok=True)
+                connection = sqlite3.connect(str(self._db_path), check_same_thread=False)
+                try:
+                    connection.row_factory = sqlite3.Row
+                    connection.execute("PRAGMA journal_mode=WAL")
+                except BaseException:
+                    connection.close()
+                    raise
+                self._connections.add(connection)
+                self._local.connection = connection
+            return connection
 
     def connect(self) -> None:
         """Establish database connection and create tables."""
-        conn = self._get_connection()
-        self._init_schema(conn)
+        with self._lock:
+            self._init_schema(self._get_connection())
 
     def disconnect(self) -> None:
-        """Close the database connection."""
-        if hasattr(self._local, "connection") and self._local.connection is not None:
-            self._local.connection.close()
+        """Close every registered handle after the caller stops its workers."""
+        with self._lock:
+            if getattr(self._local, "transaction_depth", 0):
+                raise RuntimeError("Cannot disconnect during an active database transaction")
+            for connection in tuple(self._connections):
+                connection.close()
+                self._connections.remove(connection)
             self._local.connection = None
 
     def _init_schema(self, conn: sqlite3.Connection) -> None:
@@ -128,13 +137,14 @@ class Database:
         Returns:
             Cursor object with results
         """
-        conn = self._get_connection()
         with self._lock:
+            conn = self._get_connection()
             if params:
                 cursor = conn.execute(sql, params)
             else:
                 cursor = conn.execute(sql)
-            conn.commit()
+            if not getattr(self._local, "transaction_depth", 0):
+                conn.commit()
             return cursor
 
     def executemany(self, sql: str, params_list: list[tuple[Any, ...]]) -> sqlite3.Cursor:
@@ -147,10 +157,11 @@ class Database:
         Returns:
             Cursor object
         """
-        conn = self._get_connection()
         with self._lock:
+            conn = self._get_connection()
             cursor = conn.executemany(sql, params_list)
-            conn.commit()
+            if not getattr(self._local, "transaction_depth", 0):
+                conn.commit()
             return cursor
 
     def fetchone(self, sql: str, params: tuple[Any, ...] | None = None) -> dict[str, Any] | None:
@@ -163,11 +174,13 @@ class Database:
         Returns:
             Dictionary of column values or None if no results
         """
-        cursor = self.execute(sql, params)
-        row = cursor.fetchone()
-        if row is None:
-            return None
-        return dict(row)
+        with self._lock:
+            cursor = self.execute(sql, params)
+            try:
+                row = cursor.fetchone()
+                return dict(row) if row is not None else None
+            finally:
+                cursor.close()
 
     def fetchall(self, sql: str, params: tuple[Any, ...] | None = None) -> list[dict[str, Any]]:
         """Execute SQL and return all rows as list of dicts.
@@ -179,28 +192,44 @@ class Database:
         Returns:
             List of dictionaries with column values
         """
-        cursor = self.execute(sql, params)
-        return [dict(row) for row in cursor.fetchall()]
+        with self._lock:
+            cursor = self.execute(sql, params)
+            try:
+                return [dict(row) for row in cursor.fetchall()]
+            finally:
+                cursor.close()
 
     @contextmanager
-    def transaction(self) -> Generator[sqlite3.Connection, None, None]:
-        """Context manager for database transactions.
+    def transaction(self, *, immediate: bool = False) -> Generator[sqlite3.Connection, None, None]:
+        """Commit atomically, including calls through the database wrapper.
 
-        Commits on success, rolls back on exception.
-
-        Usage:
-            with db.transaction() as conn:
-                conn.execute("INSERT ...")
-                conn.execute("UPDATE ...")
+        Nested scopes use SQLite savepoints. An immediate outer scope reserves
+        the write transaction before reading migration state.
         """
-        conn = self._get_connection()
         with self._lock:
+            conn = self._get_connection()
+            depth = getattr(self._local, "transaction_depth", 0)
+            savepoint = f"sm_nested_{depth}"
+            if depth:
+                conn.execute(f"SAVEPOINT {savepoint}")
+            else:
+                conn.execute("BEGIN IMMEDIATE" if immediate else "BEGIN")
+            self._local.transaction_depth = depth + 1
             try:
                 yield conn
-                conn.commit()
-            except Exception:
-                conn.rollback()
+                if depth:
+                    conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+                else:
+                    conn.commit()
+            except BaseException:
+                if depth:
+                    conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+                    conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+                else:
+                    conn.rollback()
                 raise
+            finally:
+                self._local.transaction_depth = depth
 
     def __enter__(self) -> Database:
         """Context manager entry."""

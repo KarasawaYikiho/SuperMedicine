@@ -164,3 +164,12 @@ def test_cli_formatter_redacts_plain_auth_fields():
     cli_rendered = formatter.format(record)
     assert secret not in cli_rendered
     assert "[REDACTED]" in cli_rendered
+
+
+def test_basic_authentication_keeps_research_prose_but_hides_credentials():
+    prose = "Basic Medicine, basic science and Basic principles"
+    assert redact_sensitive(prose) == prose
+    for credential in ("Basic dXNlcjpwYXNz", "Basic YTpi", "Authorization: Basic password"):
+        masked = redact_sensitive(credential)
+        assert credential.split()[-1] not in masked
+        assert "[REDACTED]" in masked

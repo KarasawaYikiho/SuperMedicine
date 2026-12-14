@@ -107,7 +107,7 @@ class PaperImporter:
         with exclusive_writer(paths.log.with_suffix(".lock")):
             now = utc_now_datetime()
             duplicate = self._duplicate_result(
-                workspace, paths, source, sha256, now, metadata
+                workspace, paths, source, source_bytes, sha256, now, metadata
             )
             if duplicate is not None:
                 return duplicate
@@ -156,6 +156,7 @@ class PaperImporter:
         workspace: WorkspaceInfo,
         paths: _ImportPaths,
         source: Path,
+        source_bytes: bytes,
         sha256: str,
         now: datetime,
         metadata: PaperMetadata | dict[str, Any] | None,
@@ -174,7 +175,23 @@ class PaperImporter:
         metadata_path, existing, reason = duplicate
         # Keep curated metadata and never index a DOI/PMID duplicate's bytes
         # under the original paper's identity. Retry only from the stored copy.
-        status, warnings = self._index_paper(workspace, existing)
+        stored = self._original(workspace, existing)
+        if not stored.exists() and sha256 == existing.sha256:
+            # Repair a lost archive only from a byte-identical input. A DOI/PMID
+            # match alone is not proof of identity and must not overwrite a copy.
+            atomic_write(stored, source_bytes)
+        try:
+            available = stored.is_file() and hashlib.sha256(stored.read_bytes()).hexdigest() == existing.sha256
+        except OSError:
+            available = False
+        if not available:
+            from core.services.rag import RAGService
+
+            RAGService.remove_workspace_document(workspace.path, str(existing.id))
+            status = "imported_with_index_error"
+            warnings = ["rag_index_failed: original missing or changed; restore the original paper"]
+        else:
+            status, warnings = self._index_paper(workspace, existing)
         self._log_duplicate_import(
             index_status=status,
             import_log_path=paths.log,

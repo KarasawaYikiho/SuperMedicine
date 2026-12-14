@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -47,7 +48,17 @@ def atomic_write(path: Path, content: bytes) -> None:
             temporary.write(content)
             temporary.flush()
             os.fsync(temporary.fileno())
-        temporary_path.replace(path)
+        # Windows readers can briefly prevent replacing their open destination.
+        # Retain the same fsynced file and the caller's writer lock while waiting;
+        # never delete the previous snapshot, even on a persistent denial.
+        for attempt in range(13):
+            try:
+                temporary_path.replace(path)
+                break
+            except OSError as exc:
+                if getattr(exc, "winerror", None) not in {5, 32, 33} or attempt == 12:
+                    raise
+                time.sleep(min(0.004 * 2**attempt, 0.1))
     finally:
         temporary_path.unlink(missing_ok=True)
 

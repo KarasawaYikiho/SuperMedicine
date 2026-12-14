@@ -132,7 +132,8 @@ class RAGService:
         return "knowledge_generation"
 
     def retrieve(
-        self, query: str, workspace_path: Path | None = None, *, local_only: bool = False
+        self, query: str, workspace_path: Path | None = None, *,
+        local_only: bool = False, agent_id: str | None = None,
     ) -> RAGContext:
         settings = self._config.get_rag_config()
         try:
@@ -155,7 +156,7 @@ class RAGService:
         if not local_only and str(settings.get("provider", "local")).lower() in {"hybrid", "pubmed"}:
             external = PubmedRAGProvider(
                 permission_engine=self._permission_engine,
-                agent_id=self._agent_id,
+                agent_id=self._agent_id if agent_id is None else agent_id,
             ).query(query, top_k=int(settings["top_k"]))
             external_items = external.get("items", [])
             if external.get("status") == "success" and isinstance(external_items, list):
@@ -249,6 +250,8 @@ class RAGService:
                 start += chunk_size - overlap
         if not chunks:
             raise ValueError("Cannot index a document without extractable text")
+        for _, metadata in chunks:
+            metadata["chunk_count"] = len(chunks)
         provider.replace_document(document_id, chunks)
 
     @staticmethod

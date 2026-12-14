@@ -39,8 +39,12 @@ def _source_view(item: Any) -> dict[str, Any]:
     if not isinstance(item, dict):
         return {}
     source: dict[str, Any] = {}
+    nested = item.get("metadata")
+    nested = nested if isinstance(nested, dict) else {}
     for key in ("id", "source_id", "title", "chunk_id", "page", "doi", "pmid", "snippet"):
         value = item.get(key)
+        if value in (None, ""):
+            value = nested.get(key)
         if isinstance(value, (int, str)) and not isinstance(value, bool):
             if key == "page" and isinstance(value, int):
                 source[key] = value
@@ -87,9 +91,12 @@ def public_chat_result(result: Any) -> dict[str, Any]:
     metadata = metadata if isinstance(metadata, dict) else {}
     rag = metadata.get("rag")
     rag = rag if isinstance(rag, dict) else {}
-    candidates = metadata.get("sources") or rag.get("sources") or result.get("sources")
+    # Empty evidence is authoritative. Do not replace it with generated
+    # claims or renumber citations when a private-only source is filtered.
+    candidates = metadata.get("sources", rag.get("sources", result.get("sources")))
     if isinstance(output, dict):
-        candidates = candidates or output.get("sources") or output.get("items")
+        if result.get("action") == "rag.query" and "sources" not in metadata and "sources" not in rag:
+            candidates = result.get("sources", output.get("items"))
         text = clean_text(output.get("message") or output.get("text") or output.get("content") or output.get("citation"))
         if not text.strip() and isinstance(output.get("items"), list):
             text = "检索结果" if output["items"] else "未检索到匹配的文献。"
@@ -98,16 +105,15 @@ def public_chat_result(result: Any) -> dict[str, Any]:
     if not text.strip():
         return _failure("empty_response")
     sources = [
-        source for item in (candidates if isinstance(candidates, (list, tuple)) else ())
-        if (source := _source_view(item))
+        _source_view(item) for item in (candidates if isinstance(candidates, (list, tuple)) else ())
     ]
     paragraphs = [text.strip()]
     rag_status = rag.get("status")
     if rag_status == "degraded":
         paragraphs.append("部分检索服务不可用，以下结果可能不完整。")
-    if sources:
+    if any(sources):
         paragraphs.append("检索来源（不代表已核实结论）\n" + "\n".join(
-            f"[{index}] {_source_label(source)}" for index, source in enumerate(sources, 1)
+            f"[{index}] {_source_label(source)}" for index, source in enumerate(sources, 1) if source
         ))
     elif rag_status in ("empty", "degraded", "used"):
         paragraphs.append("未检索到可用来源，请勿将回答视为已有文献证实。")

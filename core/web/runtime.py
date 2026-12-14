@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import logging
+from threading import Lock
 from typing import Any, Callable, Iterable
 
 from core.services import ServiceResult
@@ -163,6 +164,7 @@ class WebRuntime:
         shutdown_callback: Callable[[], None] | None = None,
     ) -> None:
         self._instances: dict[str, Any] = {}
+        self._kernel_lock = Lock()
         self._service_factories = service_factories
         self.project_root = Path(project_root).resolve() if project_root is not None else None
         self.resource_root = (
@@ -184,32 +186,36 @@ class WebRuntime:
         return self._service_factories[name](self.project_root or Path.cwd())
 
     def get_kernel(self) -> Any:
-        if "kernel" not in self._instances:
-            from core.kernel import Kernel
-            from permission.policy import ensure_default_policy_in
+        # HTTP and WebSocket handlers run on executor threads; constructing
+        # twice would orphan one kernel and its database handles at shutdown.
+        with self._kernel_lock:
+            if "kernel" not in self._instances:
+                from core.kernel import Kernel
+                from permission.policy import ensure_default_policy_in
 
-            project_dir = self.project_root or Path.cwd()
-            resource_dir = self.resource_root or project_dir
-            config_path = (
-                self.application.paths.config_path
-                if self.application is not None
-                else project_dir / ".supermedicine" / "config.yaml"
-            )
-            policies_dir = config_path.parent / "policies"
-            ensure_default_policy_in(policies_dir, source_root=resource_dir)
-            self._instances["kernel"] = Kernel(
-                config_path=config_path,
-                plugins_dir=resource_dir / "plugins",
-                policies_dir=policies_dir,
-                project_root=project_dir,
-            )
-        return self._instances["kernel"]
+                project_dir = self.project_root or Path.cwd()
+                resource_dir = self.resource_root or project_dir
+                config_path = (
+                    self.application.paths.config_path
+                    if self.application is not None
+                    else project_dir / ".supermedicine" / "config.yaml"
+                )
+                policies_dir = config_path.parent / "policies"
+                ensure_default_policy_in(policies_dir, source_root=resource_dir)
+                self._instances["kernel"] = Kernel(
+                    config_path=config_path,
+                    plugins_dir=resource_dir / "plugins",
+                    policies_dir=policies_dir,
+                    project_root=project_dir,
+                )
+            return self._instances["kernel"]
 
     def close(self) -> None:
         """Release lazily created process resources during server shutdown."""
-        kernel = self._instances.pop("kernel", None)
-        if kernel is not None:
-            kernel.close()
+        with self._kernel_lock:
+            kernel = self._instances.pop("kernel", None)
+            if kernel is not None:
+                kernel.close()
 
     def workspace_context(self, workspace_id: str | None) -> dict[str, Any] | None:
         if not workspace_id:

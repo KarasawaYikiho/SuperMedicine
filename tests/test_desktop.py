@@ -153,3 +153,95 @@ def test_frontend_all_buttons_are_wired_and_packaged_for_offline_access():
     assert 'id="tab-settings"' in html
     assert "https://fonts." not in html
     assert "prefers-reduced-motion" in styles
+
+
+def test_desktop_backend_releases_executor_sqlite_handles_before_cleanup(tmp_path, monkeypatch):
+    """Windows cannot remove the operation directory with an active SQLite handle."""
+    import sqlite3
+
+    import pytest
+
+    from core.runtime_paths import RuntimePaths
+    from core.web.desktop import DesktopServer, request_json
+    from core.web.server import create_app
+
+    paths = RuntimePaths.resolve(project_root=tmp_path, environ={})
+    connect = sqlite3.connect
+    opened = []
+
+    def tracked_connect(database, *args, **kwargs):
+        connection = connect(database, *args, **kwargs)
+        if Path(database) == paths.data_root / "data.db":
+            opened.append(connection)
+        return connection
+
+    monkeypatch.setattr(sqlite3, "connect", tracked_connect)
+    server = DesktopServer(create_app(paths=paths))
+    try:
+        server.start()
+        request_json(
+            f"{server.url}/api/v1/chat",
+            method="POST",
+            payload={"message": "desktop runtime self-test"},
+        )
+    finally:
+        server.stop()
+    assert not server._thread.is_alive()
+    assert server.socket.fileno() == -1
+    assert opened
+    for connection in opened:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+            connection.execute("SELECT 1")
+    # Can now perform the exact operation previously failing on Windows.
+    (paths.data_root / "data.db").unlink()
+
+
+def test_windowed_entrypoint_handles_absent_console_and_writes_report(tmp_path, monkeypatch):
+    from desktop.__main__ import main
+
+    report = tmp_path / "windowed" / "self-test.json"
+    monkeypatch.setattr("core.web.desktop.desktop_self_test", lambda: {"ok": True})
+    with monkeypatch.context() as windowed:
+        windowed.setattr(sys, "stdout", None)
+        windowed.setattr(sys, "stderr", None)
+        assert main(["--self-test"]) == 0
+        assert main(["--self-test", "--self-test-report", str(report)]) == 0
+        assert main(["--invalid-option"]) == 2
+        windowed.setattr("core.web.desktop.desktop_self_test", lambda: {"ok": False})
+        assert main(["--self-test"]) == 1
+    assert json.loads(report.read_text(encoding="utf-8")) == {"ok": True}
+
+
+def test_desktop_stop_is_idempotent_even_without_asgi_startup(tmp_path):
+    from core.runtime_paths import RuntimePaths
+    from core.web.desktop import DesktopServer
+    from core.web.server import create_app
+
+    app = create_app(paths=RuntimePaths.resolve(project_root=tmp_path, environ={}))
+    closed = []
+
+    class StubKernel:
+        def close(self):
+            closed.append(True)
+
+    app.state.runtime._instances["kernel"] = StubKernel()
+    server = DesktopServer(app)
+    server.stop()
+    server.stop()
+    assert closed == [True]
+    assert server.socket.fileno() == -1
+
+
+def test_backend_shutdown_failure_is_not_a_successful_self_test(monkeypatch):
+    from core.web import desktop
+
+    original_stop = desktop.DesktopServer.stop
+
+    def failing_stop(server):
+        original_stop(server)
+        raise TimeoutError("backend did not stop")
+
+    monkeypatch.setattr(desktop.DesktopServer, "stop", failing_stop)
+    result = desktop.desktop_self_test()
+    assert result["ok"] is False
+    assert "backend did not stop" in result["error"]

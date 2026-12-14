@@ -132,7 +132,6 @@ jobs:
           python scripts/ci/build_gui_exe.py
           if ($LASTEXITCODE -ne 0) { throw "Build or smoke command failed: $LASTEXITCODE" }
           if (!(Test-Path -LiteralPath "dist/SuperMedicineGUI.exe")) { throw "GUI EXE missing" }
-          & ./dist/SuperMedicineGUI.exe --self-test
 
       - name: Build and smoke installer executable
         shell: pwsh
@@ -140,38 +139,44 @@ jobs:
           python scripts/ci/build_installer_exe.py
           if ($LASTEXITCODE -ne 0) { throw "Build or smoke command failed: $LASTEXITCODE" }
           if (!(Test-Path -LiteralPath "dist/SuperMedicineInstaller.exe")) { throw "Installer EXE missing" }
-          & ./dist/SuperMedicineInstaller.exe --self-test
 
       - name: Build release archive
         id: source_zip
         shell: pwsh
         run: python scripts/ci/build_release_zip.py
 
-      - name: Self-test GUI from release archive
+      - name: Verify release archive before extraction
         shell: pwsh
+        env:
+          ARCHIVE: ${{ steps.source_zip.outputs.archive_name }}
+          TAG: ${{ steps.source_zip.outputs.release_label }}
+          SOURCE_SHA: ${{ inputs.source-sha || github.sha }}
         run: |
-          $archive = Get-Item -LiteralPath "${{ steps.source_zip.outputs.archive_name }}" -ErrorAction Stop
-          if (-not $archive) { throw "Release Zip was not created" }
+          $archive = Get-Item -LiteralPath $env:ARCHIVE -ErrorAction Stop
+          $digest = (Get-FileHash -LiteralPath $archive.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$digest  $($archive.Name)" | Set-Content -LiteralPath "$($archive.FullName).sha256" -Encoding ascii
+          python scripts/ci/verify_release_artifacts.py --archive $env:ARCHIVE --checksum "$env:ARCHIVE.sha256" --tag $env:TAG --sha $env:SOURCE_SHA --report verification.json
+
+      - name: Self-test GUI from release archive
+        timeout-minutes: 5
+        shell: pwsh
+        env:
+          ARCHIVE: ${{ steps.source_zip.outputs.archive_name }}
+        run: |
+          $verified = Get-Content -LiteralPath verification.json -Raw | ConvertFrom-Json
           $extractRoot = Join-Path $env:RUNNER_TEMP "supermedicine-release"
-          Expand-Archive -LiteralPath $archive.FullName -DestinationPath $extractRoot
-          $gui = Get-ChildItem -LiteralPath $extractRoot -Recurse -Filter SuperMedicineGUI.exe | Select-Object -First 1
-          if (-not $gui) { throw "GUI EXE missing from release Zip" }
+          Expand-Archive -LiteralPath $env:ARCHIVE -DestinationPath $extractRoot
+          $gui = Join-Path $extractRoot $verified.root "SuperMedicineGUI.exe"
+          if (!(Test-Path -LiteralPath $gui -PathType Leaf)) { throw "GUI EXE missing from release Zip" }
+          $env:SM_PROJECT_ROOT = Join-Path $env:RUNNER_TEMP "zip-smoke-project"
           $report = Join-Path $env:RUNNER_TEMP "zip-gui-self-test.json"
-          $process = Start-Process -FilePath $gui.FullName -ArgumentList "--self-test", "--self-test-report", $report -WindowStyle Hidden -Wait -PassThru
+          $process = Start-Process -FilePath $gui -WorkingDirectory $env:RUNNER_TEMP -ArgumentList "--self-test", "--self-test-report", "zip-gui-self-test.json" -WindowStyle Hidden -Wait -PassThru
           if ($process.ExitCode -ne 0) {
             if (Test-Path -LiteralPath $report) { Get-Content -LiteralPath $report -Raw }
             throw "Extracted GUI self-test failed with exit code $($process.ExitCode)"
           }
           $result = Get-Content -LiteralPath $report -Raw | ConvertFrom-Json
-          if (-not $result.ok) { throw ($result | ConvertTo-Json -Depth 8) }
-
-      - name: Create checksum
-        id: checksum
-        shell: pwsh
-        run: |
-          $archive = Get-Item -LiteralPath "${{ steps.source_zip.outputs.archive_name }}" -ErrorAction Stop
-          $digest = (Get-FileHash -LiteralPath $archive.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$digest  $($archive.Name)" | Set-Content -LiteralPath "$($archive.FullName).sha256" -Encoding ascii
+          if ($result.ok -isnot [bool] -or !$result.ok) { throw ($result | ConvertTo-Json -Depth 8) }
 
       - name: Upload release artifacts
         id: upload

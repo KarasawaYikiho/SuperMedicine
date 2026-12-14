@@ -380,3 +380,126 @@ def test_explicit_workspace_does_not_mix_in_previous_tool_context(kernel, tmp_pa
     assert mismatch["status"] == "failed"
     assert mismatch["metadata"]["harness"]["finalized"]
     assert not messages_seen
+
+
+@pytest.mark.parametrize("code", [5, 32, 33])
+def test_windows_replace_retries_brief_reader_contention(tmp_path, monkeypatch, code):
+    from plugins.rag import storage
+
+    provider = LocalRAGProvider(tmp_path)
+    provider.add_document("first document")
+    real_replace = Path.replace
+    attempts = []
+
+    def busy(path, destination):
+        attempts.append(path)
+        if len(attempts) <= 2:
+            error = PermissionError("temporary Windows sharing conflict")
+            error.winerror = code
+            raise error
+        return real_replace(path, destination)
+
+    monkeypatch.setattr(Path, "replace", busy)
+    monkeypatch.setattr(storage.time, "sleep", lambda seconds: None)
+    provider.add_document("second document")
+    assert len(attempts) == 3 and len(set(attempts)) == 1
+    assert len(provider.query("document")["items"]) == 2
+
+
+@pytest.mark.parametrize("code", [5, 123])
+def test_replace_denial_is_bounded_and_preserves_previous_index(tmp_path, monkeypatch, code):
+    from plugins.rag import storage
+
+    provider = LocalRAGProvider(tmp_path)
+    provider.add_document("first document")
+    original = set(tmp_path.iterdir())
+    error = PermissionError("permanent denial")
+    error.winerror = code
+    replace = Mock(side_effect=error)
+    monkeypatch.setattr(Path, "replace", replace)
+    monkeypatch.setattr(storage.time, "sleep", lambda seconds: None)
+    with pytest.raises(PermissionError):
+        provider.add_document("second document")
+    assert replace.call_count == (13 if code == 5 else 1)
+    assert set(tmp_path.iterdir()) == original
+    assert [item["snippet"] for item in provider.query("document")["items"]] == ["first document"]
+
+
+@pytest.mark.parametrize("multi", [False, True])
+@pytest.mark.parametrize(
+    "query",
+    ["Use only workspace evidence about quasar", "仅依据当前工作区证据，是否有 quasar？"],
+)
+def test_scope_instructions_do_not_qualify_unrelated_sources(
+    kernel, tmp_path, monkeypatch, query, multi
+):
+    workspace = tmp_path / "workspaces" / "current"
+    provider = LocalRAGProvider(workspace / ".supermedicine" / "rag" / "local")
+    provider.add_document("The workspace contains evidence about lunar cycles. 工作区证据。")
+    generation = Mock(side_effect=AssertionError("no answer without relevant evidence"))
+    monkeypatch.setattr(kernel.llm_manager, "create_client", generation)
+    result = kernel.execute_task(
+        query, params={"_workspace": {"path": str(workspace)}}, use_agent_chain=multi
+    )
+    assert result["action"] == "rag.insufficient_evidence", result
+    generation.assert_not_called()
+    assert provider.query("cycles")["items"]
+
+
+def test_hybrid_chat_checks_the_requesting_agent_not_the_service_default(
+    kernel, monkeypatch
+):
+    from permission.policy import PermissionResult
+    from plugins.rag.pubmed_provider import PubmedRAGProvider
+
+    kernel.config.set("rag", {"provider": "hybrid"})
+    kernel.config.save()
+    check = Mock(return_value=PermissionResult.DENIED)
+    external = Mock(side_effect=AssertionError("no network for a denied request"))
+    monkeypatch.setattr(kernel.permission_engine, "check", check)
+    monkeypatch.setattr(PubmedRAGProvider, "_search", external)
+    monkeypatch.setattr(kernel.llm_manager, "create_client", lambda: {"error": "no client"})
+    result = kernel.execute_task("review quasar", agent_id="reviewer")
+    assert result["metadata"]["rag"]["status"] == "degraded"
+    assert check.call_args.args[:2] == ("reviewer", "rag.external.query")
+    external.assert_not_called()
+
+
+def test_citation_identifiers_adjacent_to_chinese_are_still_checked():
+    review = review_citations(
+        "引用", "参考PMID:101与文献10.1234/ABC，另见PMID：998。",
+        {"sources": [{"pmid": "PMID:101", "doi": "10.1234/abc"}]},
+    )
+    assert review["identifiers_checked"] == 3
+    assert review["unknown_count"] == 1
+
+
+def test_reimport_restores_missing_archive_and_partial_chunks_without_overwriting_edits(tmp_path):
+    manager = WorkspaceManager(tmp_path)
+    workspace = manager.initialize_workspace("repair")
+    importer = PaperImporter(manager)
+    paper = tmp_path / "paper.md"
+    paper.write_text("quasar benchmark " * 200, encoding="utf-8")
+    imported = importer.import_file(workspace.id, paper, {"doi": "10.1234/abc"})
+    archived = imported.metadata.stored_path
+    index = workspace.path / ".supermedicine" / "rag" / "local"
+    index_path = index / "documents.json"
+    records = json.loads(index_path.read_text(encoding="utf-8"))
+    assert len(records) > 1
+    index_path.write_text(json.dumps(records[:1]), encoding="utf-8")
+    archived.unlink()
+    repaired = importer.import_file(workspace.id, paper)
+    assert repaired.duplicate and repaired.status == "imported"
+    assert archived.read_bytes() == paper.read_bytes()
+    assert len(LocalRAGProvider(index).query("quasar")["items"]) == len(records)
+    archived.write_text("local edit", encoding="utf-8")
+    failed = importer.import_file(workspace.id, paper)
+    assert failed.status == "imported_with_index_error"
+    assert archived.read_text(encoding="utf-8") == "local edit"
+    assert LocalRAGProvider(index).query("quasar")["items"] == []
+    archived.unlink()
+    other = tmp_path / "other.md"
+    other.write_text("different paper", encoding="utf-8")
+    mismatch = importer.import_file(workspace.id, other, {"doi": "10.1234/abc"})
+    assert mismatch.status == "imported_with_index_error"
+    assert not archived.exists()

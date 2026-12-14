@@ -108,3 +108,24 @@ def test_interaction_matrix_executes_bun_and_python_bridge(tmp_path, monkeypatch
     assert completed.returncode == 0, completed.stderr
     assert "SUPERMEDICINE_OPENTUI_MATRIX_OK" in completed.stdout
     assert "mouse=true cancel=true recovered=true actions=14 transport=python" in completed.stdout
+
+
+def test_display_never_invents_sources_or_renumbers_partial_evidence():
+    from core.web.presentation import public_chat_result
+
+    result = {
+        "status": "success",
+        "output": {"message": "Basic Medicine [2]", "sources": [{"id": "invented"}]},
+        "metadata": {"sources": [], "rag": {"status": "empty"}},
+    }
+    empty = public_chat_result(result)
+    assert empty["metadata"]["sources"] == []
+    assert "invented" not in empty["display"]
+    result["metadata"] = {
+        "sources": [{"source_path": "private"}, {"metadata": {"doi": "10.1000/real"}}],
+        "rag": {"status": "used"},
+    }
+    answer = public_chat_result(result)
+    assert "Basic Medicine [2]" in answer["display"]
+    assert "[2] DOI: 10.1000/real" in answer["display"]
+    assert "[1]" not in answer["display"] and "private" not in str(answer)

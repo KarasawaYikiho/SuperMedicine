@@ -847,7 +847,10 @@ class TUIBridgeServer:
             if active.retired:
                 return
             active.retired = True
-            timer = active.timer
+            # Timer retains its callback (which closes over active) even after
+            # cancellation. Break the cycle so the multiprocessing.Event and
+            # its semaphores are finalized here, not during a later spawn.
+            timer, active.timer = active.timer, None
         if timer is not None and timer is not threading.current_thread():
             timer.cancel()
         self._slots.release()

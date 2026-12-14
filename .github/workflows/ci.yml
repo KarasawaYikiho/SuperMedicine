@@ -31,6 +31,7 @@ jobs:
       - name: Validate documentation and metadata
         shell: pwsh
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           python scripts/maintainers/check_docs.py
           python scripts/maintainers/sync_release_metadata.py --check
           $pytestTemp = Join-Path $env:RUNNER_TEMP "pytest-docs"

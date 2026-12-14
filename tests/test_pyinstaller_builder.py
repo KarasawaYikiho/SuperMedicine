@@ -148,3 +148,61 @@ def test_windows_version_info_comes_from_pyproject(tmp_path):
     source = version_file.read_text(encoding="utf-8")
     assert "filevers=(1, 2, 3, 4)" in source
     assert "ProductVersion', '1.2.3b4'" in source
+
+
+def test_gui_build_waits_for_self_test_in_isolation_and_requires_true_report(
+    tmp_path, monkeypatch
+):
+    import subprocess
+    from pathlib import Path
+
+    import pytest
+
+    from scripts.ci import build_gui_exe as gui
+
+    output = tmp_path / "SuperMedicineGUI.exe"
+    monkeypatch.setattr(gui, "_REPO_ROOT", tmp_path)
+    monkeypatch.setattr(gui, "build_executable", lambda *_: output)
+    payload = '{"ok": true}'
+
+    def run(command, **kwargs):
+        assert command[:3] == [str(output), "--self-test", "--self-test-report"]
+        cwd = Path(kwargs["cwd"])
+        assert cwd != tmp_path and Path(command[3]).parent == cwd
+        assert Path(kwargs["env"]["SM_PROJECT_ROOT"]) == cwd
+        assert kwargs["timeout"] > 0
+        Path(command[3]).write_text(payload, encoding="utf-8")
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(gui.subprocess, "run", run)
+    gui.main()
+    payload = '{"ok": "false"}'
+    with pytest.raises(SystemExit, match="GUI self-test failed"):
+        gui.main()
+
+
+def test_installer_build_waits_for_self_test_and_propagates_failure(tmp_path, monkeypatch):
+    import subprocess
+    from pathlib import Path
+
+    import pytest
+
+    from scripts.ci import build_installer_exe as installer
+
+    output = tmp_path / "SuperMedicineInstaller.exe"
+    monkeypatch.setattr(installer, "_REPO_ROOT", tmp_path)
+    monkeypatch.setattr(installer, "build_installer_payload", lambda: None)
+    monkeypatch.setattr(installer, "build_executable", lambda *_: output)
+
+    def run(command, **kwargs):
+        assert command == [str(output), "--self-test"]
+        assert Path(kwargs["cwd"]) != tmp_path
+        assert kwargs["timeout"] > 0 and kwargs["check"] is True
+        raise subprocess.CalledProcessError(1, command)
+
+    monkeypatch.setattr(installer.subprocess, "run", run)
+    with pytest.raises(subprocess.CalledProcessError):
+        installer.main()
+    monkeypatch.setattr(installer, "build_executable", lambda *_: None)
+    with pytest.raises(SystemExit, match="did not produce"):
+        installer.main()

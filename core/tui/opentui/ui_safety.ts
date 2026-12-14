@@ -1,5 +1,18 @@
-const CONTROL_OR_ESCAPE = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))|[\x00-\x1f\x7f]/g
+const CONTROL_OR_ESCAPE = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))|[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g
 const SENSITIVE_ASSIGNMENT = /\b(api[_-]?key|token|password|secret|authorization)\b\s*[:=]\s*[^\s,;]+/gi
+
+function hideSecrets(text) {
+  return text.replace(/\bBearer\s+\S+/gi, "[已隐藏]")
+    .replace(/((?:\b(?:authorization|auth)\s*[:=]\s*)?\bbasic\s+)([A-Za-z0-9+/_=-]+)/gi, (match, prefix, token) => {
+      if (prefix.trim().toLowerCase() === "basic" && /^[A-Z]?[a-z]{1,16}$/.test(token)) {
+        try {
+          if (!atob(token).includes(":")) return match
+        } catch { return match }
+      }
+      return "[已隐藏]"
+    })
+    .replace(SENSITIVE_ASSIGNMENT, "$1=[已隐藏]")
+}
 
 function looksLikeInternalSerialization(text) {
   if (/^(?:BridgeError|[A-Z][A-Za-z]+Error):/.test(text) || /\bat\s+.*\.[cm]?[jt]s:\d+(?::\d+)?\b/.test(text)) {
@@ -20,7 +33,7 @@ export function safeUiText(value, fallback = "记录") {
   }
   const text = String(value).replace(CONTROL_OR_ESCAPE, " ").replace(/\s+/g, " ").trim()
   if (!text || looksLikeInternalSerialization(text)) return fallback
-  return text.replace(SENSITIVE_ASSIGNMENT, "$1=[已隐藏]").slice(0, 160)
+  return hideSecrets(text).slice(0, 160)
 }
 
 export function userFacingError(error) {
@@ -61,6 +74,5 @@ export function safeAnswer(value) {
     .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, "")
     .trim()
   if (!text || looksLikeInternalSerialization(text)) return ""
-  return text.replace(/\b(?:Bearer|Basic)\s+\S+/gi, "[已隐藏]")
-    .replace(SENSITIVE_ASSIGNMENT, "$1=[已隐藏]")
+  return hideSecrets(text)
 }

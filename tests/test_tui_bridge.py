@@ -754,3 +754,36 @@ def test_real_bun_client_keeps_socket_after_late_abandoned_stream(
         server.close()
     assert server.worker_count == 0
     assert server.active_request_count == 0
+
+
+def test_retired_request_drops_spawn_event_without_cyclic_gc(bridge, monkeypatch):
+    """The timer callback must not pin a retired request and its OS semaphores."""
+    import gc
+    import weakref
+
+    events = []
+    event_factory = bridge._mp.Event
+
+    def track_event():
+        event = event_factory()
+        events.append(weakref.ref(event))
+        return event
+
+    monkeypatch.setattr(bridge._mp, "Event", track_event)
+    peer = BridgePeer(bridge)
+    enabled = gc.isenabled()
+    try:
+        gc.disable()
+        for index in range(2):
+            peer.send(_request(f"status-{index}", "status", token=bridge.token))
+            assert peer.receive()["type"] == "result"
+        cancelled = _request("cancelled", "status", token=bridge.token)
+        peer.send(cancelled)
+        peer.send({**cancelled, "type": "cancel"})
+        assert peer.receive()["error"]["code"] == "cancelled"
+        assert len(events) == 3
+        assert _wait_until(lambda: all(ref() is None for ref in events), timeout=0.5)
+    finally:
+        peer.close()
+        if enabled:
+            gc.enable()

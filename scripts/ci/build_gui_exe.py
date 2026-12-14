@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-import sys
 import json
+import os
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -56,13 +57,15 @@ def main() -> None:
                 "--self-test-report",
                 str(report_path),
             ],
-            cwd=root,
+            cwd=temp_dir,
+            env={**os.environ, "SM_PROJECT_ROOT": temp_dir},
+            timeout=120,
             check=False,
         )
         if not report_path.is_file():
             raise SystemExit("GUI self-test did not write its JSON report")
         report = json.loads(report_path.read_text(encoding="utf-8"))
-        if result.returncode or not report.get("ok"):
+        if result.returncode or report.get("ok") is not True:
             raise SystemExit(f"GUI self-test failed: {report}")
 
 

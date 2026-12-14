@@ -55,10 +55,14 @@ def verify(archive: Path, checksum: Path) -> dict[str, object]:
     try:
         with zipfile.ZipFile(archive) as bundle:
             for item in bundle.infolist():
-                name = item.filename
+                # ZipInfo.filename normalizes backslashes on Windows and
+                # truncates NULs. Validate the original central-directory
+                # spelling as well, before normalizing or extracting anything.
+                name = item.orig_filename
                 parts = name.split("/")
                 if (
-                    len(parts) < 2
+                    name != item.filename
+                    or len(parts) < 2
                     or parts[0] != root
                     or any(part in {"", ".", ".."} for part in parts)
                     or "\\" in name

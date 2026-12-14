@@ -40,7 +40,7 @@ from permission.policy import (
 )
 
 from core.kernel.constants import MEDICAL_BOUNDARY
-from core.kernel.citations import local_evidence_scope
+from core.kernel.citations import evidence_request
 from core.kernel.llm import (
     execute_llm_chat as _execute_llm_chat_fn,
     llm_chat_messages as _llm_chat_messages_fn,
@@ -659,15 +659,18 @@ class Kernel:
                 if workspace_path != expected:
                     raise ValueError("Workspace path does not match its selected ID")
 
+        scope, retrieval_query = evidence_request(task)
+
+        def retrieve_evidence() -> RAGContext:
+            if scope == "workspace" and workspace_path is None:
+                return RAGContext("empty", ())
+            return self._rag_service.retrieve(
+                retrieval_query, workspace_path, local_only=scope is not None, agent_id=agent_id
+            )
+
         rag_context = None
         if plugin_name is None and action is None:
-            scope = local_evidence_scope(task)
-            if scope == "workspace" and workspace_path is None:
-                rag_context = RAGContext("empty", ())
-            else:
-                rag_context = self._rag_service.retrieve(
-                    task, workspace_path, local_only=scope is not None
-                )
+            rag_context = retrieve_evidence()
             if scope and not rag_context.sources:
                 # A local-only question must not be filled in by model memory,
                 # a different workspace, a public database, or a role template.
@@ -828,10 +831,16 @@ class Kernel:
         plugin_rag_context = None
         if selected_plugin == "rag-interface":
             params = self._rag_service.local_plugin_params(params, workspace_path)
+            if scope and selected_action == "rag.query":
+                provider = str(params.get("provider") or params.get("provider_type") or "local")
+                if provider.lower() not in {"local", "local-tfidf"}:
+                    raise ValueError("Local-only retrieval cannot use an external provider")
+                if scope == "workspace" and workspace_path is None:
+                    raise ValueError("Workspace-only retrieval requires a selected workspace")
         elif selected_plugin == "figure" and selected_action == "figure.workflow":
             params = {"task": task, **(params or {})}
         elif self._rag_service.classify_task(task, selected_plugin, selected_action) == "knowledge_generation":
-            plugin_rag_context = self._rag_service.retrieve(task, workspace_path)
+            plugin_rag_context = retrieve_evidence()
             params = dict(params or {})
             params["_rag_context"] = plugin_rag_context.as_prompt_payload()
 
@@ -1111,7 +1120,7 @@ class Kernel:
         # Ensure config is fresh before building LLM messages with permission context.
         self._config.reload()
         if rag_context is None:
-            rag_context = self._rag_service.retrieve(task, workspace_path)
+            rag_context = self._rag_service.retrieve(task, workspace_path, agent_id=agent_id)
         return _execute_llm_chat_fn(
             task,
             task_id=task_id,

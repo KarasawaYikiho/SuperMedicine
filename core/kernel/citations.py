@@ -7,8 +7,8 @@ from typing import Any
 
 
 _NUMBER = re.compile(r"\[([0-9]{1,6})\](?!\()")
-_PMID = re.compile(r"\bPMID\s*[:：]?\s*([0-9]+)\b", re.IGNORECASE)
-_DOI = re.compile(r"\b10\.\d{4,9}/[-._;()/:a-z0-9]+", re.IGNORECASE)
+_PMID = re.compile(r"(?<![a-z0-9])PMID\s*[:：]?\s*([0-9]+)(?![a-z0-9])", re.IGNORECASE)
+_DOI = re.compile(r"(?<![a-z0-9])10\.\d{4,9}/[-._;()/:a-z0-9]+", re.IGNORECASE)
 _CITATION_REQUEST = re.compile(r"引用|出处|参考文献|\b(?:cite|citation|references?)\b", re.IGNORECASE)
 
 
@@ -34,7 +34,9 @@ def review_citations(
         for record in (source, source.get("metadata")):
             if not isinstance(record, dict):
                 continue
-            known_pmids.add(str(record.get("pmid") or "").strip())
+            raw_pmid = str(record.get("pmid") or "").strip()
+            normalized_pmid = _PMID.fullmatch(raw_pmid)
+            known_pmids.add(normalized_pmid[1] if normalized_pmid else raw_pmid)
             doi = _DOI.search(str(record.get("doi") or ""))
             if doi:
                 known_dois.add(doi.group().casefold().rstrip(".,;"))
@@ -65,19 +67,31 @@ _LOCAL_ONLY = re.compile(
     r"|(?:based|rely) (?:solely|only|exclusively) on )"
     r"(?:(?:the|my|this|current|selected|your) )*"
     r"(?:(?:evidence|papers|documents|sources|files|literature) (?:from|in) (?:the |this |my |current )*)?"
-    r"(?:workspace|local (?:evidence|papers|documents|sources|files|literature)|imported (?:papers|documents|files))\b",
+    r"(?:workspace(?: (?:evidence|papers|documents|sources|files|literature))?|local (?:evidence|papers|documents|sources|files|literature)|imported (?:papers|documents|files))\b",
     re.IGNORECASE,
 )
 
 
-def local_evidence_scope(task: str) -> str | None:
-    """Identify explicit source constraints without inferring a medical claim."""
+def evidence_request(task: str) -> tuple[str | None, str]:
+    """Keep scope instructions out of the lexical search, not the model's task."""
     normalized = " ".join(task.split())
     match = _LOCAL_ONLY.search(normalized)
     if not match:
-        return None
+        return None, task
     prefix = normalized[:match.start()].lower().rstrip()
     if prefix.endswith(("不", "不要", "不能", "不必", "不想", "不应", "并非", "not", "never", "don't")):
-        return None
+        return None, task
     phrase = match.group().lower()
-    return "workspace" if "workspace" in phrase or "工作区" in phrase else "local"
+    scope = "workspace" if "workspace" in phrase or "工作区" in phrase else "local"
+    topic = normalized[:match.start()] + " " + normalized[match.end():]
+    topic = re.sub(
+        r"\b(?:about|the|on|from|in|of|a|an|please|summarize|summarise|what|is|are)\b"
+        r"|请问|是否有|请总结|请检索|请回答|关于|总结|检索|回答",
+        " ", topic, flags=re.IGNORECASE,
+    )
+    return scope, topic.strip()
+
+
+def local_evidence_scope(task: str) -> str | None:
+    """Return a scope only when the task explicitly limits eligible sources."""
+    return evidence_request(task)[0]

@@ -743,3 +743,109 @@ class TestBackwardCompatibilityNoDb:
             assert kernel.load_agent_state("gamma") is None
         finally:
             Database.connect = original_connect
+
+
+def test_failed_migration_rolls_back_schema_changes_and_ledger(database):
+    mgr = MigrationManager(database)
+
+    def first(db):
+        db.execute("CREATE TABLE new_data (value TEXT)")
+
+    def fails(db):
+        db.execute("INSERT INTO new_data VALUES ('invalid')")
+        raise RuntimeError("synthetic migration error")
+
+    mgr.register(Migration(1, "create", first))
+    mgr.register(Migration(2, "fail", fails))
+    with pytest.raises(RuntimeError, match="synthetic migration error"):
+        mgr.run_pending()
+
+    assert mgr.get_applied() == []
+    assert database.fetchone("SELECT name FROM sqlite_master WHERE name='new_data'") is None
+
+
+def test_nested_database_wrapper_releases_savepoint_without_committing_outer(database):
+    with pytest.raises(ValueError, match="outer rollback"):
+        with database.transaction():
+            database.execute("INSERT INTO sessions (id) VALUES ('outer')")
+            with pytest.raises(KeyError):
+                with database.transaction():
+                    database.executemany("INSERT INTO sessions (id) VALUES (?)", [("nested",)])
+                    raise KeyError("nested rollback")
+            assert database.fetchone("SELECT id FROM sessions WHERE id='nested'") is None
+            assert database.fetchone("SELECT id FROM sessions WHERE id='outer'")
+            raise ValueError("outer rollback")
+    assert database.fetchall("SELECT id FROM sessions") == []
+
+
+def test_rollback_does_not_skip_unregistered_applied_migration(database):
+    mgr = MigrationManager(database)
+    database.execute("INSERT INTO migrations (version, name) VALUES (2, 'unknown')")
+    with pytest.raises(ValueError, match="Applied migration 2 is not registered"):
+        mgr.rollback(0)
+    assert mgr.get_current_version() == 2
+
+
+def test_rollback_failure_leaves_database_and_ledger_intact(database):
+    mgr = MigrationManager(database)
+    mgr.register(Migration(1, "first", lambda db: db.execute("CREATE TABLE step1 (n INTEGER)")))
+
+    def up(db):
+        db.execute("CREATE TABLE step2 (n INTEGER)")
+
+    def down(db):
+        db.execute("DROP TABLE step2")
+
+    mgr.register(Migration(2, "second", up, down))
+    mgr.run_pending()
+    with pytest.raises(ValueError, match="does not support rollback"):
+        mgr.rollback(0)
+    assert mgr.get_current_version() == 2
+    assert database.fetchone("SELECT name FROM sqlite_master WHERE name='step2'") is not None
+
+
+def test_concurrent_migration_managers_recheck_under_sqlite_write_lock(database):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    ready = Barrier(2)
+
+    def migrate():
+        with Database(database.path) as db:
+            mgr = MigrationManager(db)
+
+            def migration(db):
+                # Deliberately non-idempotent; a stale pending query must not
+                # run this a second time in another instance.
+                db.execute("CREATE TABLE added_once (n INTEGER)")
+
+            mgr.register(Migration(1, "create", migration))
+            ready.wait(timeout=5)
+            return len(mgr.run_pending())
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(migrate)
+        second = pool.submit(migrate)
+        assert sorted([first.result(timeout=10), second.result(timeout=10)]) == [0, 1]
+
+    assert MigrationManager(database).get_current_version() == 1
+
+
+def test_database_disconnect_closes_other_threads_and_allows_reopen(tmp_path):
+    import sqlite3
+    from concurrent.futures import ThreadPoolExecutor
+
+    path = tmp_path / "threaded.db"
+    db = Database(path)
+    db.connect()
+    main_connection = db._get_connection()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        other = pool.submit(db._get_connection).result(timeout=5)
+        assert main_connection is not other
+        db.disconnect()
+        for connection in (main_connection, other):
+            with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+                connection.execute("SELECT 1")
+        assert pool.submit(db.fetchone, "SELECT 1 AS ok").result(timeout=5) == {"ok": 1}
+        db.disconnect()
+    path.unlink()
