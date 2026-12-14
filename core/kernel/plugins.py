@@ -1,73 +1,53 @@
-"""Pure mapping from natural-language task text to plugin/action paths.
-
-This module contains ``select_plugin_action``, a stateless function that
-inspects a task description and returns the matching ``(plugin, action)``
-tuple.  It was extracted from ``Kernel._select_plugin_action`` to make the
-mapping reusable and independently testable.
-"""
+"""Conservative tool inference for structured requests without explicit routing."""
 
 from __future__ import annotations
 
+import re
+from typing import Any
 
-def select_plugin_action(task: str) -> tuple[str | None, str | None]:
-    """基于任务文本选择当前阶段可控的真实插件路径。"""
-    normalized = task.lower()
-    if "survival" in normalized or "kaplan" in normalized or "生存" in normalized:
-        return "r-survival", "r.survival.km"
-    if "ttest" in normalized or "t-test" in normalized or "t 检验" in normalized:
-        return "python-stats", "stats.ttest"
-    if "anova" in normalized or "方差" in normalized:
-        return "python-stats", "stats.anova"
-    if "regression" in normalized or "回归" in normalized:
-        return "python-stats", "stats.regression"
-    if "rag" in normalized or "retrieval" in normalized or "检索" in normalized:
-        return "rag-interface", "rag.query"
-    if (
-        "harness" in normalized
-        or "checkpoint" in normalized
-        or "monitor" in normalized
-        or "检查点" in normalized
-        or "监控" in normalized
+
+# The task supplies the intent; parameter names distinguish a real operation
+# from a question about one. Never infer statistics using smoke-test fixtures.
+_ROUTES = (
+    ("rag-interface", "rag.query", ("query",), r"rag|retrieval|检索"),
+    ("medical-citation", "standard.citation.vancouver", ("sources", "source_id"), r"vancouver"),
+    ("medical-citation", "standard.citation.ama", ("sources", "source_id"), r"ama|citation|引用"),
+    ("harness-core", "harness.integration.checkpoint", ("checkpoint_dir", "task_id"),
+     r"harness|checkpoint|monitor|检查点|监控"),
+    ("r-survival", "r.survival.km", ("times", "events"), r"survival|kaplan|生存"),
+    ("python-stats", "stats.ttest", ("group1", "group2"), r"t[ -]?test|t\s*检验"),
+    ("python-stats", "stats.anova", ("groups",), r"anova|方差"),
+    ("python-stats", "stats.regression", ("x", "y"), r"regression|回归"),
+    ("python-stats", "stats.descriptive", ("data",), r"stats|statistics|descriptive|统计"),
+    ("medical-writing", "standard.strobe", ("text",), r"strobe|观察性"),
+    ("medical-writing", "standard.prisma", ("text",), r"prisma|系统综述|meta分析|meta-analysis"),
+    ("medical-writing", "standard.stard", ("text",), r"stard|诊断准确性"),
+    ("medical-writing", "standard.consort", ("text",),
+     r"consort|随机对照|medical writing|checklist|写作规范|检查清单"),
+)
+
+_FIGURE = re.compile(
+    r"画图|绘图|图表|可视化|柱状图|散点图|折线图|箱线图|热力图|直方图|论文图|科研图|期刊图|数据图|"
+    r"期刊样式|中文字体|字体配置|导出图|pdf导出|矢量图|灰度预览|检查图|合规|dpi检查|字体嵌入|"
+    r"子图标签|对齐|视觉自检|缺字|裁切|刻度重叠|"
+    r"(?<![a-z])(?:figure|plot|chart|scatter|heatmap|histogram|nature|science|ieee|cjk|"
+    r"style setup|panel label|a/b/c|visual qa)(?![a-z])"
+)
+
+
+def select_plugin_action(
+    task: str, params: dict[str, Any] | None = None
+) -> tuple[str | None, str | None]:
+    """Leave ordinary questions to RAG-backed chat, including citation requests."""
+    normalized = task.strip().lower()
+    supplied = params or {}
+    for plugin, action, required, pattern in _ROUTES:
+        if all(supplied.get(key) is not None for key in required) and re.search(
+            rf"(?!(?<=[a-z])(?=[a-z]))(?:{pattern})(?!(?<=[a-z])(?=[a-z]))", normalized
+        ):
+            return plugin, action
+    if (_FIGURE.search(normalized) and ("data_path" in supplied or "task" in supplied)) or (
+        normalized in {"画图", "绘图", "图表", "可视化", "plot", "figure", "chart"}
     ):
-        return "harness-core", "harness.integration.checkpoint"
-    if "consort" in normalized or "随机对照" in normalized:
-        return "medical-writing", "standard.consort"
-    if "strobe" in normalized or "观察性" in normalized:
-        return "medical-writing", "standard.strobe"
-    if (
-        "prisma" in normalized
-        or "系统综述" in normalized
-        or "meta分析" in normalized
-        or "meta-analysis" in normalized
-    ):
-        return "medical-writing", "standard.prisma"
-    if "stard" in normalized or "诊断准确性" in normalized:
-        return "medical-writing", "standard.stard"
-    if "vancouver" in normalized:
-        return "medical-citation", "standard.citation.vancouver"
-    if "ama" in normalized or "citation" in normalized or "引用" in normalized:
-        return "medical-citation", "standard.citation.ama"
-    if (
-        "medical writing" in normalized
-        or "checklist" in normalized
-        or "写作规范" in normalized
-        or "检查清单" in normalized
-    ):
-        return "medical-writing", "standard.consort"
-    if "medical" in normalized or "stats" in normalized or "统计" in normalized:
-        return "python-stats", "stats.descriptive"
-    # Figure visualization (unified workflow)
-    if any(k in normalized for k in (
-        "画图", "画图表", "图表", "可视化", "figure", "plot", "chart",
-        "柱状图", "散点图", "折线图", "箱线图", "热力图", "直方图",
-        "bar chart", "scatter", "line chart", "box plot", "heatmap", "histogram",
-        "论文图", "科研图", "期刊图", "数据图",
-        "期刊样式", "nature", "science", "ieee", "中文字体", "cjk",
-        "字体配置", "style setup",
-        "导出图", "export figure", "pdf导出", "矢量图", "灰度预览",
-        "检查图", "check figure", "合规", "dpi检查", "字体嵌入",
-        "子图标签", "panel label", "对齐", "a/b/c",
-        "视觉自检", "visual qa", "缺字", "裁切", "刻度重叠",
-    )):
         return "figure", "figure.workflow"
     return None, None

@@ -1,13 +1,12 @@
-#!/usr/bin/env python3
 """Generate concise release notes from Git history."""
 
 from __future__ import annotations
 
 import argparse
+import re
 import subprocess
 import sys
 from pathlib import Path
-
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 
@@ -23,13 +22,23 @@ def _git(*args: str) -> str:
 
 
 def release_notes(tag: str) -> str:
-    tags = [
-        item
-        for item in _git("tag", "--list", "Beta*", "--sort=-v:refname").splitlines()
-        if item and item != tag
-    ]
-    revision = f"{tags[0]}..{tag}" if tags else tag
-    log = _git("log", "--no-merges", "--pretty=format:- %s (%h)", revision)
+    if not re.fullmatch(r"Beta[0-9]+\.[0-9]+\.[0-9]+", tag):
+        raise ValueError(f"invalid release tag: {tag!r}")
+    ref = f"refs/tags/{tag}"
+    # A newer release on another branch must never define this changelog.
+    candidates = _git(
+        "tag", "--list", "Beta*", "--merged", ref, "--sort=-v:refname"
+    ).splitlines()
+    previous = next(
+        (
+            name
+            for name in candidates
+            if name != tag and re.fullmatch(r"Beta[0-9]+\.[0-9]+\.[0-9]+", name)
+        ),
+        None,
+    )
+    revision = f"refs/tags/{previous}..{ref}" if previous else ref
+    log = _git("log", "--no-merges", "--pretty=format:- %s (%h)", revision, "--")
     if not log:
         log = "No commit summary was available for this release."
     return f"## Changes\n\n{log}\n"

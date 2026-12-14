@@ -15,8 +15,6 @@ from plugins.base_plugin import plugin_result
 from plugins.tools._common import (
     as_float_groups,
     as_float_list,
-    normal_cdf,
-    param_or_default,
 )
 
 
@@ -40,7 +38,7 @@ ACTION_CONTRACTS: dict[str, dict[str, Any]] = {
     },
     "stats.ttest": {
         "required_params": {"group1": "list[number]", "group2": "list[number]"},
-        "output_fields": ["statistic", "p_value", "effect_size"],
+        "output_fields": ["statistic", "p_value", "degrees_of_freedom", "effect_size"],
         "prototype": True,
     },
     "stats.anova": {
@@ -106,13 +104,17 @@ def ttest(group1: list[float], group2: list[float]) -> dict[str, float | str]:
 
     se = math.sqrt(var1 / n1 + var2 / n2)
     if se == 0:
-        return {"statistic": 0, "p_value": 1.0}
+        return {"error": "Welch t-test is undefined when both groups have zero variance"}
 
     t_stat = (mean1 - mean2) / se
 
-    # 近似 p 值（使用正态近似）
-    z = abs(t_stat)
-    p_value = 2 * (1 - normal_cdf(z))
+    # Welch–Satterthwaite degrees of freedom, with the two-sided Student tail.
+    scaled_variances = (var1 / n1 / (se * se), var2 / n2 / (se * se))
+    df = 1 / sum(
+        weight * weight / (n - 1)
+        for weight, n in zip(scaled_variances, (n1, n2))
+    )
+    p_value = _regularized_beta(df / (df + t_stat * t_stat), df / 2, 0.5)
 
     # Cohen's d
     pooled_std = math.sqrt(((n1 - 1) * var1 + (n2 - 1) * var2) / (n1 + n2 - 2))
@@ -120,7 +122,8 @@ def ttest(group1: list[float], group2: list[float]) -> dict[str, float | str]:
 
     return {
         "statistic": round(t_stat, 4),
-        "p_value": round(p_value, 6),
+        "p_value": p_value,
+        "degrees_of_freedom": df,
         "effect_size": round(effect_size, 4),
     }
 
@@ -128,8 +131,8 @@ def ttest(group1: list[float], group2: list[float]) -> dict[str, float | str]:
 def anova(*groups: list[float]) -> dict[str, float | str]:
     """单因素方差分析"""
     k = len(groups)
-    if k < 2:
-        return {"f_statistic": 0, "p_value": 1.0, "error": "至少需要 2 组"}
+    if k < 2 or any(not group for group in groups):
+        return {"error": "ANOVA requires at least two non-empty groups"}
 
     all_data = [x for g in groups for x in g]
     grand_mean = sum(all_data) / len(all_data)
@@ -147,19 +150,23 @@ def anova(*groups: list[float]) -> dict[str, float | str]:
     df_between = k - 1
     df_within = n_total - k
 
-    if df_within == 0 or ss_within == 0:
-        return {"f_statistic": 0, "p_value": 1.0}
+    if df_within <= 0 or ss_within == 0:
+        return {"error": "ANOVA requires positive residual degrees of freedom and variance"}
 
     ms_between = ss_between / df_between
     ms_within = ss_within / df_within
     f_stat = ms_between / ms_within
 
-    # 近似 p 值
-    p_value = 1 - _f_cdf(f_stat, df_between, df_within)
+    # Evaluate the upper F tail directly to avoid cancellation near zero.
+    p_value = _regularized_beta(
+        df_within / (df_within + df_between * f_stat),
+        df_within / 2,
+        df_between / 2,
+    )
 
     return {
         "f_statistic": round(f_stat, 4),
-        "p_value": round(p_value, 6),
+        "p_value": p_value,
         "df_between": df_between,
         "df_within": df_within,
     }
@@ -168,7 +175,9 @@ def anova(*groups: list[float]) -> dict[str, float | str]:
 def regression(x: list[float], y: list[float]) -> dict[str, float | str]:
     """简单线性回归"""
     n = len(x)
-    if n < 2 or len(y) < 2:
+    if n != len(y):
+        return {"error": "x and y must have the same length"}
+    if n < 2:
         return {"error": "样本量不足"}
 
     mean_x = sum(x) / n
@@ -221,34 +230,29 @@ def execute(
             "context_keys": sorted((context or {}).keys()),
         },
     }
+    demo = params.get("demo") is True
+    metadata["demo_fixture"] = demo
     try:
+        if demo and set(params) != {"demo"}:
+            raise ValueError("demo mode cannot be combined with user-supplied data")
+        if demo:
+            params = DEFAULT_PARAMS.get(action, {})
         if action == "stats.descriptive":
-            data = param_or_default(params, "data", DEFAULT_PARAMS[action]["data"])
-            result: dict[str, Any] = descriptive(as_float_list(data, "data"))
+            data = _finite_sample(params.get("data"), "data")
+            result: dict[str, Any] = descriptive(data)
         elif action == "stats.ttest":
-            group1 = param_or_default(
-                params, "group1", DEFAULT_PARAMS[action]["group1"]
-            )
-            group2 = param_or_default(
-                params, "group2", DEFAULT_PARAMS[action]["group2"]
-            )
             result = ttest(
-                as_float_list(group1, "group1"), as_float_list(group2, "group2")
+                _finite_sample(params.get("group1"), "group1"),
+                _finite_sample(params.get("group2"), "group2"),
             )
         elif action == "stats.anova":
-            groups = param_or_default(
-                params, "groups", DEFAULT_PARAMS[action]["groups"]
-            )
-            result = anova(*as_float_groups(groups, "groups"))
+            groups = as_float_groups(params.get("groups"), "groups")
+            for index, group in enumerate(groups):
+                _validate_finite_sample(group, f"groups[{index}]")
+            result = anova(*groups)
         elif action == "stats.regression":
-            x = as_float_list(
-                param_or_default(params, "x", DEFAULT_PARAMS[action]["x"]), "x"
-            )
-            y = as_float_list(
-                param_or_default(params, "y", DEFAULT_PARAMS[action]["y"]), "y"
-            )
-            if len(x) != len(y):
-                raise ValueError("x and y must have the same length")
+            x = _finite_sample(params.get("x"), "x")
+            y = _finite_sample(params.get("y"), "y")
             result = regression(x, y)
         else:
             return plugin_result(
@@ -258,7 +262,14 @@ def execute(
                 error=f"Unsupported python-stats action: {action}",
                 metadata=metadata,
             )
-    except (TypeError, ValueError, ZeroDivisionError) as exc:
+        if result.get("error"):
+            raise ValueError(str(result["error"]))
+        if any(
+            isinstance(value, (int, float)) and not math.isfinite(value)
+            for value in result.values()
+        ):
+            raise ValueError("computed result is not finite")
+    except (TypeError, ValueError, ArithmeticError) as exc:
         return plugin_result(
             status="plugin_error",
             plugin="python-stats",
@@ -276,12 +287,55 @@ def execute(
     )
 
 
-def _f_cdf(f: float, d1: int, d2: int) -> float:
-    """F 分布 CDF 近似（使用正态近似）"""
-    if f <= 0:
-        return 0
-    # 近似公式
-    z = ((f ** (1 / 3)) * (1 - 2 / (9 * d2)) - (1 - 2 / (9 * d1))) / math.sqrt(
-        2 / (9 * d1) + (f ** (2 / 3)) * 2 / (9 * d2)
+def _finite_sample(value: Any, name: str) -> list[float]:
+    sample = as_float_list(value, name)
+    _validate_finite_sample(sample, name)
+    return sample
+
+
+def _validate_finite_sample(sample: list[float], name: str) -> None:
+    if not sample or any(not math.isfinite(value) for value in sample):
+        raise ValueError(f"{name} must contain finite numbers and must not be empty")
+
+
+def _beta_fraction(a: float, b: float, x: float) -> float:
+    """Evaluate the incomplete-beta continued fraction by modified Lentz iteration."""
+    tiny = 1e-300
+
+    def safe(value: float) -> float:
+        return value if abs(value) > tiny else math.copysign(tiny, value)
+
+    c = 1.0
+    d = 1 / safe(1 - (a + b) * x / (a + 1))
+    result = d
+    for m in range(1, 1001):
+        m2 = 2 * m
+        coefficients = (
+            m * (b - m) * x / ((a + m2 - 1) * (a + m2)),
+            -(a + m) * (a + b + m) * x / ((a + m2) * (a + m2 + 1)),
+        )
+        for coefficient in coefficients:
+            d = 1 / safe(1 + coefficient * d)
+            c = safe(1 + coefficient / c)
+            delta = d * c
+            result *= delta
+        if abs(delta - 1) < 3e-14:
+            return result
+    raise ArithmeticError("incomplete beta did not converge")
+
+
+def _regularized_beta(x: float, a: float, b: float) -> float:
+    """Return Iₓ(a,b), reflecting only when it improves convergence."""
+    if x <= 0:
+        return 0.0
+    if x >= 1:
+        return 1.0
+    factor = math.exp(
+        math.lgamma(a + b) - math.lgamma(a) - math.lgamma(b)
+        + a * math.log(x) + b * math.log1p(-x)
     )
-    return normal_cdf(z)
+    if x < (a + 1) / (a + b + 2):
+        value = factor * _beta_fraction(a, b, x) / a
+    else:
+        value = 1 - factor * _beta_fraction(b, a, 1 - x) / b
+    return min(1.0, max(0.0, value))

@@ -83,7 +83,7 @@ def create_app(*, auth_token: str | None = None, shutdown_callback: Any = None, 
     from core.web import routes
     from core.web.runtime import WebRuntime
 
-    resolved_paths = paths or RuntimePaths.resolve(project_root=Path.cwd())
+    resolved_paths = paths or getattr(application, "paths", None) or RuntimePaths.resolve_for_command()
     resolved_application = application or ApplicationFacade(resolved_paths)
     app = FastAPI(
         title="SuperMedicine Web API",
@@ -117,7 +117,7 @@ def create_app(*, auth_token: str | None = None, shutdown_callback: Any = None, 
                 project_root, config_path=resolved_paths.config_path
             ),
         },
-        project_root=resolved_paths.project_root if paths is not None else None,
+        project_root=resolved_paths.project_root,
         resource_root=resolved_paths.resource_root,
         application=resolved_application,
         auth_token=auth_token,

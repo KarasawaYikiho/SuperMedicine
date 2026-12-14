@@ -1,0 +1,382 @@
+"""Regression coverage for retrieval, source identity and durable paper imports."""
+
+from __future__ import annotations
+
+import json
+import multiprocessing
+import shutil
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+
+from core.kernel import Kernel
+from core.kernel.citations import review_citations
+from core.kernel.plugins import select_plugin_action
+from core.llm_client import LLMClient
+from core.paper_import import PaperImporter
+from core.services.rag import RAGService
+from core.services.research import PaperRAGService
+from core.workspace import WorkspaceManager
+from permission.engine import PermissionEngine
+from plugins.rag import main as rag_plugin
+from plugins.rag.providers import LocalRAGProvider
+
+
+def _write_document(index: Path, number: int) -> None:
+    LocalRAGProvider(index).replace_document(
+        str(number), [(f"corpus fixture {number}", {"page": 1})]
+    )
+
+
+def test_independent_writers_read_latest_snapshot_and_do_not_resurrect_removals(tmp_path):
+    a = LocalRAGProvider(tmp_path)
+    b = LocalRAGProvider(tmp_path)
+    a.add_document("common text", {"document_id": "a"})
+    b.add_document("common text", {"document_id": "b"})
+    assert {s["document_id"] for s in a.query("common")["items"]} == {"a", "b"}
+    assert b.remove_document("a") == 1
+    a.replace_document("c", [("common text", {})])
+    items = b.query("common")["items"]
+    assert {s["document_id"] for s in items} == {"b", "c"}
+    assert len({s["id"] for s in items}) == 2
+
+
+def test_concurrent_reader_and_thread_or_process_writers_preserve_all_documents(tmp_path):
+    reader = LocalRAGProvider(tmp_path)
+    with ProcessPoolExecutor(
+        max_workers=2, mp_context=multiprocessing.get_context("spawn")
+    ) as processes, ThreadPoolExecutor(max_workers=4) as threads:
+        writes = [
+            (processes if i % 2 else threads).submit(_write_document, tmp_path, i)
+            for i in range(24)
+        ]
+        for job in writes:
+            job.result(timeout=60)
+            reader.query("corpus")
+    assert {s["document_id"] for s in reader.query("corpus", 30)["items"]} == {
+        str(i) for i in range(24)
+    }
+
+
+def test_atomic_write_failure_keeps_last_committed_snapshot_and_no_temporary_file(tmp_path):
+    provider = LocalRAGProvider(tmp_path)
+    provider.add_document("stable evidence", {"id": "old"})
+    before = set(tmp_path.iterdir())
+    with pytest.raises(TypeError):
+        provider.replace_document("old", [("broken", {"bad": object()})])
+    assert set(tmp_path.iterdir()) == before
+    assert provider.query("stable")["items"][0]["id"] == "old"
+    assert provider.query("broken")["items"] == []
+
+
+@pytest.mark.parametrize("invalid", ["{}", "[null]", '[{"text": "bad", "tokens": [3]}]'])
+def test_wrong_shape_index_is_not_overwritten(tmp_path, invalid):
+    provider = LocalRAGProvider(tmp_path)
+    index = tmp_path / "documents.json"
+    index.write_text(invalid, encoding="utf-8")
+    with pytest.raises(ValueError):
+        provider.add_document("new fixture")
+    assert index.read_text(encoding="utf-8") == invalid
+
+
+def test_reimport_repairs_failed_index_from_original_without_replacing_curated_metadata(
+    tmp_path, monkeypatch
+):
+    manager = WorkspaceManager(tmp_path)
+    workspace = manager.initialize_workspace("research")
+    importer = PaperImporter(manager)
+    original = tmp_path / "first.md"
+    original.write_text("quasar benchmark", encoding="utf-8")
+    metadata = {"title": "Curated", "doi": "10.1234/ABCD", "pmid": "321"}
+    with monkeypatch.context() as patch:
+        patch.setattr(RAGService, "index_workspace_document", Mock(side_effect=OSError))
+        result = importer.import_file(workspace.id, original, metadata)
+    failed = PaperRAGService.import_payload(result)
+    assert failed["index_status"] == "imported_with_index_error"
+    assert failed["warnings"] and result.metadata.stored_path.is_file()
+    other = tmp_path / "other.md"
+    other.write_text("different content", encoding="utf-8")
+    repaired = importer.import_file(
+        workspace.id, other, {"doi": "10.1234/abcd", "title": "Other title"}
+    )
+    assert repaired.duplicate and repaired.status == "imported"
+    index = workspace.path / ".supermedicine" / "rag" / "local"
+    reader = LocalRAGProvider(index)
+    item = reader.query("quasar")["items"][0]
+    assert item["title"] == "Curated"
+    assert item["doi"] == metadata["doi"] and item["pmid"] == "321"
+    assert reader.query("different")["items"] == []
+    assert reader.remove_document(result.metadata.id) == 1
+    reimported = importer.import_file(workspace.id, original)
+    assert reimported.status == "imported" and reimported.duplicate
+    assert len(reader.query("quasar")["items"]) == 1
+
+
+def test_duplicate_imports_are_serialized_with_one_copy_and_one_index(tmp_path):
+    manager = WorkspaceManager(tmp_path)
+    workspace = manager.initialize_workspace("same")
+    importer = PaperImporter(manager)
+    paper = tmp_path / "article.md"
+    paper.write_text("quasar benchmark", encoding="utf-8")
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        results = list(executor.map(lambda _: importer.import_file(workspace.id, paper), range(8)))
+    assert sum(not result.duplicate for result in results) == 1
+    assert all(result.status == "imported" for result in results)
+    assert len(list((workspace.path / "papers" / "originals").iterdir())) == 1
+    reader = LocalRAGProvider(workspace.path / ".supermedicine" / "rag" / "local")
+    assert len(reader.query("quasar")["items"]) == 1
+
+
+def test_ocr_empty_and_non_indexed_text_are_not_reported_as_indexed(tmp_path):
+    from pypdf import PdfWriter
+
+    manager = WorkspaceManager(tmp_path)
+    workspace = manager.initialize_workspace("empty")
+    importer = PaperImporter(manager)
+    blank = tmp_path / "blank.pdf"
+    writer = PdfWriter()
+    writer.add_blank_page(300, 300)
+    writer.write(blank)
+    for duplicate in (False, True):
+        result = PaperRAGService.import_payload(importer.import_file(workspace.id, blank))
+        assert result["index_status"] == "ocr_required"
+        assert result["duplicate"] is duplicate
+        assert result["warnings"]
+    paper = tmp_path / "empty.txt"
+    paper.write_text("  \n", encoding="utf-8")
+    assert importer.import_file(workspace.id, paper).status == "imported_with_index_error"
+    bib = tmp_path / "bibliography.bib"
+    bib.write_text("citation fixture", encoding="utf-8")
+    assert importer.import_file(workspace.id, bib).status == "not_indexed"
+
+
+@pytest.fixture
+def kernel(tmp_path):
+    config = tmp_path / "config.yaml"
+    config.write_text("project: test\n", encoding="utf-8")
+    policies = tmp_path / "policies"
+    policies.mkdir()
+    shutil.copyfile(
+        PermissionEngine.default_policy_path(),
+        policies / PermissionEngine.DEFAULT_POLICY_FILENAME,
+    )
+    return Kernel(config_path=config, policies_dir=policies)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "检索 quasar 并总结，引用原文",
+        "总结论文并引用来源",
+        "What is the average damage in this medical image?",
+        "Does Nature report a survival benefit?",
+        "请解释统计回归和方差分析有什么区别",
+        "AMA 和 Vancouver 引用格式差别是什么？",
+        "Does a PRISMA checklist mention publication bias?",
+    ],
+)
+def test_conversational_requests_do_not_trigger_tools(query):
+    assert select_plugin_action(query, {"_workspace": {"id": "one"}}) == (None, None)
+
+
+@pytest.mark.parametrize(
+    ("query", "params", "action"),
+    [
+        ("请做描述性统计", {"data": [1, 2]}, "stats.descriptive"),
+        ("t 检验", {"group1": [1, 2], "group2": [2, 3]}, "stats.ttest"),
+        ("ANOVA", {"groups": [[1, 2], [2, 3]]}, "stats.anova"),
+        ("生存分析", {"times": [1], "events": [0]}, "r.survival.km"),
+        ("AMA", {"source_id": "x", "sources": {}}, "standard.citation.ama"),
+        ("checklist", {"text": "report"}, "standard.consort"),
+        ("检索论文", {"query": "quasar"}, "rag.query"),
+        ("画图", {"data_path": "data.csv"}, "figure.workflow"),
+    ],
+)
+def test_structured_tool_intents_are_preserved(query, params, action):
+    assert select_plugin_action(query, params)[1] == action
+
+
+def test_explicit_actions_use_same_selected_workspace_in_multi_mode(kernel, tmp_path):
+    kernel.config.set_multi_agent_enabled(True)
+    workspace = tmp_path / "workspaces" / "selected"
+    index = workspace / ".supermedicine" / "rag" / "local"
+    LocalRAGProvider(index).add_document("selected quasar", {"title": "Selected"})
+    other = tmp_path / "rag" / "local"
+    LocalRAGProvider(other).add_document("other quasar", {"title": "Other"})
+    params = {
+        "query": "quasar",
+        "_workspace": {"path": str(workspace), "id": "selected"},
+        "storage_dir": str(other),
+    }
+    for explicit in (False, True):
+        kwargs = {"plugin_name": "rag-interface", "action": "rag.query"} if explicit else {}
+        result = kernel.execute_task("检索论文", params=params, **kwargs)
+        assert result["status"] == "success", result
+        assert result["metadata"]["agent_mode"] == "single"
+        assert result["metadata"]["rag"]["status"] == "used"
+        assert result["metadata"]["harness"]["finalized"] is True
+        assert result["metadata"]["sources"] == result["output"]["items"]
+        assert [s["title"] for s in result["metadata"]["sources"]] == ["Selected"]
+    assert params["storage_dir"] == str(other)
+    direct = rag_plugin.execute("rag.query", params)
+    assert [s["title"] for s in direct["output"]["items"]] == ["Selected"]
+
+
+@pytest.mark.parametrize("multi", [False, True])
+def test_chat_reuses_single_evidence_snapshot_and_flags_unknown_citations(
+    kernel, tmp_path, monkeypatch, multi
+):
+    workspace = tmp_path / "workspaces" / "selected"
+    index = workspace / ".supermedicine" / "rag" / "local"
+    LocalRAGProvider(index).add_document("quasar benchmark", {"pmid": "101"})
+    captured = {}
+
+    class Client(LLMClient):
+        def chat(self, messages, **kwargs):
+            captured.update(json.loads(messages[4]["content"].split("\n", 1)[1]))
+            return {"content": "Example [1] PMID:101; unsupported [8] PMID:202"}
+
+        def complete(self, prompt, **kwargs):
+            raise AssertionError("chat expected")
+
+    monkeypatch.setattr(kernel.config, "get_llm_runtime_provider_name", lambda: "test")
+    monkeypatch.setattr(kernel.llm_manager, "create_client", lambda: Client())
+    retrieve = Mock(wraps=kernel._rag_service.retrieve)
+    monkeypatch.setattr(kernel._rag_service, "retrieve", retrieve)
+    result = kernel.execute_task(
+        "检索 quasar 并引用原文",
+        params={"_workspace": {"path": str(workspace), "id": "selected"}},
+        use_agent_chain=multi,
+    )
+    assert result["status"] == "success", result
+    assert retrieve.call_count == 1
+    assert result["metadata"]["sources"] == captured["sources"]
+    review = result["metadata"]["citation_review"]
+    assert review["status"] == "unknown_reference"
+    assert review["unknown_count"] == 2
+    assert review["claim_support_checked"] is False
+    if multi:
+        assert result["metadata"]["role_review"]["scope"] == "plan"
+        assert not result["metadata"]["role_review"]["answer_reviewed"]
+
+
+def test_matching_identifiers_never_mark_a_claim_as_verified():
+    result = review_citations(
+        "cite", "Example [1] DOI: 10.1234/abc.", {"sources": [{"doi": "10.1234/ABC"}]}
+    )
+    assert result["status"] == "unverified" and result["unknown_count"] == 0
+    assert not result["claim_support_checked"]
+    assert review_citations("cite", "Example [1]", {"sources": []})["status"] == "unknown_reference"
+    assert review_citations("hello", "Hello", {}) is None
+
+
+@pytest.mark.parametrize("multi", [False, True])
+@pytest.mark.parametrize(
+    "question",
+    [
+        "仅依据当前工作区证据，是否有 quasar？",
+        "只参考本地文献，总结 quasar。",
+        "Use only workspace evidence about quasar",
+        "Based solely on evidence from the current workspace, summarize quasar",
+    ],
+)
+def test_explicit_local_only_gate_skips_external_and_generation(
+    kernel, tmp_path, monkeypatch, multi, question
+):
+    from plugins.rag.pubmed_provider import PubmedRAGProvider
+
+    kernel.config.set("rag", {"provider": "hybrid"})
+    kernel.config.save()
+    LocalRAGProvider(tmp_path / "rag" / "local").add_document("quasar")
+    workspace = tmp_path / "workspaces" / "empty"
+    workspace.mkdir(parents=True)
+    external = Mock(side_effect=AssertionError("external search not permitted"))
+    generation = Mock(side_effect=AssertionError("no answer without evidence"))
+    monkeypatch.setattr(PubmedRAGProvider, "query", external)
+    monkeypatch.setattr(kernel.llm_manager, "create_client", generation)
+    monkeypatch.setattr(kernel, "_execute_agent_chain", generation)
+    result = kernel.execute_task(
+        question, params={"_workspace": {"path": str(workspace)}}, use_agent_chain=multi
+    )
+    assert result["status"] == "success", result
+    assert result["action"] == "rag.insufficient_evidence"
+    assert result["metadata"]["sources"] == []
+    assert result["metadata"]["evidence_gate"]["generation_skipped"]
+    assert result["metadata"]["harness"]["finalized"]
+    external.assert_not_called()
+    generation.assert_not_called()
+
+
+def test_workspace_only_without_selection_never_uses_global_corpus(kernel, tmp_path):
+    LocalRAGProvider(tmp_path / "rag" / "local").add_document("quasar")
+    result = kernel.execute_task("仅根据工作区证据，回答 quasar 问题")
+    assert result["action"] == "rag.insufficient_evidence"
+    assert result["metadata"]["sources"] == []
+
+
+def test_metadata_edits_refresh_all_chunks_and_avoid_stale_overwrites(tmp_path):
+    from core.paper_import.contracts import PaperMetadataError
+
+    manager = WorkspaceManager(tmp_path)
+    workspace = manager.initialize_workspace("edits")
+    importer = PaperImporter(manager)
+    paper = tmp_path / "paper.md"
+    paper.write_text("quasar benchmark " * 200, encoding="utf-8")
+    original = importer.import_file(workspace.id, paper).metadata
+    reader = LocalRAGProvider(workspace.path / ".supermedicine" / "rag" / "local")
+    initial = reader.query("quasar")["items"]
+    assert len(initial) > 1
+    importer.update_paper_metadata(
+        workspace.id, original.id, {"title": "New title", "doi": "10.1234/test", "pmid": "123"}
+    )
+    updated = reader.query("quasar")["items"]
+    for before, after in zip(initial, updated, strict=True):
+        assert before["created_at"] == after["created_at"]
+        assert before["chunk_id"] == after["chunk_id"]
+        assert after["title"] == "New title" and after["doi"] == "10.1234/test"
+        assert after["pmid"] == "123"
+    with pytest.raises(PaperMetadataError):
+        importer.save_paper_metadata(workspace.id, original)
+    assert importer.get_paper(workspace.id, original.id).title == "New title"
+
+
+def test_negation_and_conversation_do_not_activate_local_only_gate():
+    from core.kernel.citations import local_evidence_scope
+
+    for question in ("不要只依据工作区证据", "检索工作区文献", "Do not use only workspace evidence"):
+        assert local_evidence_scope(question) is None
+
+
+def test_explicit_workspace_does_not_mix_in_previous_tool_context(kernel, tmp_path, monkeypatch):
+    kernel.config.set("runtime_state", {
+        "last_workspace_id": "old",
+        "last_tool_import": {"workspace_id": "old", "tools": [{"id": "prior-tool-123"}]},
+    })
+    kernel.config.save()
+    selected = WorkspaceManager(tmp_path).initialize_workspace("current")
+    messages_seen = []
+
+    class Client(LLMClient):
+        def chat(self, messages, **kwargs):
+            messages_seen.extend(messages)
+            return {"content": "ok"}
+
+        def complete(self, prompt, **kwargs):
+            raise AssertionError("chat expected")
+
+    monkeypatch.setattr(kernel.llm_manager, "create_client", lambda: Client())
+    result = kernel.execute_task(
+        "hello", params={"_workspace": {"id": selected.id, "path": str(selected.path)}}
+    )
+    assert result["status"] == "success", result
+    assert "prior-tool-123" not in str(messages_seen)
+    assert '"workspace_id": "current"' in messages_seen[3]["content"]
+    messages_seen.clear()
+    mismatch = kernel.execute_task(
+        "hello", params={"_workspace": {"id": "old", "path": str(selected.path)}}
+    )
+    assert mismatch["status"] == "failed"
+    assert mismatch["metadata"]["harness"]["finalized"]
+    assert not messages_seen

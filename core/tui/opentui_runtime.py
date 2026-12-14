@@ -8,6 +8,7 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from core.application import ApplicationFacade
 from core.runtime_paths import RuntimePaths
@@ -142,7 +143,7 @@ def launch_opentui_runtime(*, project_root: Path | str | None = None) -> int:
 
 
 def _start_bridge(project_root: Path) -> TUIBridgeServer:
-    paths = RuntimePaths.resolve(project_root=project_root, source_root=project_root)
+    paths = RuntimePaths.resolve(project_root=project_root)
     return TUIBridgeServer(ApplicationFacade(paths)).start()
 
 
@@ -228,18 +229,31 @@ def interaction_matrix_opentui_runtime(
 ) -> subprocess.CompletedProcess[str]:
     """Exercise real mouse, resize, Unicode, cancellation, and recovery paths."""
 
+    from core.tui.bridge import _self_test_never
+
     command = opentui_command(project_root=project_root, interaction_matrix=True)
     try:
-        return subprocess.run(
-            command,
-            cwd=Path(project_root or Path.cwd()),
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            timeout=15,
-        )
+        with TemporaryDirectory(prefix="sm-tui-matrix-") as directory:
+            paths = RuntimePaths.resolve(project_root=directory, environ={})
+            bridge = TUIBridgeServer(
+                ApplicationFacade(paths), handlers={"self-test.never": _self_test_never},
+            ).start()
+            try:
+                environment = {**os.environ, **bridge.child_environment()}
+                environment.pop("SM_CONFIG", None)
+                return subprocess.run(
+                    command,
+                    cwd=Path(project_root or Path.cwd()),
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    timeout=15,
+                    env=environment,
+                )
+            finally:
+                bridge.close()
     except FileNotFoundError as exc:
         raise OpenTUIRuntimeError(
             "OpenTUI runtime requires Bun for the interaction matrix."

@@ -108,3 +108,36 @@ class TestPythonStatsContract:
             "not production/clinical medical advice"
             in result["metadata"]["medical_boundary"]
         )
+
+
+def test_missing_data_never_uses_demo_without_explicit_opt_in():
+    assert execute("stats.ttest", {"group1": [1, 2]})["status"] == "plugin_error"
+    assert execute("stats.descriptive", {})["status"] == "plugin_error"
+    result = execute("stats.descriptive", {"demo": True})
+    assert result["status"] == "success"
+    assert result["metadata"]["demo_fixture"] is True
+    assert execute("stats.descriptive", {"demo": True, "data": [1]})["status"] == "plugin_error"
+
+
+def test_welch_and_anova_use_distribution_tails_for_small_samples():
+    import pytest
+
+    welch = ttest([1, 2, 3], [4, 5, 6])
+    assert welch["degrees_of_freedom"] == pytest.approx(4)
+    assert welch["p_value"] == pytest.approx(0.021311641128756727)
+    result = anova([1, 2, 3], [4, 5, 6], [7, 8, 9])
+    assert result["f_statistic"] == pytest.approx(27)
+    assert result["p_value"] == pytest.approx(0.001)
+
+
+def test_degenerate_or_nonfinite_inputs_report_errors_not_significance():
+    for action, params in [
+        ("stats.ttest", {"group1": [1, 1], "group2": [2, 2]}),
+        ("stats.anova", {"groups": [[1], [2]]}),
+        ("stats.anova", {"groups": [[], [1, 2]]}),
+        ("stats.descriptive", {"data": [float("nan")]}),
+        ("stats.regression", {"x": [1, 1], "y": [2, 4]}),
+    ]:
+        result = execute(action, params)
+        assert result["status"] == "plugin_error"
+        assert result["output"] is None

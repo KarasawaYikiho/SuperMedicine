@@ -10,10 +10,10 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 from typing import Any
 
 from permission.redaction import redact_sensitive
+from plugins.rag.storage import atomic_json_write, exclusive_writer
 
 
 @dataclass(frozen=True)
@@ -179,112 +179,130 @@ class LocalRAGProvider(RAGProvider):
     def __init__(self, storage_dir: Path):
         self._storage_dir = Path(storage_dir)
         self._storage_dir.mkdir(parents=True, exist_ok=True)
-        self._documents: list[dict[str, Any]] = []
         self._context_dir = self._storage_dir / "context"
         self._context_dir.mkdir(exist_ok=True)
         self._index_file = self._storage_dir / "documents.json"
-        self._load_index()
+        self._lock_file = self._storage_dir / ".documents.lock"
+        root = self._storage_dir.resolve()
+        if any(path.resolve().parent != root for path in (
+            self._context_dir, self._index_file, self._lock_file
+        )):
+            raise ValueError("Local RAG storage must remain within its index directory")
+        self._load_index()  # Eager validation for the mandatory runtime startup check.
 
-    def _load_index(self) -> None:
-        if self._index_file.exists():
-            with open(self._index_file, encoding="utf-8") as f:
-                self._documents = json.load(f)
+    def _load_index(self) -> list[dict[str, Any]]:
+        try:
+            with self._index_file.open(encoding="utf-8") as handle:
+                documents = json.load(handle)
+        except FileNotFoundError:
+            return []
+        if not isinstance(documents, list) or any(
+            not isinstance(doc, dict)
+            or not isinstance(doc.get("text"), str)
+            or not isinstance(doc.get("metadata", {}), dict)
+            or not isinstance(doc.get("tokens"), list)
+            or not all(isinstance(token, str) for token in doc["tokens"])
+            for doc in documents
+        ):
+            raise ValueError("Malformed local RAG document index")
+        return documents
 
-    def _save_index(self) -> None:
-        with NamedTemporaryFile(
-            "w", encoding="utf-8", dir=self._storage_dir, delete=False
-        ) as temporary:
-            json.dump(self._documents, temporary, ensure_ascii=False, indent=2)
-            temporary.flush()
-            temporary_path = Path(temporary.name)
-        temporary_path.replace(self._index_file)
+    def _record(
+        self, document_id: str, chunk_number: int, text: str, metadata: dict[str, Any]
+    ) -> dict[str, Any]:
+        values = dict(metadata)
+        values["document_id"] = document_id
+        values.setdefault("chunk_id", f"{document_id}:{chunk_number}")
+        values.setdefault("source_type", "local")
+        values.setdefault("source_path", "")
+        values.setdefault("page", None)
+        values.setdefault("section", "")
+        values.setdefault("created_at", datetime.now(timezone.utc).isoformat())
+        return {
+            "id": values["chunk_id"],
+            "text": text,
+            "metadata": values,
+            "tokens": self._tokenize(text),
+            "content_hash": sha256(text.encode("utf-8")).hexdigest(),
+        }
 
     def add_document(self, text: str, metadata: dict[str, Any] | None = None) -> None:
-        content_hash = sha256(text.encode("utf-8")).hexdigest()
-        if any(
-            document.get("content_hash") == content_hash
-            or (
-                "content_hash" not in document
-                and document.get("text") == text
-            )
-            for document in self._documents
-        ):
-            return
-        """添加文档到索引"""
-        metadata = dict(metadata or {})
-        document_id = str(metadata.get("document_id") or metadata.get("id") or content_hash)
-        metadata.setdefault("document_id", document_id)
-        metadata.setdefault("chunk_id", f"{document_id}:0")
-        metadata.setdefault("source_type", "local")
-        metadata.setdefault("source_path", "")
-        metadata.setdefault("page", None)
-        metadata.setdefault("section", "")
-        metadata.setdefault("created_at", datetime.now(timezone.utc).isoformat())
-        doc = {
-            "id": len(self._documents),
-            "text": text,
-            "metadata": metadata,
-            "tokens": self._tokenize(text),
-            "content_hash": content_hash,
-        }
-        self._documents.append(doc)
-        self._save_index()
+        """Deduplicate within a source without losing other sources of the same text."""
+        values = metadata or {}
+        document_id = str(
+            values.get("document_id") or values.get("id") or sha256(text.encode()).hexdigest()
+        )
+        with exclusive_writer(self._lock_file):
+            documents = self._load_index()
+            siblings = [
+                doc for doc in documents
+                if doc.get("metadata", {}).get("document_id") == document_id
+            ]
+            if any(
+                doc["text"] == text and (
+                    "chunk_id" not in values
+                    or doc["metadata"].get("chunk_id") == values["chunk_id"]
+                )
+                for doc in siblings
+            ):
+                return
+            documents.append(self._record(document_id, len(siblings), text, values))
+            atomic_json_write(self._index_file, documents)
+
+    def refresh_citation(
+        self, document_id: str, *, title: str, doi: str | None, pmid: str | None
+    ) -> bool:
+        """Synchronize bibliographic edits without re-parsing or re-chunking."""
+        with exclusive_writer(self._lock_file):
+            documents = self._load_index()
+            found = changed = False
+            for doc in documents:
+                metadata = doc.get("metadata", {})
+                if metadata.get("document_id") != document_id:
+                    continue
+                found = True
+                for key, value in (("title", title), ("doi", doi), ("pmid", pmid)):
+                    if metadata.get(key) != value:
+                        metadata[key] = value
+                        changed = True
+            if changed:
+                atomic_json_write(self._index_file, documents)
+            return found
 
     def remove_document(self, document_id: str) -> int:
         """Remove every chunk belonging to one logical document."""
-        before = len(self._documents)
-        self._documents = [
-            document
-            for document in self._documents
-            if str(document.get("metadata", {}).get("document_id")) != document_id
-        ]
-        removed = before - len(self._documents)
-        if removed:
-            self._save_index()
-        return removed
+        return self._replace(document_id, [])
 
     def replace_document(
         self,
         document_id: str,
         chunks: list[tuple[str, dict[str, Any]]],
     ) -> None:
-        """Atomically replace all indexed chunks for a logical document."""
-        original = list(self._documents)
-        self._documents = [
-            document
-            for document in self._documents
-            if str(document.get("metadata", {}).get("document_id")) != document_id
+        """Prepare chunks before acquiring the lock; commit the entire set once."""
+        records = [
+            self._record(document_id, index, text, metadata)
+            for index, (text, metadata) in enumerate(chunks)
         ]
-        try:
-            for text, metadata in chunks:
-                values = dict(metadata)
-                values["document_id"] = document_id
-                content_hash = sha256(text.encode("utf-8")).hexdigest()
-                values.setdefault("chunk_id", f"{document_id}:{len(self._documents)}")
-                values.setdefault("source_type", "local")
-                values.setdefault("source_path", "")
-                values.setdefault("page", None)
-                values.setdefault("section", "")
-                values.setdefault("created_at", datetime.now(timezone.utc).isoformat())
-                self._documents.append(
-                    {
-                        "id": len(self._documents),
-                        "text": text,
-                        "metadata": values,
-                        "tokens": self._tokenize(text),
-                        "content_hash": content_hash,
-                    }
-                )
-            self._save_index()
-        except Exception:
-            self._documents = original
-            raise
+        self._replace(document_id, records)
+
+    def _replace(self, document_id: str, records: list[dict[str, Any]]) -> int:
+        with exclusive_writer(self._lock_file):
+            documents = self._load_index()
+            remaining = [
+                doc for doc in documents
+                if doc.get("metadata", {}).get("document_id") != document_id
+            ]
+            removed = len(documents) - len(remaining)
+            if records or removed:
+                atomic_json_write(self._index_file, remaining + records)
+            return removed
 
     def query(
         self, query: str, top_k: int = 5, scope: str = "literature"
     ) -> dict[str, Any]:
         """查询"""
-        if not self._documents:
+        documents = self._load_index()
+        if not documents:
             return make_rag_result(
                 [],
                 provider=self.provider_name,
@@ -296,16 +314,23 @@ class LocalRAGProvider(RAGProvider):
                 },
             )
 
-        query_tokens = self._tokenize(query)
-
-        # BM25 lexical ranking (dependency-free).
-        scores = []
-        average_length = sum(len(doc["tokens"]) for doc in self._documents) / max(
-            len(self._documents), 1
-        )
-        for doc in self._documents:
-            score = self._bm25_score(query_tokens, doc["tokens"], average_length)
-            scores.append((score, doc))
+        # Compute each term's document frequency once per snapshot, not once
+        # per document: this keeps lexical ranking linear in the corpus size.
+        query_terms = set(self._tokenize(query))
+        frequencies: Counter[str] = Counter()
+        total_length = 0
+        for doc in documents:
+            frequencies.update(query_terms.intersection(doc["tokens"]))
+            total_length += len(doc["tokens"])
+        weights = {
+            term: math.log(1 + (len(documents) - count + 0.5) / (count + 0.5))
+            for term, count in frequencies.items()
+        }
+        average_length = total_length / len(documents)
+        scores = [
+            (self._bm25_score(weights, doc["tokens"], average_length), doc)
+            for doc in documents
+        ]
 
         # 按相似度排序
         scores.sort(key=lambda x: x[0], reverse=True)
@@ -330,6 +355,8 @@ class LocalRAGProvider(RAGProvider):
                     "source_type": metadata.get("source_type", "local"),
                     "source_path": metadata.get("source_path", ""),
                     "page": metadata.get("page"),
+                    "doi": metadata.get("doi"),
+                    "pmid": metadata.get("pmid"),
                     "section": metadata.get("section", ""),
                     "created_at": metadata.get("created_at", ""),
                     "metadata": metadata,
@@ -345,7 +372,7 @@ class LocalRAGProvider(RAGProvider):
                 "scope": scope,
                 "resource": {
                     "kind": "local_index",
-                    "document_count": len(self._documents),
+                    "document_count": len(documents),
                 },
             },
         )
@@ -353,8 +380,7 @@ class LocalRAGProvider(RAGProvider):
     def store_context(self, key: str, value: Any) -> None:
         """存储项目上下文"""
         context_file = self._context_file_for_key(key)
-        with open(context_file, "w", encoding="utf-8") as f:
-            json.dump(value, f, ensure_ascii=False, indent=2)
+        atomic_json_write(context_file, value)
 
     def retrieve_context(self, key: str) -> Any | None:
         """检索项目上下文"""
@@ -400,30 +426,18 @@ class LocalRAGProvider(RAGProvider):
                 tokens.append(part)
         return tokens
 
+    @staticmethod
     def _bm25_score(
-        self, query_tokens: list[str], document_tokens: list[str], average_length: float
+        weights: dict[str, float], document_tokens: list[str], average_length: float
     ) -> float:
-        """Return a BM25 score using corpus document frequencies."""
-        if not query_tokens or not document_tokens:
-            return 0.0
+        """Return the BM25 score with precomputed inverse document frequencies."""
         frequencies = Counter(document_tokens)
-        total_documents = len(self._documents)
-        score = 0.0
-        k1 = 1.5
-        b = 0.75
-        for token in set(query_tokens):
-            document_frequency = sum(
-                token in document.get("tokens", []) for document in self._documents
-            )
-            inverse_frequency = math.log(
-                1 + (total_documents - document_frequency + 0.5) / (document_frequency + 0.5)
-            )
-            frequency = frequencies.get(token, 0)
-            denominator = frequency + k1 * (
-                1 - b + b * len(document_tokens) / max(average_length, 1.0)
-            )
-            score += inverse_frequency * (frequency * (k1 + 1)) / denominator
-        return score
+        k1, b = 1.5, 0.75
+        norm = k1 * (1 - b + b * len(document_tokens) / max(average_length, 1.0))
+        return sum(
+            weight * (frequencies[term] * (k1 + 1)) / (frequencies[term] + norm)
+            for term, weight in weights.items()
+        )
 
 
 class MockExternalVectorStoreProvider(RAGProvider):

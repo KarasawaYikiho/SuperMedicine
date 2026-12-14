@@ -17,9 +17,13 @@ installer package needed by the thin source entrypoints.
 ## Publication Controls
 
 Tag, package version, and build commit identity are verified before expensive
-work. An existing version is never overwritten. Publication consumes the exact
-artifact verified by the preceding job, creates a draft Release, uploads and
-checks every asset, and only then makes the Release public.
+work. A commit is not a release by itself. Master CI can validate build artifacts
+without publishing; publication requires an existing matching release tag.
+Publication consumes the exact artifact verified by the preceding job, creates
+a draft Release, uploads and checks every asset, and only then makes the Release
+public. An existing published version is never overwritten. Configure a GitHub
+tag ruleset to block moving or deleting version tags and enable immutable
+releases where available; these are repository settings, not build steps.
 
 Build jobs have read-only repository permission. Only the final publication job
 may receive `contents: write`.

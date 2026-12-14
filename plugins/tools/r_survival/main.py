@@ -14,7 +14,7 @@ from typing import Any
 
 from plugins.base_plugin import plugin_result
 from core.serialization import json_ready
-from plugins.tools._common import as_float_groups, as_float_list, param_or_default
+from plugins.tools._common import as_float_groups, as_float_list
 
 from .kaplan_meier import kaplan_meier
 from .logrank import logrank_test
@@ -433,52 +433,24 @@ def _execution_metadata(
 
 
 def _execute_km(params: dict[str, Any], *, use_r: bool) -> dict[str, Any]:
-    action = "r.survival.km"
-    times = as_float_list(
-        param_or_default(params, "times", DEFAULT_PARAMS[action]["times"]), "times"
-    )
-    events = _as_event_list(
-        param_or_default(params, "events", DEFAULT_PARAMS[action]["events"]),
-        "events",
-    )
+    times = as_float_list(params.get("times"), "times")
+    events = _as_event_list(params.get("events"), "events")
     return km_tool_r(times, events) if use_r else km_tool(times, events)
 
 
 def _execute_logrank(params: dict[str, Any], *, use_r: bool) -> dict[str, Any]:
-    action = "r.survival.logrank"
-    times1 = as_float_list(
-        param_or_default(params, "times1", DEFAULT_PARAMS[action]["times1"]),
-        "times1",
-    )
-    events1 = _as_event_list(
-        param_or_default(params, "events1", DEFAULT_PARAMS[action]["events1"]),
-        "events1",
-    )
-    times2 = as_float_list(
-        param_or_default(params, "times2", DEFAULT_PARAMS[action]["times2"]),
-        "times2",
-    )
-    events2 = _as_event_list(
-        param_or_default(params, "events2", DEFAULT_PARAMS[action]["events2"]),
-        "events2",
-    )
+    times1 = as_float_list(params.get("times1"), "times1")
+    events1 = _as_event_list(params.get("events1"), "events1")
+    times2 = as_float_list(params.get("times2"), "times2")
+    events2 = _as_event_list(params.get("events2"), "events2")
     tool = logrank_tool_r if use_r else logrank_tool
     return tool(times1, events1, times2, events2)
 
 
 def _execute_cox(params: dict[str, Any], *, use_r: bool) -> dict[str, Any]:
-    action = "r.survival.cox"
-    times = as_float_list(
-        param_or_default(params, "times", DEFAULT_PARAMS[action]["times"]), "times"
-    )
-    events = _as_event_list(
-        param_or_default(params, "events", DEFAULT_PARAMS[action]["events"]),
-        "events",
-    )
-    covariates = as_float_groups(
-        param_or_default(params, "covariates", DEFAULT_PARAMS[action]["covariates"]),
-        "covariates",
-    )
+    times = as_float_list(params.get("times"), "times")
+    events = _as_event_list(params.get("events"), "events")
+    covariates = as_float_groups(params.get("covariates"), "covariates")
     tool = cox_tool_r if use_r else cox_tool
     return tool(times, events, covariates)
 
@@ -524,8 +496,14 @@ def execute(
             error=f"Unsupported r-survival action: {action}",
             metadata=metadata,
         )
+    demo = params.get("demo") is True
+    metadata["demo_fixture"] = demo
     try:
-        result = executor(params, use_r=r_backend_requested)
+        if backend not in R_BACKEND_REQUEST_VALUES | PYTHON_BACKEND_REQUEST_VALUES:
+            raise ValueError(f"unsupported backend: {backend}")
+        if demo and set(params) - {"demo", "backend"}:
+            raise ValueError("demo mode cannot be combined with user-supplied data")
+        result = executor(DEFAULT_PARAMS[action] if demo else params, use_r=r_backend_requested)
     except (TypeError, ValueError, ZeroDivisionError, IndexError) as exc:
         return plugin_result(
             status="plugin_error",
@@ -556,7 +534,7 @@ def _is_r_na_or_infinite(value: float) -> bool:
 def _as_event_list(value: Any, name: str) -> list[int]:
     if not isinstance(value, list):
         raise ValueError(f"{name} must be a list of 0/1 event indicators")
-    events = [int(item) for item in value]
-    if any(item not in (0, 1) for item in events):
+    events = [float(item) for item in value]
+    if any(item not in (0.0, 1.0) for item in events):
         raise ValueError(f"{name} must contain only 0 or 1")
-    return events
+    return [int(item) for item in events]

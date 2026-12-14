@@ -36,7 +36,7 @@ def _project_root(project_root: Path | str | None) -> Path:
         return Path(project_root).expanduser().resolve()
     if getattr(sys, "frozen", False):
         return RuntimePaths.resolve().project_root
-    return Path.cwd().resolve()
+    return RuntimePaths.resolve_for_command().project_root
 
 
 def launch_tui(
@@ -69,8 +69,7 @@ def launch_tui(
     try:
         return_code = launch_opentui_runtime(project_root=root)
         if return_code:
-            reason = "error"
-            logger.error("OpenTUI exited with code %s for %s", return_code, root)
+            raise OpenTUIRuntimeError(f"OpenTUI 异常退出（退出码 {return_code}），请检查运行环境。")
     except OpenTUIRuntimeError as exc:
         reason = "error"
         logger.error("OpenTUI launch failed for %s: %s", root, exc)

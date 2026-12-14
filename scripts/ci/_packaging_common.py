@@ -7,6 +7,10 @@ import shutil
 
 EXCLUDED_DIR_NAMES = {
     "__pycache__",
+    "node_modules",
+    ".supermedicine",
+    "workspaces",
+    ".git",
     ".pytest_cache",
     ".ruff_cache",
     ".mypy_cache",
@@ -18,6 +22,11 @@ EXCLUDED_SUFFIXES = {".pyc", ".pyo", ".tmp", ".token"}
 
 INCLUDE_FILES = [
     "cli_entry.py",
+    "gui_entry.py",
+    "gui_standalone.py",
+    "MANIFEST.in",
+    "setup.py",
+    "scripts/packaging_hooks.py",
     "install.py",
     "install_entry.py",
     "uninstall_entry.py",
@@ -51,7 +60,7 @@ def should_exclude(path: Path) -> bool:
     """Return True if this path should be excluded from packaging."""
     if set(path.parts) & EXCLUDED_DIR_NAMES:
         return True
-    if path.name in EXCLUDED_FILE_NAMES:
+    if path.name in EXCLUDED_FILE_NAMES or path.name.startswith(".env."):
         return True
     if path.suffix in EXCLUDED_SUFFIXES:
         return True
@@ -64,7 +73,7 @@ def copy_include_files(root: Path, target: Path) -> None:
     """Copy INCLUDE_FILES from root to target, respecting exclusions."""
     for relative in INCLUDE_FILES:
         source = root / relative
-        if source.exists() and not should_exclude(Path(relative)):
+        if source.is_file() and not source.is_symlink() and not should_exclude(Path(relative)):
             dest = target / relative
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, dest)
@@ -78,7 +87,7 @@ def copy_include_dirs(root: Path, target: Path) -> None:
             continue
         for source in source_dir.rglob("*"):
             relative = source.relative_to(root)
-            if should_exclude(relative):
+            if source.is_symlink() or should_exclude(relative):
                 continue
             dest = target / relative
             if source.is_dir():

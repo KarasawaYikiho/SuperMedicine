@@ -27,7 +27,9 @@ from core.runtime_capabilities import (
     validate_required_plugins,
 )
 from core.runtime_pipeline import HarnessRuntime
-from core.services.rag import RAGService
+from core.services.rag import RAGContext, RAGService
+from core.path_safety import validate_path_in_project_root
+from core.workspace import WorkspaceManager
 from plugins.harness.monitor import AgentPerformanceMonitor
 from core.session_manager import SessionManager
 from permission.engine import PermissionEngine
@@ -38,6 +40,7 @@ from permission.policy import (
 )
 
 from core.kernel.constants import MEDICAL_BOUNDARY
+from core.kernel.citations import local_evidence_scope
 from core.kernel.llm import (
     execute_llm_chat as _execute_llm_chat_fn,
     llm_chat_messages as _llm_chat_messages_fn,
@@ -442,8 +445,10 @@ class Kernel:
     ) -> dict[str, Any]:
         """Execute every task inside the mandatory Harness lifecycle."""
         self._config.reload()
+        if plugin_name is None and action is None:
+            plugin_name, action = select_plugin_action(task, params)
         configured_multi_agent = self._config.get_multi_agent_config()["enabled"]
-        resolved_agent_mode = (
+        resolved_agent_mode = plugin_name is None and action is None and (
             configured_multi_agent
             if use_agent_chain is None
             else bool(use_agent_chain)
@@ -493,7 +498,9 @@ class Kernel:
                 "action": action,
                 "output": None,
                 "error": exc.to_dict(),
-                "metadata": {},
+                "metadata": {"rag": {"enabled": True, "status": "error", "sources": []}}
+                if exc.code.startswith("rag_")
+                else {},
             }
         except PermissionError as exc:
             result = {
@@ -588,9 +595,15 @@ class Kernel:
         metadata.setdefault("sources", [])
         permission_metadata = metadata.get("permission")
         if not isinstance(permission_metadata, dict):
+            security = metadata.get("security")
+            checked = bool(
+                permission_metadata
+                or (isinstance(security, dict) and security.get("permission_checked"))
+                or metadata.get("chain")
+            )
             metadata["permission"] = {
-                "checked": True,
-                "result": permission_metadata or "allowed",
+                "checked": checked,
+                "result": permission_metadata or ("allowed" if checked else "not_run"),
             }
         else:
             permission_metadata.setdefault("checked", True)
@@ -635,12 +648,55 @@ class Kernel:
         task_id = task_id or str(uuid4())
         workspace_path = None
         workspace = (params or {}).get("_workspace")
-        if isinstance(workspace, dict) and workspace.get("path"):
-            workspace_path = Path(str(workspace["path"]))
+        if workspace is not None:
+            if not isinstance(workspace, dict) or not workspace.get("path"):
+                raise ValueError("A selected workspace must include its path")
+            workspace_path = validate_path_in_project_root(
+                Path(str(workspace["path"])), self._project_root
+            )
+            if workspace.get("id"):
+                expected = WorkspaceManager(self._project_root).workspace_path(str(workspace["id"]))
+                if workspace_path != expected:
+                    raise ValueError("Workspace path does not match its selected ID")
+
+        rag_context = None
+        if plugin_name is None and action is None:
+            scope = local_evidence_scope(task)
+            if scope == "workspace" and workspace_path is None:
+                rag_context = RAGContext("empty", ())
+            else:
+                rag_context = self._rag_service.retrieve(
+                    task, workspace_path, local_only=scope is not None
+                )
+            if scope and not rag_context.sources:
+                # A local-only question must not be filled in by model memory,
+                # a different workspace, a public database, or a role template.
+                emit("status", "限定来源内未找到可用证据。")
+                message = (
+                    "证据不足：当前工作区未检索到可用来源。"
+                    if any("一" <= ch <= "鿿" for ch in task)
+                    else "Insufficient evidence: no eligible local sources were found."
+                )
+                return {
+                    "status": "success",
+                    "task": task,
+                    "agent": agent_id,
+                    "plugin": None,
+                    "action": "rag.insufficient_evidence",
+                    "output": message,
+                    "result": message,
+                    "error": None,
+                    "metadata": {
+                        "rag": {**rag_context.as_metadata(), "sources": []},
+                        "evidence_gate": {"scope": scope, "generation_skipped": True},
+                        "permission": {"checked": False, "result": "not_applicable"},
+                        "role_execution": "skipped_no_evidence",
+                    },
+                }
 
         # --- optional multi-agent chain ---
         if use_agent_chain:
-            rag_context = self._rag_service.retrieve(task, workspace_path)
+            assert rag_context is not None
             result = self._execute_agent_chain(
                 task,
                 task_id=task_id,
@@ -664,17 +720,26 @@ class Kernel:
                     agent_id="gamma",
                     progress_callback=progress_callback,
                     workspace_path=workspace_path,
+                    rag_context=rag_context,
                 )
                 result["agent"] = "gamma"
                 finalized_metadata = result.setdefault("metadata", {})
                 finalized_metadata["chain"] = chain
-                finalized_metadata["role_review"] = {"approved": True}
+                finalized_metadata["role_review"] = {
+                    "scope": "plan",
+                    "approved": bool(
+                        isinstance(chain_metadata, dict)
+                        and chain_metadata.get("beta_result", {}).get("approved")
+                    ),
+                    "answer_reviewed": False,
+                }
             metadata = result.setdefault("metadata", {})
             metadata["rag"] = {
                 **rag_context.as_metadata(),
                 "sources": list(rag_context.sources),
             }
             metadata["agent_mode"] = "multi"
+            metadata["role_execution"] = "sequential_rules"
             return result
 
         self._checkpoint_task(
@@ -689,26 +754,27 @@ class Kernel:
         emit("status", "Kernel 已接收任务，正在选择执行路径。")
 
         # --- dispatch: resolve plugin/action or fall back to LLM chat ---
-        dispatch = self._dispatch_plugin_task(
-            task, plugin_name, action, task_id, agent_id, progress_callback
-        )
-        if dispatch is None:
+        if plugin_name is None and action is None:
             return self._execute_llm_chat(
                 task,
                 task_id=task_id,
                 agent_id=agent_id,
                 progress_callback=progress_callback,
                 workspace_path=workspace_path,
+                rag_context=rag_context,
             )
-        selected_plugin, selected_action = dispatch
-        plugin_rag_context = None
-        if (
-            self._rag_service.classify_task(task, selected_plugin, selected_action)
-            == "knowledge_generation"
-        ):
-            plugin_rag_context = self._rag_service.retrieve(task, workspace_path)
-            params = dict(params or {})
-            params["_rag_context"] = plugin_rag_context.as_prompt_payload()
+        if not plugin_name or not action:
+            return {
+                "status": "plugin_error",
+                "task": task,
+                "agent": agent_id,
+                "plugin": plugin_name,
+                "action": action,
+                "output": None,
+                "error": "Specify both plugin and action for an explicit tool request.",
+                "metadata": {"permission": {"checked": False, "result": "not_run"}},
+            }
+        selected_plugin, selected_action = plugin_name, action
 
         self._checkpoint_task(
             task_id=task_id,
@@ -759,6 +825,16 @@ class Kernel:
                 task_id,
             )
 
+        plugin_rag_context = None
+        if selected_plugin == "rag-interface":
+            params = self._rag_service.local_plugin_params(params, workspace_path)
+        elif selected_plugin == "figure" and selected_action == "figure.workflow":
+            params = {"task": task, **(params or {})}
+        elif self._rag_service.classify_task(task, selected_plugin, selected_action) == "knowledge_generation":
+            plugin_rag_context = self._rag_service.retrieve(task, workspace_path)
+            params = dict(params or {})
+            params["_rag_context"] = plugin_rag_context.as_prompt_payload()
+
         # --- execute plugin and shape result ---
         result = self._execute_plugin(
             plugin,
@@ -771,6 +847,15 @@ class Kernel:
             task_id,
             emit,
         )
+        if selected_plugin == "rag-interface" and selected_action == "rag.query":
+            output = result.get("output")
+            items = output.get("items", []) if isinstance(output, dict) else []
+            status = "used" if items else "empty"
+            result.setdefault("metadata", {})["rag"] = {
+                "enabled": True,
+                "status": status if result.get("status") == "success" else "error",
+                "sources": items,
+            }
         if plugin_rag_context is not None:
             metadata = result.setdefault("metadata", {})
             if isinstance(metadata, dict):
@@ -779,24 +864,6 @@ class Kernel:
                     "sources": list(plugin_rag_context.sources),
                 }
         return result
-
-    def _dispatch_plugin_task(
-        self,
-        task: str,
-        plugin_name: str | None,
-        action: str | None,
-        task_id: str,
-        agent_id: str,
-        progress_callback: Callable[[dict[str, Any]], None] | None,
-    ) -> tuple[str, str] | None:
-        """Select plugin/action; return None to fall back to LLM chat."""
-        selected_plugin = plugin_name
-        selected_action = action
-        if selected_plugin is None or selected_action is None:
-            selected_plugin, selected_action = select_plugin_action(task)
-        if selected_plugin is None or selected_action is None:
-            return None
-        return selected_plugin, selected_action
 
     def _build_permission_context(
         self,
@@ -1038,11 +1105,13 @@ class Kernel:
         agent_id: str,
         progress_callback: Callable[[dict[str, Any]], None] | None = None,
         workspace_path: Path | None = None,
+        rag_context: RAGContext | None = None,
     ) -> dict[str, Any]:
         """Execute an unmatched natural-language task through the configured LLM."""
         # Ensure config is fresh before building LLM messages with permission context.
         self._config.reload()
-        rag_context = self._rag_service.retrieve(task, workspace_path)
+        if rag_context is None:
+            rag_context = self._rag_service.retrieve(task, workspace_path)
         return _execute_llm_chat_fn(
             task,
             task_id=task_id,
@@ -1052,6 +1121,8 @@ class Kernel:
             config_path=self._config_path,
             checkpoint_task_fn=self._checkpoint_task,
             progress_callback=progress_callback,
+            workspace_id=workspace_path.name if workspace_path else "",
+            project_root=self._project_root,
             rag_context={
                 **rag_context.as_metadata(),
                 "sources": list(rag_context.sources),

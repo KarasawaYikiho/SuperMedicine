@@ -13,6 +13,7 @@ from typing import Any
 
 from fastapi import WebSocket
 
+from core.web.presentation import clean_text, public_chat_result
 from core.web.runtime import (
     WebRuntime,
     experiment_session_path,
@@ -41,6 +42,14 @@ def application_data(result: Any) -> Any:
 logger = logging.getLogger(__name__)
 
 
+def _chat_response(result: Any) -> dict[str, Any]:
+    # Preserve the legacy plain-output API shape for custom kernels. The UI
+    # still requires an explicit success status before clearing user input.
+    if isinstance(result, dict) and result.keys() == {"output"} and isinstance(result["output"], str):
+        return {"output": clean_text(result["output"])}
+    return public_chat_result(result)
+
+
 def register_status_routes(app: Any, runtime: WebRuntime) -> None:
     # ---- REST endpoints --------------------------------------------------
 
@@ -62,18 +71,19 @@ def register_status_routes(app: Any, runtime: WebRuntime) -> None:
         message = request.get("message", "")
         workspace_id = request.get("workspace_id") or None
         agent_mode = request.get("agent_mode") or None
-        if not message:
+        if not isinstance(message, str) or not message.strip():
             return web_error("No message provided", 400)
-        if agent_mode not in {None, "single", "multi"}:
+        if agent_mode not in (None, "single", "multi"):
             return web_error("agent_mode must be 'single' or 'multi'", 400)
 
         try:
-            result = runtime.execute_chat_message(
+            result = await asyncio.to_thread(
+                runtime.execute_chat_message,
                 message, workspace_id=workspace_id, agent_mode=agent_mode
             )
-            return result
+            return _chat_response(result)
         except Exception:
-            logger.exception("Chat error")
+            logger.warning("Chat service failed")
             return web_error(
                 "对话服务暂时不可用，请检查模型配置后重试。",
                 500,
@@ -83,7 +93,7 @@ def register_status_routes(app: Any, runtime: WebRuntime) -> None:
 
 def register_workspace_paper_routes(app: Any, runtime: WebRuntime) -> None:
     @app.get("/api/v1/papers/search")
-    async def paper_search(
+    def paper_search(
         q: str, source: str = "pubmed", limit: int = 10
     ) -> Any:
         """Search user-selected public literature metadata providers."""
@@ -151,7 +161,7 @@ def register_workspace_paper_routes(app: Any, runtime: WebRuntime) -> None:
         )
 
     @app.post("/api/v1/workspaces/{workspace_id}/papers/import-online")
-    async def paper_import_online(
+    def paper_import_online(
         workspace_id: str, request: dict[str, Any]
     ) -> dict[str, Any]:
         """Import a selected online record as a managed Markdown paper."""
@@ -881,10 +891,16 @@ def register_websocket_routes(app: Any, runtime: WebRuntime) -> None:
                 except json.JSONDecodeError:
                     data = {"message": raw}
 
+                if not isinstance(data, dict):
+                    await websocket.send_json({"type": "error", "content": "No message provided"})
+                    continue
                 message = data.get("message", "")
                 workspace_id = data.get("workspace_id") or None
                 agent_mode = data.get("agent_mode") or None
-                if not message:
+                if agent_mode not in (None, "single", "multi"):
+                    await websocket.send_json({"type": "error", "content": "无效的 Agent 模式。"})
+                    continue
+                if not isinstance(message, str) or not message.strip():
                     await websocket.send_json(
                         {"type": "error", "content": "No message provided"}
                     )
@@ -894,13 +910,29 @@ def register_websocket_routes(app: Any, runtime: WebRuntime) -> None:
                 async def _stream_result() -> None:
                     loop = asyncio.get_running_loop()
 
+                    partial_line = ""
+
                     def progress_callback(info: dict[str, Any]) -> None:
-                        # Thread-safe: submit coroutine to the main event loop
-                        # from the worker thread spawned by run_in_executor.
+                        nonlocal partial_line
+                        kind = info.get("kind")
+                        if kind == "assistant_delta":
+                            # Never leak credentials split over provider chunks.
+                            partial_line += str(info.get("content") or info.get("message") or "")
+                            line, separator, tail = partial_line.rpartition("\n")
+                            if not separator:
+                                return
+                            partial_line = tail
+                            text = clean_text(line + separator)
+                        elif kind == "status":
+                            text = clean_text(info.get("message"))
+                        else:
+                            return
+                        progress = {"kind": kind, "message": text, "agent": clean_text(info.get("agent"))}
+                        # Keep progress and terminal frames in order.
                         asyncio.run_coroutine_threadsafe(
-                            websocket.send_json({"type": "progress", "data": info}),
+                            websocket.send_json({"type": "progress", "data": progress}),
                             loop,
-                        )
+                        ).result(timeout=10)
 
                     try:
                         result = await asyncio.get_event_loop().run_in_executor(
@@ -912,9 +944,9 @@ def register_websocket_routes(app: Any, runtime: WebRuntime) -> None:
                                 progress_callback=progress_callback,
                             ),
                         )
-                        await websocket.send_json({"type": "result", "data": result})
+                        await websocket.send_json({"type": "result", "data": _chat_response(result)})
                     except Exception:
-                        logger.exception("WebSocket chat error")
+                        logger.warning("WebSocket chat service failed")
                         await websocket.send_json(
                             {
                                 "type": "error",

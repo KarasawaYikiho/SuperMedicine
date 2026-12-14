@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 
 def settings_show(cli) -> dict[str, Any]:
     """Show the central, secret-safe persistent settings overview."""
-    service = PermissionLogSystemService(Path.cwd())
+    service = cli.service(PermissionLogSystemService)
     result = service.require_data(service.settings())
     result["commands"] = {
         "application_log": "supermedicine settings log-limit <bytes>",
@@ -33,7 +33,7 @@ def settings_show(cli) -> dict[str, Any]:
 
 def settings_log_limit(cli, max_total_bytes: int) -> dict[str, Any]:
     """Persist and immediately enforce the application-log directory cap."""
-    service = PermissionLogSystemService(Path.cwd())
+    service = cli.service(PermissionLogSystemService)
     result = service.require_data(
         service.set_application_log_limit(max_total_bytes)
     )
@@ -43,7 +43,7 @@ def settings_log_limit(cli, max_total_bytes: int) -> dict[str, Any]:
 
 def permission_status(cli) -> dict[str, Any]:
     """Show current CLI file access mode and authorized external roots."""
-    service = PermissionLogSystemService(Path.cwd())
+    service = cli.service(PermissionLogSystemService)
     file_access = service.require_data(service.permission_status())
     result = _permission_result(file_access, changed=False)
     result["config_load_error"] = file_access.get("config_load_error", "")
@@ -65,7 +65,7 @@ def permission_set_mode(
     explicit_confirmation = confirm_full
     if normalized == AccessMode.FULL and not explicit_confirmation and interactive:
         explicit_confirmation = _confirm_full_access_interactively()
-    service = PermissionLogSystemService(Path.cwd())
+    service = cli.service(PermissionLogSystemService)
     file_access = service.require_data(
         service.set_permission_mode(
             normalized.value, explicit_confirmation=explicit_confirmation
@@ -82,7 +82,7 @@ def permission_set_mode(
 
 def permission_authorize(cli, path: str | Path) -> dict[str, Any]:
     """Persistently authorize an external directory for conservative mode."""
-    service = PermissionLogSystemService(Path.cwd())
+    service = cli.service(PermissionLogSystemService)
     file_access = service.require_data(service.authorize_directory(path))
     result = _permission_result(
         file_access,
@@ -95,7 +95,7 @@ def permission_authorize(cli, path: str | Path) -> dict[str, Any]:
 
 def permission_revoke(cli, path: str | Path) -> dict[str, Any]:
     """Persistently remove an external directory authorization."""
-    service = PermissionLogSystemService(Path.cwd())
+    service = cli.service(PermissionLogSystemService)
     file_access = service.require_data(service.revoke_directory(path))
     result = _permission_result(
         file_access,
@@ -108,7 +108,7 @@ def permission_revoke(cli, path: str | Path) -> dict[str, Any]:
 
 def multi_agent_status(cli) -> dict[str, Any]:
     """Show whether the optional full four-role pipeline is enabled."""
-    service = PermissionLogSystemService(Path.cwd())
+    service = cli.service(PermissionLogSystemService)
     result = service.require_data(service.multi_agent_status())
     _log_json(result)
     return result
@@ -130,11 +130,11 @@ def self_evolve(
     acknowledge_risk: bool = False,
 ) -> dict[str, Any]:
     """Generate a self-evolution preview or confirmed artifact write."""
-    project_dir = Path.cwd()
+    project_dir = cli.paths.project_root
     confirmed = bool(confirm_write and not preview)
     audit_log = project_dir / ".supermedicine" / "policies" / "audit.jsonl"
 
-    service = ExperienceEvolutionService(project_dir)
+    service = cli.service(ExperienceEvolutionService)
     result = service.require_data(service.generate_evolution(
         instruction=instruction,
         artifact_type=artifact_type,
@@ -164,7 +164,7 @@ def self_evolve(
 
 def multi_agent_set(cli, enabled: bool) -> dict[str, Any]:
     """Persistently switch the optional full four-role pipeline."""
-    service = PermissionLogSystemService(Path.cwd())
+    service = cli.service(PermissionLogSystemService)
     result = service.require_data(service.set_multi_agent_enabled(enabled))
     result["message"] = (
         "Multi-Agent 完整四角色流程已启用。"

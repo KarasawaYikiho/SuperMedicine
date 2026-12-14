@@ -62,7 +62,16 @@ supermedicine paper import-online pubmed 12345678 --workspace demo
 supermedicine paper list --workspace demo
 ```
 
-Paper import is copy-only. External enrichment requires explicit confirmation
+Paper import preserves the source and copies it into the workspace. A copied
+paper is not automatically searchable: review its index status and warnings.
+A PDF with no extractable text needs OCR before it can contribute evidence.
+
+For a grounded answer, select the same workspace in GUI or OpenTUI, then ask
+for a summary with source titles and page numbers. Open the cited pages to
+verify the claims. If the workspace has no relevant evidence, do not treat an
+answer as a source. Configured remote providers may receive retrieved excerpts;
+use approved providers and do not import sensitive research data unless its
+handling is authorized. External enrichment requires explicit confirmation
 where implemented.
 
 ## 5. Record Experience
@@ -89,6 +98,19 @@ supermedicine tool list --workspace demo
 
 Tools are imported into the workspace before use.
 
+Use an explicit plugin/action when executing deterministic statistics. A chat
+question that merely mentions a t-test is not an instruction to run it.
+Pass the actual sample in JSON (or use `--params-file`); missing input is an
+error. The opt-in `{"demo":true}` output is labelled as sample data and must not
+be used as a research result.
+
+```bash
+supermedicine run "Welch t-test" --plugin python-stats --action stats.ttest --params-json '{"group1":[1,2,3],"group2":[4,5,6]}' --workspace demo
+```
+
+Numerical tests do not establish that a method is appropriate for the study
+design or that its assumptions are met.
+
 ## 7. Open the Primary Interfaces
 
 ```bash
@@ -99,7 +121,9 @@ supermedicine tui
 Installed Windows releases also provide `SuperMedicineGUI.exe`.
 
 The interactive TUI requires Bun and the locked npm dependency installed by
-`npm ci`.
+`npm ci`. In its papers page, enter `search:关键词` (PubMed) or
+`search:crossref:关键词`. Select a candidate with Tab and press Enter to import.
+Select the same workspace before opening chat.
 
 ## Operational Checks
 

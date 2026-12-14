@@ -23,7 +23,7 @@ const PAGE_CONTENT = Object.freeze({
 const FORM_ROUTES = Object.freeze({
   settings: ["日志总上限（字节）", "输入正整数，例如 1073741824"],
   workspace: ["工作区名称", "输入工作区名称"],
-  paper: ["论文文件", "输入本地论文文件路径"],
+  paper: ["论文：本地路径 / search:关键词 / search:crossref:关键词", "路径、检索词或 pubmed:ID / crossref:DOI"],
   experience: ["经验摘要", "输入可复用的研究经验"],
   llm: ["模型提供方", "输入提供方名称"],
   experiment: ["实验协议", "输入协议名称"],
@@ -33,7 +33,7 @@ const ACTION_LABELS = Object.freeze({
   settings: "应用日志上限",
   dashboard: "刷新状态",
   workspace: "创建工作区",
-  paper: "导入论文",
+  paper: "检索 / 导入论文",
   experience: "添加经验",
   tool: "初始化工具目录",
   dialog: "刷新历史",
@@ -81,8 +81,14 @@ export function createPage(renderer, route, resources) {
   page.add(createText(renderer, { content: route.label, fg: THEME.accent }))
 
   if (route.id === "chat") {
+    const answer = createText(renderer, {
+      id: "chat-answer", content: resources.answer || "", height: "auto",
+      wrapMode: "word", flexShrink: 0, visible: Boolean(resources.answer),
+    })
+    page.add(answer)
     page.add(new MarkdownRenderable(renderer, {
       id: "page-markdown-chat",
+      visible: !resources.answer,
       width: "100%",
       height: 5,
       content: "## 开始新的科研对话\n\n选择工作区后在下方输入问题。",
@@ -106,6 +112,7 @@ export function createPage(renderer, route, resources) {
       id: `page-field-${route.id}`,
       width: "100%",
       placeholder: form[1],
+      value: resources.fieldValue || "",
       fg: THEME.text,
       backgroundColor: THEME.surface,
     })
@@ -114,59 +121,89 @@ export function createPage(renderer, route, resources) {
 
   const feedback = createText(renderer, {
     id: `page-feedback-${route.id}`,
-    content: "",
+    content: resources.feedback || "",
+    height: "auto",
+    wrapMode: "word",
     fg: THEME.warning,
   })
-  const records = Array.isArray(resources.pageFixtures?.[route.id])
-    ? resources.pageFixtures[route.id]
-    : []
-  for (const [index, record] of records.entries()) {
-    const presented = presentationRecord(record)
-    page.add(createListItem(renderer, {
-      id: `page-record-${route.id}-${index}`,
-      label: presented.label,
-      async onActivate() {
-        if (!presented.activation || !resources.onActivate) return
-        feedback.content = "处理中…"
-        renderer.requestRender()
-        try {
-          await resources.onActivate(route.id, presented.activation)
-          feedback.content = "已更新。"
-        } catch (error) {
-          feedback.content = userFacingError(error)
-        }
-        renderer.requestRender()
-      },
-      onError(error) {
-        feedback.content = userFacingError(error)
-        renderer.requestRender()
-      },
-    }))
+  let busy = false
+  async function execute(operation) {
+    if (busy || page.isDestroyed) return
+    busy = true
+    feedback.content = "处理中…"
+    renderer.requestRender()
+    try {
+      const previous = field?.value || ""
+      const outcome = await operation()
+      resources.onContextChange?.()
+      if (page.isDestroyed || renderer.isDestroyed) return
+      const message = safeUiText(typeof outcome === "string" ? outcome : outcome?.message, "未收到有效结果。")
+      if (outcome?.refreshed || outcome?.candidates) {
+        resources.redraw({
+          feedback: message,
+          candidates: outcome.candidates,
+          fieldValue: field?.value !== previous || outcome.candidates ? field?.value : "",
+        })
+        return
+      }
+      feedback.content = message
+    } catch (error) {
+      if (page.isDestroyed || renderer.isDestroyed) return
+      feedback.content = userFacingError(error)
+    } finally {
+      busy = false
+    }
+    if (!page.isDestroyed) {
+      page.scrollChildIntoView(feedback.id)
+      renderer.requestRender()
+    }
   }
 
-  if (route.id !== "chat" && records.length === 0) {
-    addEmptyState(renderer, page, route, resources.pageNotices?.[route.id] || "")
+  function submit() {
+    return execute(() => {
+      if (!resources.onAction) throw { code: "disconnected" }
+      return resources.onAction(route.id, field?.value || "")
+    })
   }
-  if (route.id !== "chat") {
+
+  function addButton() {
     page.add(createActionButton(renderer, {
       id: `page-action-${route.id}`,
       label: ACTION_LABELS[route.id],
-      async onActivate() {
-        feedback.content = "处理中…"
-        renderer.requestRender()
-        try {
-          feedback.content = await resources.onAction?.(route.id, field?.value || "") || "已刷新"
-        } catch (error) {
-          feedback.content = userFacingError(error)
-        }
-        renderer.requestRender()
-      },
-      onError(error) {
-        feedback.content = userFacingError(error)
-        renderer.requestRender()
-      },
+      onActivate: submit,
     }))
     page.add(feedback)
   }
+
+  function addRecords(items, kind) {
+    for (const [index, record] of items.entries()) {
+      const presented = presentationRecord(record)
+      page.add(createListItem(renderer, {
+        id: `page-${kind}-${route.id}-${index}`,
+        label: presented.label,
+        onActivate() {
+          if (!presented.activation || !resources.onActivate) return
+          return execute(() => resources.onActivate(route.id, presented.activation))
+        },
+      }))
+    }
+  }
+
+  field?.on("enter", submit)
+  if (route.id === "paper") {
+    addButton()
+    if (resources.candidates?.length) {
+      addRecords(resources.candidates, "candidate")
+      page.add(createText(renderer, { content: "本地论文", fg: THEME.accent }))
+    }
+  }
+  const records = Array.isArray(resources.pageFixtures?.[route.id])
+    ? resources.pageFixtures[route.id]
+    : []
+  addRecords(records, "record")
+  if (route.id !== "chat" && records.length === 0) {
+    addEmptyState(renderer, page, route, resources.pageNotices?.[route.id] || "")
+  }
+  if (route.id !== "chat" && route.id !== "paper") addButton()
   return page
 }

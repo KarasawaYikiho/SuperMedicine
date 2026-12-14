@@ -17,6 +17,7 @@ from core.logs.session import (
 )
 from core.plugin_registry import PluginRegistry
 from core.runtime_capabilities import required_runtime_snapshot
+from core.runtime_paths import RuntimePaths
 from permission.access_mode import (
     AccessMode,
     FileAccessOperation,
@@ -47,8 +48,14 @@ class PermissionLogSystemService:
         project_root: str | Path | None = None,
         *,
         config_path: str | Path | None = None,
+        resource_root: str | Path | None = None,
     ) -> None:
         self.project_root = Path(project_root or Path.cwd()).resolve()
+        self.resource_root = (
+            Path(resource_root).resolve()
+            if resource_root is not None
+            else RuntimePaths.resolve(project_root=self.project_root).resource_root
+        )
         self.config = ConfigCenter(
             Path(config_path) if config_path else resolve_config_path(self.project_root)
         )
@@ -142,14 +149,18 @@ class PermissionLogSystemService:
                 if provider_result.ok and isinstance(provider_result.data, dict)
                 else {}
             )
-            runtime = required_runtime_snapshot(self.project_root)
+            runtime = required_runtime_snapshot(
+                self.project_root,
+                config_path=self.config.config_path,
+                resource_root=self.resource_root,
+            )
             return {
                 "version": API_VERSION,
                 "project_dir": str(self.project_root),
                 "config_initialized": self.config.config_path.exists(),
                 "plugin_count": len(
                     PluginRegistry(
-                        self.project_root / "plugins", allow_package_fallback=True
+                        self.resource_root / "plugins", allow_package_fallback=False
                     ).discover()
                 ),
                 "llm_provider": provider.get("provider", "未配置") if provider else "未配置",
@@ -170,7 +181,11 @@ class PermissionLogSystemService:
             )
             config_diag = self.config.diagnostics()
             llm_diag = manager.diagnostics()
-            runtime = required_runtime_snapshot(self.project_root)
+            runtime = required_runtime_snapshot(
+                self.project_root,
+                config_path=self.config.config_path,
+                resource_root=self.resource_root,
+            )
             database_path = self.config.config_path.parent / "data.db"
             result: dict[str, Any] = {
                 "ok": bool(config_diag.get("exists"))
@@ -227,7 +242,7 @@ class PermissionLogSystemService:
     def plugin_capabilities(self) -> ServiceResult[dict[str, dict[str, Any]]]:
         def action() -> dict[str, dict[str, Any]]:
             registry = PluginRegistry(
-                self.project_root / "plugins", allow_package_fallback=True
+                self.resource_root / "plugins", allow_package_fallback=False
             )
             return {
                 meta.name: {

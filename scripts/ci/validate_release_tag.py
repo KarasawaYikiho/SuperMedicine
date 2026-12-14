@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Validate release version and source commit identity."""
 
 from __future__ import annotations
@@ -9,16 +8,17 @@ import subprocess
 import sys
 from pathlib import Path
 
-REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
-if str(REPOSITORY_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPOSITORY_ROOT))
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from scripts.ci.release_version import release_names
 
 try:
     import tomllib
 except ModuleNotFoundError:  # pragma: no cover - Python 3.10
     import tomli as tomllib  # type: ignore[import-not-found,no-redef]
 
-from scripts.ci.release_version import release_names  # noqa: E402
+REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 
 
 def package_version() -> str:
@@ -36,7 +36,11 @@ def _run(*command: str, check: bool = True) -> subprocess.CompletedProcess[str]:
     )
 
 
-def validate(tag: str, sha: str, *, dry_run: bool, allow_non_tag: bool) -> dict[str, str]:
+def validate(
+    tag: str, sha: str, *, dry_run: bool, allow_non_tag: bool
+) -> dict[str, str]:
+    if allow_non_tag and not dry_run:
+        raise ValueError("a non-tag source is only permitted for dry-run verification")
     version = package_version()
     expected_tag, release_title, archive_name = release_names(version)
     effective_tag = expected_tag if allow_non_tag else tag
@@ -50,7 +54,16 @@ def validate(tag: str, sha: str, *, dry_run: bool, allow_non_tag: bool) -> dict[
         )
 
     if not allow_non_tag:
-        tag_commit = _run("git", "rev-list", "-n", "1", effective_tag).stdout.strip()
+        resolved = _run(
+            "git",
+            "rev-parse",
+            "--verify",
+            f"refs/tags/{effective_tag}^{{commit}}",
+            check=False,
+        )
+        if resolved.returncode:
+            raise ValueError(f"missing or invalid tag: {effective_tag}")
+        tag_commit = resolved.stdout.strip()
         if tag_commit != sha:
             raise ValueError(
                 f"tag commit {tag_commit!r} does not match build commit {sha!r}"
@@ -78,7 +91,7 @@ def main(argv: list[str] | None = None) -> int:
             dry_run=args.dry_run,
             allow_non_tag=args.allow_non_tag,
         )
-    except ValueError as exc:
+    except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 

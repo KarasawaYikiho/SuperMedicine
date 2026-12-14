@@ -737,7 +737,7 @@ class TestIntegration:
             plugins_dir="plugins",
             policies_dir=policies,
         )
-        result = kernel.execute_task("smoke medical task")
+        result = kernel.execute_task("descriptive stats", params={"data": [1, 2, 3]})
         assert result["status"] == "denied"
         assert result["output"] is None
         assert result["error"] == "Permission denied by canonical policy chain."

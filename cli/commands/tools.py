@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 
 def tool_init(cli, workspace_id: str) -> dict:
     """Initialize workspace-local Python/R tool directories."""
-    service = ExperimentToolService(Path.cwd())
+    service = _service(cli)
     result = service.require_data(service.initialize_tools(workspace_id))
     _log_json(result)
     return result
@@ -24,7 +24,7 @@ def tool_init(cli, workspace_id: str) -> dict:
 
 def tool_list(cli, workspace_id: str, language: str | None = None) -> dict:
     """List workspace-local tools grouped by language."""
-    service = ExperimentToolService(Path.cwd())
+    service = _service(cli)
     result = service.require_data(
         service.list_tools(workspace_id, language=language)
     )
@@ -34,7 +34,7 @@ def tool_list(cli, workspace_id: str, language: str | None = None) -> dict:
 
 def tool_scan(cli, language: str | None = None) -> dict:
     """Scan Python/R source tool directories for selectable import candidates."""
-    service = ExperimentToolService(Path.cwd())
+    service = _service(cli)
     result = service.require_data(service.scan_tools(language))
     _log_json(result)
     return result
@@ -49,7 +49,7 @@ def tool_add(
     overwrite: bool = False,
 ) -> dict:
     """Import scanned Python/R tools selected from the candidate list."""
-    service = ExperimentToolService(Path.cwd())
+    service = _service(cli)
     result = service.require_data(
         service.import_tools(
             workspace_id,
@@ -64,7 +64,7 @@ def tool_add(
 
 def tool_show(cli, workspace_id: str, language: str, tool_id: str) -> dict:
     """Show one workspace-local tool manifest."""
-    service = ExperimentToolService(Path.cwd())
+    service = _service(cli)
     result = service.require_data(
         service.show_tool(workspace_id, language, tool_id)
     )
@@ -83,7 +83,7 @@ def tool_run(
     output_path: str | None = None,
 ) -> dict:
     """Prepare a guarded workspace-local tool invocation without unsafe execution."""
-    service = ExperimentToolService(Path.cwd())
+    service = _service(cli)
     result = service.require_data(
         service.prepare_tool(
             workspace_id,
@@ -98,13 +98,21 @@ def tool_run(
     return result
 
 
-def _service() -> ExperimentToolService:
-    return ExperimentToolService(Path.cwd())
+def _service(cli) -> ExperimentToolService:
+    # Existing projects may have their own tool catalog. Installed packages
+    # supply the catalog when no project-local one has been set up.
+    paths = cli.paths
+    resources = (
+        paths.project_root
+        if (paths.project_root / "plugins" / "tools").is_dir()
+        else paths.resource_root
+    )
+    return cli.service(ExperimentToolService, resource_root=resources)
 
 
 def experiment_start(cli, protocol: str, session_id: str | None = None) -> dict:
     """Start a standalone experiment guide session and persist it as JSON."""
-    service = _service()
+    service = _service(cli)
     result = service.require_data(
         service.start_experiment(protocol, session_id=session_id)
     )
@@ -114,7 +122,7 @@ def experiment_start(cli, protocol: str, session_id: str | None = None) -> dict:
 
 def experiment_list(cli) -> list[dict]:
     """List configured experiment protocols discovered from plugins/experiments."""
-    service = _service()
+    service = _service(cli)
     result = service.require_data(service.list_experiments())
     _log_json(result)
     return result
@@ -122,7 +130,7 @@ def experiment_list(cli) -> list[dict]:
 
 def experiment_context(cli, protocol: str | None = None) -> dict:
     """Show the experiment context and authoring rules injected into LLM chat."""
-    service = _service()
+    service = _service(cli)
     result = service.require_data(service.experiment_context(protocol))
     _log_json(result)
     return result
@@ -141,7 +149,7 @@ def experiment_add_config(
         config_json and config_json.strip()
     ):
         raise ValueError("provide exactly one of --instruction or --config-json")
-    service = _service()
+    service = _service(cli)
     config = service.parse_input(config_json) if config_json else None
     result = service.require_data(
         service.add_experiment_config(
@@ -157,7 +165,7 @@ def experiment_add_config(
 
 def experiment_show(cli, session_file: str | Path) -> dict:
     """Show a persisted experiment guide session."""
-    service = _service()
+    service = _service(cli)
     result = service.require_data(service.show_experiment(session_file))
     _log_json(result)
     return result
@@ -172,7 +180,7 @@ def experiment_submit(
     calculate: bool = False,
 ) -> dict:
     """Submit data for the current experiment step."""
-    service = _service()
+    service = _service(cli)
     result = service.require_data(
         service.submit_experiment(
             session_file, step_id, input_json, calculate=calculate
@@ -184,7 +192,7 @@ def experiment_submit(
 
 def log_write(cli, message: str, session_id: str | None = None) -> dict:
     """Write a redacted log report."""
-    service = PermissionLogSystemService(Path.cwd())
+    service = cli.service(PermissionLogSystemService)
     result = service.require_data(service.write_log(message, session_id=session_id))
     _log_json(result)
     return result
@@ -192,7 +200,7 @@ def log_write(cli, message: str, session_id: str | None = None) -> dict:
 
 def log_list(cli) -> list[dict]:
     """List redacted log report summaries."""
-    service = PermissionLogSystemService(Path.cwd())
+    service = cli.service(PermissionLogSystemService)
     result = service.require_data(service.list_logs())
     _log_json(result)
     return result
@@ -200,7 +208,7 @@ def log_list(cli) -> list[dict]:
 
 def log_show(cli, file_name: str) -> dict:
     """Show a redacted log report."""
-    service = PermissionLogSystemService(Path.cwd())
+    service = cli.service(PermissionLogSystemService)
     result = service.require_data(service.show_log(file_name))
     _log_json(result)
     return result
@@ -210,7 +218,7 @@ def log_location(
     cli, *, file_name: str | None = None, session_id: str | None = None
 ) -> dict:
     """Show redacted log/report/audit storage locations."""
-    service = PermissionLogSystemService(Path.cwd())
+    service = cli.service(PermissionLogSystemService)
     result = service.require_data(
         service.log_storage(file_name=file_name, session_id=session_id)
     )
@@ -251,7 +259,7 @@ def log_follow(
         if iterations <= 0:
             raise ValueError("--iterations must be a positive integer")
 
-    service = PermissionLogSystemService(Path.cwd())
+    service = cli.service(PermissionLogSystemService)
     rendered_snapshots = 0
     latest: dict[str, Any] | None = None
     while iterations is None or rendered_snapshots < iterations:

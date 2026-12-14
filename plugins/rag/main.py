@@ -64,7 +64,7 @@ def execute(
                 error=f"Unsupported rag-interface action: {action}",
                 metadata=metadata,
             )
-    except (TypeError, ValueError) as exc:
+    except (OSError, TypeError, ValueError) as exc:
         return plugin_result(
             status="plugin_error",
             plugin=PLUGIN_NAME,
@@ -163,6 +163,15 @@ def _base_metadata(context: dict[str, Any]) -> dict[str, Any]:
 
 
 def _storage_dir(params: dict[str, Any]) -> Path:
+    workspace = params.get("_workspace")
+    if workspace is not None:
+        if not isinstance(workspace, dict) or not workspace.get("path"):
+            raise ValueError("A selected workspace must include its path")
+        root = Path(workspace["path"]).resolve()
+        storage = (root / ".supermedicine" / "rag" / "local").resolve()
+        if not storage.is_relative_to(root):
+            raise ValueError("RAG storage must remain within its workspace")
+        return storage
     storage_dir = params.get("storage_dir")
     if storage_dir is None:
         return Path(".supermedicine") / "rag" / "local"

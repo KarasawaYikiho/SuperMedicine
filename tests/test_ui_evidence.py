@@ -1,0 +1,110 @@
+"""Regression tests for the shared evidence contract and the native OpenTUI UI."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import shutil
+
+import pytest
+
+from core.paper_import.online import OnlinePaper, OnlinePaperClient
+from core.runtime_paths import RuntimePaths
+from core.tui.opentui_runtime import interaction_matrix_opentui_runtime
+from core.tui.service_bridge import bridge_request
+from core.web.runtime import WebRuntime
+
+
+@pytest.mark.parametrize(
+    "result,code",
+    [
+        ({"status": "denied", "output": "ignore me"}, "permission_denied"),
+        ({"status": "failed", "error": {"message": "private"}}, "chat_failed"),
+        ({"status": "llm_configuration_error"}, "llm_configuration_error"),
+        ({"status": "success", "output": None}, "empty_response"),
+        ({"status": "success", "output": {}}, "empty_response"),
+        ({"output": "not confirmed"}, "chat_failed"),
+    ],
+)
+def test_tui_failures_are_not_success_or_raw_errors(tmp_path, monkeypatch, result, code):
+    monkeypatch.setattr(WebRuntime, "execute_chat_message", lambda *a, **kw: result)
+    response = bridge_request({"operation": "submit", "route": "chat", "value": "问"}, tmp_path)
+    assert response["ok"] is False and response["data"] is None
+    assert response["error"]["code"] == code
+    assert "private" not in str(response)
+
+
+def test_http_websocket_and_tui_share_safe_complete_answer(tmp_path, monkeypatch):
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+    from core.web.server import create_app
+
+    result = {
+        "status": "success",
+        "output": {"message": "段" * 202 + "\n第二段\n\x1b[31mapi_key=private\n末行"},
+        "metadata": {
+            "sources": [{"id": "A", "page": 3, "title": "标题", "source_path": "/private/path"}],
+            "citation_review": {"status": "unknown_reference"},
+        },
+        "llm_response": {"internal": "private"},
+    }
+    monkeypatch.setattr(WebRuntime, "execute_chat_message", lambda *a, **kw: result)
+    paths = RuntimePaths.resolve(project_root=tmp_path)
+    with TestClient(create_app(paths=paths)) as client:
+        http = client.post("/api/v1/chat", json={"message": "问"}).json()
+        with client.websocket_connect("/ws/chat") as ws:
+            ws.send_json({"message": "问"})
+            assert ws.receive_json() == {"type": "result", "data": http}
+        result.update(status="denied")
+        denied = client.post("/api/v1/chat", json={"message": "问"}).json()
+        assert denied["output"] is None and denied["error"]["code"] == "permission_denied"
+        result.update(status="success")
+    tui = bridge_request({"operation": "submit", "route": "chat", "value": "问"}, paths)
+    assert tui["data"]["message"] == http["display"]
+    assert "段" * 202 + "\n第二段" in http["display"]
+    assert "末行" in http["display"] and "标题 · 第 3 页" in http["display"]
+    assert "未在检索来源中找到" in http["display"]
+    assert http["metadata"]["sources"][0]["page"] == 3
+    assert "private" not in str(http) and "\x1b" not in http["display"]
+
+
+def test_online_candidate_import_is_scoped_and_indexed(tmp_path, monkeypatch):
+    paper = OnlinePaper("crossref", "10.0000/test", "Controlled study", abstract="quasar")
+    calls = []
+
+    def search(self, query, *, source, limit):
+        assert query == "quasar" and source == "crossref" and limit == 10
+        return [paper]
+
+    def get(self, source, external_id):
+        calls.append((source, external_id))
+        return paper
+
+    monkeypatch.setattr(OnlinePaperClient, "search", search)
+    monkeypatch.setattr(OnlinePaperClient, "get", get)
+    assert bridge_request({"operation": "submit", "route": "workspace", "value": "first"}, tmp_path)["ok"]
+    response = bridge_request(
+        {"operation": "action", "route": "paper", "value": "search:crossref:quasar"}, tmp_path
+    )
+    assert response["data"][0]["title"] == "Controlled study" and calls == []
+    activate = {
+        "operation": "activate", "route": "paper",
+        "record": {
+            "source": paper.source, "external_id": paper.external_id,
+            "workspace_id": response["meta"]["workspace_id"],
+        },
+    }
+    assert bridge_request(activate, tmp_path)["data"]["index_status"] == "imported"
+    assert bridge_request({"operation": "submit", "route": "workspace", "value": "second"}, tmp_path)["ok"]
+    assert bridge_request(activate, tmp_path)["error"]["code"] == "workspace_changed"
+    assert calls == [("crossref", "10.0000/test")]
+
+
+def test_interaction_matrix_executes_bun_and_python_bridge(tmp_path, monkeypatch):
+    root = Path(__file__).resolve().parents[1]
+    if not shutil.which("bun") or not (root / "node_modules" / "@opentui" / "core").is_dir():
+        pytest.skip("Bun and native OpenTUI dependencies are needed for the renderer matrix")
+    monkeypatch.delenv("SUPERMEDICINE_OPENTUI_JS_RUNTIME", raising=False)
+    completed = interaction_matrix_opentui_runtime(project_root=tmp_path)
+    assert completed.returncode == 0, completed.stderr
+    assert "SUPERMEDICINE_OPENTUI_MATRIX_OK" in completed.stdout
+    assert "mouse=true cancel=true recovered=true actions=14 transport=python" in completed.stdout

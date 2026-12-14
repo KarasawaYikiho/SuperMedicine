@@ -141,9 +141,9 @@ or run `SuperMedicineInstaller.exe` from a complete release archive. The only
 question is the installation directory. Existing installs are updated while
 preserving user data and configuration.
 
-Run `python uninstall_entry.py` from the installed directory for one-command
-removal of installer-owned files. Use `--project-dir` only for a different
-installation.
+Run `python uninstall_entry.py` from the installed directory to confirm removal
+of installer-owned files while keeping user data. Use `--project-dir` only for
+a different installation.
 
 Advanced automation / CI may use explicit flags such as:
 
@@ -180,21 +180,23 @@ Dry run first:
 python uninstall_entry.py --dry-run
 ```
 
-Remove installer-owned local artifacts:
+Remove installer-owned files, with interactive confirmation. Research workspaces
+and runtime data are kept by default:
 
 ```bash
-python uninstall_entry.py --force
+python uninstall_entry.py
 ```
 
-Preserve user data when needed:
+Use `--yes` for a deliberately unattended normal uninstall. To delete user
+data, back it up first, then explicitly choose and confirm the separate purge:
 
 ```bash
-python uninstall_entry.py --force --preserve-user-data
+python uninstall_entry.py --purge-user-data --dry-run
+python uninstall_entry.py --purge-user-data
 ```
 
-The uninstaller does not remove the source repository or uninstall the Python
-package by default. It removes project-owned runtime state and artifacts
-recorded by the installer.
+The uninstaller does not remove the source repository or uninstall a separately
+installed Python package.
 
 ## Troubleshooting
 

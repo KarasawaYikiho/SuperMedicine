@@ -77,12 +77,17 @@ def test_frozen_tui_uses_shared_user_data_root_not_executable_dist(
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "executable", str(executable))
     monkeypatch.delenv("SM_PROJECT_ROOT", raising=False)
+    monkeypatch.delenv("SM_CONFIG", raising=False)
 
     if sys.platform == "win32":
         user_data_root = tmp_path / "LocalAppData"
         monkeypatch.setenv("LOCALAPPDATA", str(user_data_root))
+    elif sys.platform == "darwin":
+        monkeypatch.setenv("HOME", str(tmp_path))
+        user_data_root = tmp_path / "Library" / "Application Support"
     else:
-        user_data_root = Path.home() / ".local" / "share"
+        user_data_root = tmp_path / "xdg-share"
+        monkeypatch.setenv("XDG_DATA_HOME", str(user_data_root))
 
     assert _project_root(None) == (user_data_root / "SuperMedicine").resolve()
 
@@ -105,3 +110,11 @@ def test_historical_tui_modules_resolve_to_explicit_opentui_aliases(
 
     assert hasattr(module, symbol)
     assert module.OPENTUI_REPLACEMENT == "core.tui.app.launch_tui"
+
+
+def test_interactive_tui_reports_nonzero_process_exit(tmp_path, monkeypatch):
+    monkeypatch.setattr("core.logs.handler.configure_tui_log_storage", lambda root: None)
+    monkeypatch.setattr("core.tui.app.launch_opentui_runtime", lambda **kwargs: 17)
+    status = launch_tui(project_root=tmp_path)
+    assert not status.interactive
+    assert "17" in status.message

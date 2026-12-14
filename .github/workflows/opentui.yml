@@ -45,6 +45,8 @@ jobs:
         run: |
           bun --version
           npm run opentui:smoke
+      - name: Renderer and interaction regression tests
+        run: npm run opentui:test:all
       - name: Bridge regression tests
         shell: pwsh
         run: |

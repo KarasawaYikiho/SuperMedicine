@@ -61,7 +61,7 @@ def paper_import(
     confirm_enrich: bool = False,
 ) -> dict:
     """Import a local paper into an explicitly selected workspace."""
-    service = PaperRAGService(Path.cwd())
+    service = cli.service(PaperRAGService)
     result = service.require_data(
         service.import_paper(
             workspace_id,
@@ -79,7 +79,7 @@ def paper_search(
     cli, query: str, *, source: str = "pubmed", limit: int = 10
 ) -> list[dict]:
     """Search public paper metadata without importing it."""
-    service = PaperRAGService(cli.paths.project_root)
+    service = cli.service(PaperRAGService)
     result = service.require_data(
         service.search_online(query, source=source, limit=limit)
     )
@@ -91,7 +91,7 @@ def paper_import_online(
     cli, workspace_id: str, source: str, external_id: str
 ) -> dict:
     """Import one selected public record into a workspace and local RAG."""
-    service = PaperRAGService(cli.paths.project_root)
+    service = cli.service(PaperRAGService)
     result = service.require_data(
         service.import_online(workspace_id, source, external_id)
     )
@@ -101,7 +101,7 @@ def paper_import_online(
 
 def paper_list(cli, workspace_id: str) -> list[dict]:
     """List papers from an explicitly selected workspace."""
-    service = PaperRAGService(Path.cwd())
+    service = cli.service(PaperRAGService)
     papers = service.require_data(service.list_papers(workspace_id))
     _log_json(papers)
     return papers
@@ -109,7 +109,7 @@ def paper_list(cli, workspace_id: str) -> list[dict]:
 
 def paper_show(cli, workspace_id: str, paper_id: str) -> dict:
     """Show one imported paper from an explicitly selected workspace."""
-    service = PaperRAGService(Path.cwd())
+    service = cli.service(PaperRAGService)
     result = service.require_data(service.show_paper(workspace_id, paper_id))
     _log_json(result)
     return result
@@ -117,7 +117,7 @@ def paper_show(cli, workspace_id: str, paper_id: str) -> dict:
 
 def paper_edit(cli, workspace_id: str, paper_id: str, metadata: dict) -> dict:
     """Edit metadata for one imported paper from an explicit workspace."""
-    service = PaperRAGService(Path.cwd())
+    service = cli.service(PaperRAGService)
     result = service.require_data(
         service.edit_metadata(workspace_id, paper_id, metadata)
     )
@@ -129,7 +129,7 @@ def paper_enrich(
     cli, workspace_id: str, paper_id: str, confirm_enrich: bool
 ) -> dict:
     """Enrich one imported paper after explicit confirmation and permission approval."""
-    service = PaperRAGService(Path.cwd())
+    service = cli.service(PaperRAGService)
     result = service.require_data(
         service.enrich_metadata(
             workspace_id, paper_id, confirm=confirm_enrich
@@ -139,10 +139,6 @@ def paper_enrich(
     return result
 
 
-def _service() -> ExperienceEvolutionService:
-    return ExperienceEvolutionService(Path.cwd())
-
-
 def experience_suggest(
     cli,
     workspace_id: str,
@@ -150,7 +146,7 @@ def experience_suggest(
     title: str | None = None,
     tags: list[str] | None = None,
 ) -> dict:
-    service = _service()
+    service = cli.service(ExperienceEvolutionService)
     result = service.require_data(
         service.suggest_experience(
             workspace_id, summary, title=title, tags=tags
@@ -169,7 +165,7 @@ def experience_add(
     tags: list[str] | None = None,
     confirm: bool = False,
 ) -> dict:
-    service = _service()
+    service = cli.service(ExperienceEvolutionService)
     result = service.require_data(
         service.add_experience(
             workspace_id, scope, title, summary, tags=tags, confirm=confirm
@@ -182,7 +178,7 @@ def experience_add(
 def experience_list(
     cli, workspace_id: str, include_general: bool = False
 ) -> list[dict]:
-    service = _service()
+    service = cli.service(ExperienceEvolutionService)
     result = service.require_data(
         service.list_experiences(workspace_id, include_general=include_general)
     )
@@ -193,7 +189,7 @@ def experience_list(
 def experience_view(
     cli, record_id: str, workspace_id: str, scope: str | None = None
 ) -> dict:
-    service = _service()
+    service = cli.service(ExperienceEvolutionService)
     result = service.require_data(
         service.view_experience(record_id, workspace_id, scope)
     )
@@ -210,7 +206,7 @@ def experience_edit(
     summary: str | None = None,
     tags: list[str] | None = None,
 ) -> dict:
-    service = _service()
+    service = cli.service(ExperienceEvolutionService)
     result = service.require_data(
         service.edit_experience(
             record_id,
@@ -228,7 +224,7 @@ def experience_edit(
 def experience_delete(
     cli, record_id: str, workspace_id: str, scope: str, confirm: str
 ) -> dict:
-    service = _service()
+    service = cli.service(ExperienceEvolutionService)
     result = service.require_data(
         service.delete_experience(
             record_id, workspace_id, scope, confirm=confirm
@@ -245,7 +241,7 @@ def experience_export(
     include_general: bool = False,
     output: str | None = None,
 ) -> str:
-    service = _service()
+    service = cli.service(ExperienceEvolutionService)
     rendered = service.require_data(
         service.export_experiences(
             workspace_id,

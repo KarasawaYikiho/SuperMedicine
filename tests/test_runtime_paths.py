@@ -251,3 +251,37 @@ def test_windows_gui_without_localappdata_uses_user_profile_fallback(tmp_path):
     assert paths.project_root == (
         profile / "AppData" / "Local" / "SuperMedicine"
     ).resolve()
+
+
+def test_wheel_uses_writable_user_data_and_keeps_packaged_resources(tmp_path):
+    package_root = tmp_path / "install-target"
+    (package_root / "supermedicine-0.5.0b0.dist-info").mkdir(parents=True)
+    data_home = tmp_path / "xdg-data"
+    paths = RuntimePaths.resolve(
+        source_root=package_root,
+        platform="linux",
+        frozen=False,
+        environ={"XDG_DATA_HOME": str(data_home)},
+    )
+    assert paths.resource_root == package_root
+    assert paths.project_root == data_home / "SuperMedicine"
+    assert paths.data_root != package_root / ".supermedicine"
+    assert not package_root.joinpath(".supermedicine").exists()
+
+
+def test_packaged_paths_allow_explicit_writable_root_and_ignore_relative_xdg(tmp_path):
+    package_root = tmp_path / "install-target"
+    (package_root / "supermedicine-0.5.0b0.dist-info").mkdir(parents=True)
+    home = tmp_path / "home"
+    first = RuntimePaths.resolve(
+        source_root=package_root,
+        platform="linux",
+        environ={"HOME": str(home), "XDG_DATA_HOME": "relative"},
+    )
+    assert first.project_root == home / ".local" / "share" / "SuperMedicine"
+    second = RuntimePaths.resolve(
+        source_root=package_root,
+        platform="linux",
+        environ={"SM_PROJECT_ROOT": str(tmp_path / "portable")},
+    )
+    assert second.project_root == tmp_path / "portable"

@@ -33,11 +33,12 @@ Claude Code 和 Multi-Agent 属于可选集成路径，不是运行前提。
 ## 安全边界
 
 本项目仅支持科研工作，不提供临床建议、诊断或治疗决策。生成的论断、引用、
-统计、图表与代码在使用前必须由具备相应资质的人员审查。
+统计、图表与代码在使用前必须由具备相应资质的人员审查。引文排版
+只检查文献元数据，不判定原文是否支持具体论断。本版本未内置蛋白质结构预测。
 
 Harness 与 RAG 是必选能力，默认启用；所需存储或运行状态缺失、损坏、不可写时
 必须 fail closed。Multi-Agent 可选：关闭时走 single-agent，开启时保留四角色
-与断点恢复。
+与断点恢复。四角色是工作流角色，并非四个独立模型审稿人，不能代替最终结果复核。
 
 禁止提交 API key、患者数据、私有端点、权限审计日志或用户 workspace。
 
@@ -62,7 +63,8 @@ python install.py
 三个 EXE、payload、失败恢复与卸载说明统一见
 [安装指南](docs/guides/INSTALL.md)。
 
-在安装目录运行 `python uninstall_entry.py` 即可一键卸载。
+在安装目录运行 `python uninstall_entry.py --dry-run` 可预览卸载。普通卸载
+会要求确认，并保留科研工作区和运行数据；删除用户数据需另行明确选择。
 
 OpenTUI 使用 `@opentui/core@0.4.3`：
 
@@ -116,7 +118,7 @@ limits 与显式 deny 规则。使用 `permission`、`authorize`、`revoke` 查�
 ```bash
 python scripts/maintainers/check_docs.py
 python scripts/maintainers/sync_release_metadata.py --check
-python -m ruff check .
+python -m ruff check --select=E,F,W --ignore=E501 .
 python -m mypy core permission cli plugins agents adapters installer
 python -m pytest tests -q --tb=short
 ```

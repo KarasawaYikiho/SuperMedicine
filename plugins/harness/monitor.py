@@ -209,29 +209,28 @@ class AgentPerformanceMonitor:
     ) -> list[dict[str, Any]]:
         """检测失败模式 — 连续失败 3 次以上"""
         failures: list[dict[str, Any]] = []
-        consecutive = 0
-        last_agent = None
+        streaks: dict[str, int] = {}
 
         entries, self._warnings = self._validated_performance_entries()
         for entry in entries:
-            if agent_id and entry["agent_id"] != agent_id:
+            current_agent = entry["agent_id"]
+            if agent_id and current_agent != agent_id:
                 continue
 
             if not entry["success"]:
-                consecutive += 1
-                last_agent = entry["agent_id"]
-            else:
-                if consecutive >= 3:
-                    failures.append(
-                        {"agent_id": last_agent, "consecutive_failures": consecutive}
-                    )
-                consecutive = 0
+                streaks[current_agent] = streaks.get(current_agent, 0) + 1
+                continue
+            consecutive = streaks.pop(current_agent, 0)
+            if consecutive >= 3:
+                failures.append(
+                    {"agent_id": current_agent, "consecutive_failures": consecutive}
+                )
 
-        if consecutive >= 3:
-            failures.append(
-                {"agent_id": last_agent, "consecutive_failures": consecutive}
-            )
-
+        failures.extend(
+            {"agent_id": current_agent, "consecutive_failures": consecutive}
+            for current_agent, consecutive in streaks.items()
+            if consecutive >= 3
+        )
         return failures
 
     def _validated_performance_entries(

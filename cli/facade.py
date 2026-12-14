@@ -132,7 +132,7 @@ class CLI:
         if self._paths is None:
             from core.runtime_paths import RuntimePaths
 
-            self._paths = RuntimePaths.resolve(project_root=Path.cwd())
+            self._paths = RuntimePaths.resolve_for_command()
         return self._paths
 
     @property
@@ -142,6 +142,12 @@ class CLI:
 
             self._application = ApplicationFacade(self.paths)
         return self._application
+
+    def service(self, factory, **kwargs):
+        """Construct a command service against the same paths as the application."""
+        return factory(
+            self.paths.project_root, config_path=self.paths.config_path, **kwargs
+        )
 
     def __getattr__(self, name: str):
         try:
@@ -186,6 +192,13 @@ class CLI:
             model=model,
         )
         logger.info("项目已初始化: %s", project_dir / ".supermedicine")
+        override = os.environ.get("SM_CONFIG")
+        if override and Path(override).expanduser().resolve() != (
+            project_dir / ".supermedicine" / "config.yaml"
+        ).resolve():
+            logger.warning(
+                "SM_CONFIG 仍指向其他配置；init 仅初始化项目配置，未覆盖外部文件。"
+            )
         if release_exe is not None:
             release_exe_to_desktop = _load_release_exe_to_desktop()
             result = release_exe_to_desktop(
@@ -209,7 +222,11 @@ class CLI:
 
         logger.info("SuperMedicine %s", PUBLIC_VERSION)
         logger.info("=" * 40)
-        runtime = required_runtime_snapshot(Path.cwd())
+        runtime = required_runtime_snapshot(
+            self.paths.project_root,
+            config_path=self.paths.config_path,
+            resource_root=self.paths.resource_root,
+        )
         logger.info(
             "[RUNTIME] Harness %s | RAG %s | Agents %s",
             "OK" if runtime["harness"]["healthy"] else "FAIL",
@@ -219,7 +236,7 @@ class CLI:
 
         # 检查配置
         config_path = self.paths.config_path
-        if config_path.parent.exists():
+        if config_path.is_file():
             from core.config_center import ConfigCenter
 
             logger.info("[OK] 项目配置已初始化")
@@ -238,14 +255,16 @@ class CLI:
             logger.info("[FAIL] 项目配置未初始化 (运行 'supermedicine init')")
 
         # 检查插件
-        plugins_dir = PROJECT_ROOT / "plugins"
+        plugins_dir = self.paths.resource_root / "plugins"
         if plugins_dir.exists():
             plugin_count = len(list(plugins_dir.rglob("plugin.yaml")))
             logger.info("[OK] 发现 %s 个插件", plugin_count)
 
         # 检查测试
-        tests_dir = PROJECT_ROOT / "tests"
-        if tests_dir.exists():
+        tests_dir = self.paths.resource_root / "tests"
+        if (tests_dir / "test_cli.py").is_file() and (
+            self.paths.resource_root / "pyproject.toml"
+        ).is_file():
             test_count = len(list(tests_dir.glob("test_*.py")))
             logger.info("[OK] 发现 %s 个测试模块", test_count)
 
@@ -258,12 +277,15 @@ class CLI:
         if source_root.name == "cli":
             source_root = source_root.parent
         tests_dir = source_root / "tests"
-        if not tests_dir.is_dir() or find_spec("pytest") is None:
+        has_source_suite = (source_root / "pyproject.toml").is_file() and (
+            tests_dir / "test_cli.py"
+        ).is_file()
+        if not has_source_suite or find_spec("pytest") is None:
             result: dict[str, Any] = {
                 "status": "unavailable",
                 "reason": (
                     "source_tests_not_installed"
-                    if not tests_dir.is_dir()
+                    if not has_source_suite
                     else "pytest_not_installed"
                 ),
                 "message": "The test command is for source maintainers.",
@@ -313,7 +335,7 @@ class CLI:
         from core.workspace import WorkspaceManager
 
         # 确定项目根目录
-        project_dir = Path.cwd()
+        project_dir = self.paths.project_root
 
         from core import PUBLIC_VERSION
 
@@ -339,34 +361,39 @@ class CLI:
 
         kernel = Kernel(
             config_path=self.paths.config_path,
-            plugins_dir=project_dir / "plugins",
+            plugins_dir=self.paths.resource_root / "plugins",
             policies_dir=policies_dir,
             project_root=project_dir,
         )
 
-        if verbose:
-            logger.info("[OK] Kernel 已初始化")
-            logger.info("     Config: %s", kernel._config_path)
-            logger.info("     Plugins: %s", kernel._plugins_dir)
-            logger.info("     Policies: %s", kernel._policies_dir)
-            logger.info("     PermissionEngine: 已激活")
-            logger.info("     Checkpoints: %s", kernel.checkpoint_manager.base_dir)
+        try:
+            if verbose:
+                logger.info("[OK] Kernel 已初始化")
+                logger.info("     Config: %s", kernel._config_path)
+                logger.info("     Plugins: %s", kernel._plugins_dir)
+                logger.info("     Policies: %s", kernel._policies_dir)
+                logger.info("     PermissionEngine: 已激活")
+                logger.info("     Checkpoints: %s", kernel.checkpoint_manager.base_dir)
 
-        # 发现插件
-        plugins = kernel.plugin_registry.discover()
-        logger.info("[OK] 已发现 %d 个插件", len(plugins))
-        if verbose:
-            for p in plugins:
-                logger.info("     - %s (%s)", p.name, p.type)
+            # 发现插件
+            plugins = kernel.plugin_registry.discover()
+            logger.info("[OK] 已发现 %d 个插件", len(plugins))
+            if verbose:
+                for p in plugins:
+                    logger.info("     - %s (%s)", p.name, p.type)
 
-        execute_kwargs: dict[str, Any] = {
-            "plugin_name": plugin,
-            "action": action,
-            "params": execution_params,
-        }
-        if agents is not None:
-            execute_kwargs["use_agent_chain"] = agents == "multi"
-        result = kernel.execute_task(task, **execute_kwargs)
+            execute_kwargs: dict[str, Any] = {
+                "plugin_name": plugin,
+                "action": action,
+                "params": execution_params,
+            }
+            if agents is not None:
+                execute_kwargs["use_agent_chain"] = agents == "multi"
+            result = kernel.execute_task(task, **execute_kwargs)
+        finally:
+            close = getattr(kernel, "close", None)
+            if close is not None:
+                close()
         if verbose:
             logger.info(
                 "[STATE] agent=%s task=%s plugin=%s action=%s status=%s",
@@ -383,7 +410,9 @@ class CLI:
         """Print secret-safe diagnostics for config, LLM, install artifacts, and audit log."""
         from core.services import PermissionLogSystemService
 
-        service = PermissionLogSystemService(Path.cwd())
+        service = self.service(
+            PermissionLogSystemService, resource_root=self.paths.resource_root
+        )
         result = service.require_data(service.system_diagnostics())
         _log_json(result)
         return result
@@ -392,12 +421,7 @@ class CLI:
         """启动中文 TUI 工作台；不会改变 CLI 默认工作区行为。"""
         from core.tui.app import launch_tui
 
-        # In frozen mode, let launch_tui resolve the project root by
-        # checking the executable's directory first (for .supermedicine
-        # config), falling back to cwd.  In development mode, always use cwd.
-        if getattr(sys, "frozen", False):
-            return launch_tui(dry_run=dry_run)
-        return launch_tui(dry_run=dry_run, project_root=Path.cwd())
+        return launch_tui(dry_run=dry_run, project_root=self.paths.project_root)
 
     def web(
         self,

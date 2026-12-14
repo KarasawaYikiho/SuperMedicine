@@ -16,23 +16,20 @@ changing those public check names.
 | `ci.yml` | Docs, static analysis, Python versions, platform smoke, Wheel smoke |
 | `opentui.yml` | Real Bun/OpenTUI runtime smoke on Linux and Windows |
 | `package-smoke.yml` | Non-publishing Windows source, executable, and archive smoke |
-| `release.yml` | Successful-master CI release build, artifact verification, idempotent publication |
+| `release.yml` | Explicit versioned release build, artifact verification, immutable publication |
 | `nightly.yml` | Full 3-OS by Python 3.10-3.13 compatibility matrix |
 
-Reusable workflows contain setup, test, and build orchestration only. A
-successful `CI` run on `master` automatically starts `release.yml`, and every
-release job checks out that exact CI source commit. Release validation and
-publication logic belongs in `scripts/ci/`.
+Reusable workflows contain setup, test, and build orchestration only. Routine
+CI on `master` validates changes without updating public releases. Publication
+requires an explicit version tag and verifies the exact tagged source.
 
 ## Security and Cost Controls
 
-All workflows default to `contents: read`, set explicit timeouts, and use
-concurrency cancellation for replaceable PR runs. The publication job alone
-receives write permission. It synchronizes the historical `Beta{version}` tag
-to the verified source commit. A same-version retry returns the existing Release to draft,
-replaces its archive and checksum, verifies both assets, and publishes it
-again. Clean-install smoke uses an isolated target while normal dependency
-installs may use lockfile-backed caches.
+All workflows default to `contents: read`, use explicit timeouts, and cancel
+replaceable PR runs. Only publication receives write permission. A retry for
+the same release may verify matching assets, but must not move the tag or
+overwrite different archive/checksum bytes. Use distinct identifiers for
+development builds. Clean-install smoke runs outside the source checkout.
 
 Path-conditional required workflows must still start and return an explicit
 successful no-op when their expensive work is irrelevant.

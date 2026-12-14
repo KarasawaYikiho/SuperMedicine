@@ -25,15 +25,20 @@ class DesktopPaths:
 
 def desktop_paths() -> DesktopPaths:
     """Return persistent user-owned paths, never the frozen bundle directory."""
+    from core.runtime_paths import RuntimePaths
+
     if sys.platform == "win32":
         base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local")
+    elif sys.platform == "darwin":
+        base = Path.home() / "Library" / "Application Support"
     else:
         base = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
-    data_dir = base / "SuperMedicine"
-    return DesktopPaths(
-        data_dir=data_dir,
-        log_dir=data_dir / ".supermedicine" / "logs",
+        if not base.is_absolute():
+            base = Path.home() / ".local/share"
+    paths = RuntimePaths.resolve(
+        project_root=os.environ.get("SM_PROJECT_ROOT") or base / "SuperMedicine",
     )
+    return DesktopPaths(data_dir=paths.project_root, log_dir=paths.data_root / "logs")
 
 
 def ensure_desktop_paths(paths: DesktopPaths | None = None) -> DesktopPaths:
@@ -206,6 +211,7 @@ def desktop_self_test(*, timeout: float = 10.0) -> dict[str, Any]:
         operation_paths = RuntimePaths.resolve(
             project_root=operation_root.name,
             source_root=Path(__file__).resolve().parents[2],
+            environ={},
         )
         server = DesktopServer(create_app(paths=operation_paths))
         server.start(timeout=timeout)
@@ -240,10 +246,13 @@ def desktop_self_test(*, timeout: float = 10.0) -> dict[str, Any]:
             payload={"message": "desktop runtime self-test"},
         )
         chat_error = chat.get("error") if isinstance(chat, dict) else None
-        checks["runtime"] = not (
-            isinstance(chat_error, dict)
-            and chat_error.get("code") == "internal_error"
-        )
+        # An isolated project has no model credentials. A controlled failure
+        # proves dispatch reached the model; arbitrary failures are not a pass.
+        checks["runtime"] = (
+            chat.get("status") == "llm_configuration_error"
+            and isinstance(chat_error, dict)
+            and chat_error.get("code") == "llm_configuration_error"
+        ) or (chat.get("status") == "success" and bool(chat.get("output")))
     except Exception as exc:  # report every self-test failure in one stable payload
         error = str(exc)
     finally:
@@ -265,7 +274,8 @@ def desktop_self_test(*, timeout: float = 10.0) -> dict[str, Any]:
 def launch_desktop(*, timeout: float = 15.0) -> None:
     """Start the shared backend, verify health, then open the native window."""
     paths = ensure_desktop_paths()
-    os.chdir(paths.data_dir)
+    from core.runtime_paths import RuntimePaths
+    runtime_paths = RuntimePaths.resolve(project_root=paths.data_dir)
     from core.logs.handler import (
         configure_application_log_storage,
         install_log_report_streams,
@@ -275,14 +285,15 @@ def launch_desktop(*, timeout: float = 15.0) -> None:
 
     session = configure_application_log_storage(
         paths.data_dir,
+        data_root=runtime_paths.data_root,
         surface="GUI",
         continuous=True,
     )
     install_log_report_streams(paths.data_dir, session=session, surface="GUI")
-    server = DesktopServer(create_app())
-    server.start(timeout=timeout)
+    server = DesktopServer(create_app(paths=runtime_paths))
     reason = "normal"
     try:
+        server.start(timeout=timeout)
         try:
             import webview
         except ImportError as exc:

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from tests.ci_workflow_contract import (
-    REPOSITORY_ROOT,
     combined_workflow_source,
     jobs_with_write_permission,
     load_workflow,
@@ -45,7 +44,13 @@ def test_workflow_set_has_stable_triggers_concurrency_and_timeouts() -> None:
         "branches": ["master"],
     }
 
-    for name in ("ci.yml", "nightly.yml", "opentui.yml", "package-smoke.yml", "release.yml"):
+    for name in (
+        "ci.yml",
+        "nightly.yml",
+        "opentui.yml",
+        "package-smoke.yml",
+        "release.yml",
+    ):
         assert "concurrency" in load_workflow(name)
     for name in workflow_sources():
         for job_name, definition in load_workflow(name)["jobs"].items():
@@ -61,7 +66,7 @@ def test_workflow_set_preserves_runtime_and_packaging_commands() -> None:
         "python -m pytest",
         "python -m ruff",
         "python -m mypy",
-        "python -m build --wheel",
+        "python -m build --outdir wheelhouse",
         "smoke_wheel_install.py",
         "npm ci",
         "oven-sh/setup-bun",
@@ -75,30 +80,52 @@ def test_workflow_set_preserves_runtime_and_packaging_commands() -> None:
         assert command in source
 
 
-def test_publication_consumes_packaged_artifacts_and_refreshes_same_version() -> None:
-    source = combined_workflow_source()
-    assert "actions/download-artifact" in source
-    assert "scripts/ci/validate_release_tag.py" in source
-    assert "scripts/ci/verify_release_artifacts.py" in source
-    assert "scripts/ci/publish_release.py" in source
-
-    validator = (
-        REPOSITORY_ROOT / "scripts" / "ci" / "validate_release_tag.py"
-    ).read_text(encoding="utf-8")
-    publisher = (
-        REPOSITORY_ROOT / "scripts" / "ci" / "publish_release.py"
-    ).read_text(encoding="utf-8")
-    assert '"git", "rev-parse", "HEAD"' in validator
-    assert "refusing to overwrite" not in validator
-    assert '"release", "view"' in publisher
-    assert '"create",' in publisher
-    assert '"release", "upload"' in publisher
-    assert "--clobber" in publisher
-    assert "--draft" in publisher
-    assert '"release", "edit"' in publisher
-    assert "refusing to overwrite" not in publisher
-    assert "git tag --force" in source
-    assert "git push origin" in source
+def test_publication_is_tag_only_and_uses_verified_artifact_by_id() -> None:
+    release = load_workflow("release.yml")
+    jobs = release["jobs"]
+    publish = jobs["publish-release"]
+    verify = jobs["verify-artifacts"]
+    guard = publish["if"]
+    assert release["on"]["workflow_dispatch"]["inputs"]["dry_run"]["default"] == "true"
+    assert "github.ref_type == 'tag'" in guard
+    assert "github.event_name == 'push' && github.event.created" in guard
+    assert "!github.event.forced" in guard and "!github.event.deleted" in guard
+    assert (
+        "github.event_name == 'workflow_dispatch' && toJSON(inputs.dry_run) == 'false'"
+        in guard
+    )
+    assert "workflow_run" not in guard
+    assert "github.event_name == 'workflow_run'" in jobs["release-dry-run"]["if"]
+    assert "GH_TOKEN" not in publish.get("env", {})
+    assert [s["name"] for s in publish["steps"] if "GH_TOKEN" in s.get("env", {})] == [
+        "Publish verified assets through a new draft Release"
+    ]
+    for job, upstream in (
+        (verify, "needs.build-windows-artifacts.outputs.archive_artifact_id"),
+        (publish, "needs.verify-artifacts.outputs.verified_artifact_id"),
+    ):
+        step = next(
+            s for s in job["steps"] if "actions/download-artifact" in s.get("uses", "")
+        )
+        assert step["with"]["artifact-ids"] == "${{ " + upstream + " }}"
+        assert step["with"]["merge-multiple"] == "true"
+        assert any(
+            s.get("env", {}).get("ARTIFACT_ID") == step["with"]["artifact-ids"]
+            for s in job["steps"]
+        )
+    upload = next(s for s in verify["steps"] if s.get("id") == "verified")
+    assert upload["with"]["if-no-files-found"] == "error"
+    assert upload["with"]["path"].splitlines() == [
+        "release-artifacts/${{ needs.validate-tag.outputs.archive_name }}",
+        "release-artifacts/${{ needs.validate-tag.outputs.archive_name }}.sha256",
+        "release-artifacts/verification.json",
+    ]
+    source = workflow_sources()["release.yml"]
+    assert "git tag " not in source and "git push " not in source
+    assert "${{ github.ref_name }}" not in source
+    assert source.count("--report release-artifacts/verification.json") == 2
+    assert "python scripts/ci/publish_release.py" in source
+    assert "python scripts/ci/verify_release_artifacts.py" in source
 
 
 def test_release_builds_the_exact_successful_ci_source_commit() -> None:
@@ -108,7 +135,10 @@ def test_release_builds_the_exact_successful_ci_source_commit() -> None:
     assert "github.event.workflow_run.head_sha || github.sha" in source
     assert "github.event.workflow_run.conclusion == 'success'" in source
     assert "github.event.workflow_run.event == 'push'" in source
-    assert "github.event.workflow_run.head_repository.full_name == github.repository" in source
+    assert (
+        "github.event.workflow_run.head_repository.full_name == github.repository"
+        in source
+    )
     assert reusable["on"]["workflow_call"]["inputs"]["source-sha"]["default"] == ""
     assert (
         reusable["jobs"]["packaging-smoke"]["steps"][0]["with"]["ref"]

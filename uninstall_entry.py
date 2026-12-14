@@ -1,15 +1,10 @@
 #!/usr/bin/env python3
 """SuperMedicine safe local uninstaller.
 
-Ownership rule: this script deletes only paths that are inside the selected
-project directory and are either (1) canonical SuperMedicine-owned paths such as
-``.supermedicine`` and generated runtime artifact directories, or (2) explicit
-installer-created binaries, shortcuts, config/cache/log/temp/user-data paths and
-platform targets recorded in ``.supermedicine/install-record.json`` or passed
-through ``--target``.  Paths outside the project root, repository source files,
-unrecorded platform directories, and unrecorded user-created files are never
-removed.  Recorded user-data paths are removed by default for clean uninstall;
-use ``--preserve-user-data`` to retain them explicitly.
+By default the uninstaller keeps workspaces, local state and recorded user
+data. Removal is limited to recorded installation artifacts and explicit
+targets within the project. Purging data requires a separate opt-in and
+confirmation. Never follow links to remove the files they point to.
 """
 
 from __future__ import annotations
@@ -21,32 +16,22 @@ import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 from installer.component_installer import load_install_manifest
-
 from permission.redaction import redact_sensitive
-
 
 logger = logging.getLogger(__name__)
 
 PROJECT_MARKER = "supermedicine"
 INSTALL_RECORD = ".supermedicine/install-record.json"
 INSTALL_MANIFEST = "install.json"
-COMPONENT_DEFINITIONS = "install.json"
-OWNED_DEFAULT_PATHS: tuple[str, ...] = (
-    ".supermedicine",
-    ".pytest-tmp",
-    "workspaces",
-)
-RUNTIME_ARTIFACT_PATHS: tuple[str, ...] = (
-    ".supermedicine/checkpoints",
-    ".supermedicine/policies/audit.jsonl",
-    ".supermedicine/sessions",
-    ".supermedicine/rag",
-)
+PURGE_MARKER = "purge supermedicine"
+# Protect legacy installations too, even with missing or incomplete records.
+USER_DATA_ROOTS = (".supermedicine", "workspaces")
 INSTALL_RECORD_PATH_KEYS: tuple[str, ...] = (
     "created_paths",
     "payload_files",
@@ -131,11 +116,11 @@ def _is_within(path: Path, root: Path) -> bool:
 
 def _load_install_record(project_dir: Path) -> dict[str, Any]:
     record_path = project_dir / INSTALL_RECORD
-    if not record_path.is_file():
+    if record_path.resolve() != record_path or not record_path.is_file():
         return {}
     try:
         loaded = json.loads(record_path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, UnicodeDecodeError):
         logger.warning(
             "Ignoring invalid install record: %s",
             _safe_display(record_path, project_dir),
@@ -146,6 +131,8 @@ def _load_install_record(project_dir: Path) -> dict[str, Any]:
 
 def _load_install_manifest(project_dir: Path) -> dict[str, Any]:
     manifest_path = project_dir / INSTALL_MANIFEST
+    if manifest_path.resolve() != manifest_path:
+        return {}
     loaded = load_install_manifest(project_dir / INSTALL_MANIFEST)
     if manifest_path.is_file() and not loaded:
         logger.warning(
@@ -155,37 +142,11 @@ def _load_install_manifest(project_dir: Path) -> dict[str, Any]:
     return loaded
 
 
-def _load_component_definitions(project_dir: Path) -> dict[str, dict[str, Any]]:
-    """Load component definitions from ``install.json``.
-
-    Returns a dict mapping component name to its definition dict.
-    Returns empty dict if the file or ``components`` key is missing/invalid.
-    """
-    def_path = project_dir / COMPONENT_DEFINITIONS
-    if not def_path.is_file():
-        return {}
-    try:
-        data = json.loads(def_path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError:
-        logger.warning(
-            "Ignoring invalid component definitions file: %s",
-            _safe_display(def_path, project_dir),
-        )
-        return {}
-    raw = data.get("components") if isinstance(data, dict) else None
-    return raw if isinstance(raw, dict) else {}
-
-
 def _iter_component_file_paths(
     component_defs: dict[str, dict[str, Any]],
     component_names: Iterable[str],
-    project_dir: Path,
 ) -> Iterable[str]:
-    """Yield file paths belonging to the given component names.
-
-    Each component's ``files`` list contains relative paths; directories
-    end with ``/`` and are expanded to include all contained files.
-    """
+    """Yield component selectors, never inferred ownership of an entire tree."""
     for name in component_names:
         comp = component_defs.get(name)
         if not isinstance(comp, dict):
@@ -216,7 +177,7 @@ def _iter_recorded_paths(
     record: dict[str, Any], keys: Iterable[str] = INSTALL_RECORD_PATH_KEYS
 ) -> Iterable[str]:
     key_tuple = tuple(keys)
-    for key in keys:
+    for key in key_tuple:
         values = record.get(key, [])
         yield from _iter_string_values(values)
     platforms = record.get("platforms", {})
@@ -225,7 +186,7 @@ def _iter_recorded_paths(
             if isinstance(platform, dict):
                 platform_keys = (
                     (*key_tuple, "target_paths")
-                    if key_tuple == INSTALL_RECORD_PATH_KEYS
+                    if "platform_target_paths" in key_tuple
                     else key_tuple
                 )
                 for key in platform_keys:
@@ -252,109 +213,135 @@ def _resolve_candidate(project_dir: Path, path_value: str) -> Path:
     return candidate
 
 
+def _payload_paths(
+    project_dir: Path,
+    record: dict[str, Any],
+    manifest: dict[str, Any],
+    components: Iterable[str] | None,
+    skipped: list[str],
+) -> Iterable[str]:
+    """Component directories are selectors, not recursive deletion rights."""
+    inventory = _iter_recorded_paths(record, ("payload_files",))
+    if components is None:
+        yield from inventory
+        return
+    installed = record.get("installed_components")
+    definitions = manifest.get("components")
+    if not isinstance(installed, list) or not isinstance(definitions, dict):
+        skipped.append("missing-component-inventory")
+        return
+    requested = []
+    for name in components:
+        if name in installed:
+            requested.append(name)
+        else:
+            skipped.append(f"component-not-installed:{name}")
+    selectors = [
+        _resolve_candidate(project_dir, entry)
+        for entry in _iter_component_file_paths(definitions, requested)
+    ]
+    for raw_path in inventory:
+        path = _resolve_candidate(project_dir, raw_path)
+        if any(path.is_relative_to(selector) for selector in selectors):
+            yield raw_path
+
+
+def _recorded_bytecode(paths: Iterable[Path]) -> Iterable[RemovalCandidate]:
+    """Only remove bytecode matching inventoried modules, not unrelated caches."""
+    modules: dict[Path, set[str]] = {}
+    for path in paths:
+        if path.suffix == ".py":
+            modules.setdefault(path.parent / "__pycache__", set()).add(path.stem)
+    for cache, stems in modules.items():
+        if cache.resolve() != cache or not cache.is_dir():
+            continue
+        for item in sorted(cache.glob("*.pyc")):
+            if item.name.partition(".")[0] in stems and item.is_file():
+                yield RemovalCandidate(item, "recorded-installer-cache", recorded=True)
+
+
 def collect_removal_candidates(
     project_dir: Path,
     explicit_targets: Iterable[str] = (),
     *,
-    preserve_user_data: bool = False,
+    preserve_user_data: bool = True,
     components: Iterable[str] | None = None,
 ) -> tuple[list[RemovalCandidate], list[str]]:
     project_dir = project_dir.resolve()
+    if not isinstance(preserve_user_data, bool):
+        raise TypeError("preserve_user_data must be an explicit boolean")
+    if components is not None and not preserve_user_data:
+        raise ValueError("Cannot purge user data during component-only removal")
     record = _load_install_record(project_dir)
     manifest = _load_install_manifest(project_dir)
+    uninstall_manifest = manifest.get("uninstall")
+    if not isinstance(uninstall_manifest, dict):
+        uninstall_manifest = {}
     candidates: list[RemovalCandidate] = []
     skipped: list[str] = []
 
-    for relative in (*RUNTIME_ARTIFACT_PATHS, *OWNED_DEFAULT_PATHS):
-        candidates.append(
-            RemovalCandidate(project_dir / relative, "canonical-project-owned")
-        )
-
-    recorded_content_roots: set[Path] = set()
-    for raw_path in _iter_recorded_paths(record):
-        recorded_path = _resolve_candidate(project_dir, raw_path)
-        candidates.append(
-            RemovalCandidate(
-                recorded_path,
-                "recorded-installer-created",
-                recorded=True,
-            )
-        )
-        if _is_within(recorded_path, project_dir):
-            recorded_content_roots.add(
-                recorded_path if recorded_path.is_dir() else recorded_path.parent
-            )
-
-    # Importing the installed Python entrypoints can create bytecode caches after
-    # the payload inventory was recorded.  Treat only caches beneath directories
-    # proven to contain recorded installer content as owned; never sweep
-    # unrelated user directories merely because they are inside the project.
-    for cache_dir in project_dir.rglob("__pycache__"):
-        if not cache_dir.is_dir() or cache_dir.is_symlink():
-            continue
-        cache_parent = cache_dir.parent.resolve()
-        if any(
-            cache_parent == root or _is_within(cache_parent, root)
-            for root in recorded_content_roots
-        ):
-            candidates.append(
-                RemovalCandidate(
-                    cache_dir,
-                    "recorded-installer-cache",
-                    recorded=True,
-                )
-            )
-
-    for raw_path in _iter_user_data_paths(record):
-        candidates.append(
-            RemovalCandidate(
-                _resolve_candidate(project_dir, raw_path),
-                "recorded-user-data"
-                if not preserve_user_data
-                else "preserved-user-data",
-                recorded=True,
-                user_data=True,
-            )
-        )
-
-    uninstall_manifest = (
-        manifest.get("uninstall", {})
-        if isinstance(manifest.get("uninstall"), dict)
-        else {}
+    # Discover *all* protected roots before considering any removal. An old
+    # record may list the same tree under both created_paths and user_data_paths.
+    protected: set[Path] = set()
+    # A generic directory named "workspaces" alone does not establish ownership.
+    if (
+        not (project_dir / ".supermedicine").is_dir()
+        and manifest.get("name") != PROJECT_MARKER
+    ):
+        protected.add(project_dir / "workspaces")
+    # Some older update records keep previous protections only under artifacts.
+    # A stale inventory can extend protection, but never grant deletion rights.
+    previous = record.get("artifacts")
+    previous_data = (
+        _iter_user_data_paths(previous)
+        if preserve_user_data and isinstance(previous, dict)
+        else ()
     )
-    for raw_path in _iter_recorded_paths(uninstall_manifest):
-        candidates.append(
-            RemovalCandidate(
-                _resolve_candidate(project_dir, raw_path),
-                "manifest-uninstall-artifact",
-                recorded=True,
-            )
+    for raw_path in dict.fromkeys(
+        (
+            *USER_DATA_ROOTS,
+            *previous_data,
+            *_iter_user_data_paths(record),
+            *_iter_user_data_paths(uninstall_manifest),
         )
+    ):
+        data_path = _resolve_candidate(project_dir, raw_path)
+        if preserve_user_data:
+            # Protect both the link and its destination from a recursive parent.
+            for root in (Path(os.path.abspath(data_path)), data_path.resolve()):
+                if root.is_relative_to(project_dir):
+                    protected.add(root)
+            skipped.append(f"preserved-user-data:{data_path}")
+        else:
+            candidates.append(RemovalCandidate(data_path, "user-data", user_data=True))
 
-    # --- Component-based removal candidates ---
-    installed_components = record.get("installed_components")
-    if isinstance(installed_components, list) and installed_components:
-        component_defs = _load_component_definitions(project_dir)
-        if component_defs:
-            if components is not None:
-                # User specified a subset; validate against installed
-                requested = [c for c in components if c in installed_components]
-                unknown = [c for c in components if c not in installed_components]
-                for name in unknown:
-                    skipped.append(f"component-not-installed:{name}")
-            else:
-                # Default: uninstall all installed components
-                requested = list(installed_components)
-            for raw_path in _iter_component_file_paths(
-                component_defs, requested, project_dir
-            ):
+    if components is None:
+        artifact_keys = tuple(
+            key for key in INSTALL_RECORD_PATH_KEYS if key != "payload_files"
+        )
+        for source, keys, reason in (
+            (record, artifact_keys, "recorded-installer-created"),
+            (
+                uninstall_manifest,
+                INSTALL_RECORD_PATH_KEYS,
+                "manifest-uninstall-artifact",
+            ),
+        ):
+            for raw_path in _iter_recorded_paths(source, keys):
                 candidates.append(
                     RemovalCandidate(
-                        _resolve_candidate(project_dir, raw_path),
-                        "component-file",
-                        recorded=True,
+                        _resolve_candidate(project_dir, raw_path), reason, recorded=True
                     )
                 )
+
+    for raw_path in _payload_paths(project_dir, record, manifest, components, skipped):
+        path = _resolve_candidate(project_dir, raw_path)
+        if path.is_dir():
+            skipped.append(f"payload-not-file:{path}")
+            continue
+        candidates.append(
+            RemovalCandidate(path, "recorded-payload-file", recorded=True)
+        )
 
     for raw_path in explicit_targets:
         candidates.append(
@@ -366,38 +353,35 @@ def collect_removal_candidates(
         )
 
     unique: dict[Path, RemovalCandidate] = {}
-    preserved_roots: list[Path] = []
-    for candidate in candidates:
+
+    def consider(candidate: RemovalCandidate) -> None:
         resolved = candidate.path.resolve()
-        if not _is_within(resolved, project_dir):
+        if not resolved.is_relative_to(project_dir):
             skipped.append(f"outside-project:{resolved}")
-            continue
+            return
         if resolved == project_dir:
             skipped.append("project-root-not-removed")
-            continue
-        if preserve_user_data and candidate.user_data:
-            skipped.append(f"preserved-user-data:{resolved}")
-            preserved_roots.append(resolved)
-            continue
-        if preserve_user_data and any(
-            preserved == resolved or _is_within(preserved, resolved)
-            for preserved in preserved_roots
+            return
+        if resolved != Path(os.path.abspath(candidate.path)):
+            skipped.append(f"linked-path:{candidate.path}")
+            return
+        if any(
+            resolved.is_relative_to(root) or root.is_relative_to(resolved)
+            for root in protected
         ):
-            skipped.append(f"preserved-user-data-parent:{resolved}")
-            continue
-        existing = unique.get(resolved)
-        if existing is None or candidate.recorded:
+            skipped.append(f"preserved-user-data-overlap:{resolved}")
+            return
+        if resolved not in unique or candidate.user_data:
             unique[resolved] = RemovalCandidate(
-                resolved, candidate.reason, candidate.recorded
+                resolved, candidate.reason, candidate.recorded, candidate.user_data
             )
-    if preserve_user_data and preserved_roots:
-        for path in list(unique):
-            if any(
-                preserved == path or _is_within(preserved, path)
-                for preserved in preserved_roots
-            ):
-                skipped.append(f"preserved-user-data-parent:{path}")
-                unique.pop(path, None)
+
+    for candidate in candidates:
+        consider(candidate)
+    for cache in _recorded_bytecode(
+        [item.path for item in unique.values() if item.recorded]
+    ):
+        consider(cache)
     return sorted(
         unique.values(), key=lambda item: len(item.path.parts), reverse=True
     ), skipped
@@ -603,7 +587,7 @@ def uninstall(
     force: bool = False,
     yes: bool = False,
     explicit_targets: Iterable[str] = (),
-    preserve_user_data: bool = False,
+    preserve_user_data: bool = True,
     components: Iterable[str] | None = None,
 ) -> dict[str, Any]:
     project_dir = project_dir.resolve()
@@ -614,7 +598,8 @@ def uninstall(
         force,
         preserve_user_data,
     )
-    record = _load_install_record(project_dir)
+    # A component-only removal must not change global PATH, services or registry.
+    record = _load_install_record(project_dir) if components is None else {}
     candidates, skipped = collect_removal_candidates(
         project_dir,
         explicit_targets,
@@ -627,13 +612,28 @@ def uninstall(
         if candidate.path.exists() or candidate.path.is_symlink()
     ]
 
-    if not dry_run and not (force or yes):
-        confirmation = (
-            input("Type 'supermedicine' to remove SuperMedicine-owned local files: ")
-            .strip()
-            .lower()
+    if not dry_run and not yes and not (force and preserve_user_data):
+        marker = PROJECT_MARKER if preserve_user_data else PURGE_MARKER
+        scope = (
+            "installed files only (keeping user data)"
+            if preserve_user_data
+            else "installed files AND all workspaces, local state and recorded user data"
         )
-        if confirmation != PROJECT_MARKER:
+        confirmation = ""
+        if not force:
+            try:
+                confirmation = (
+                    input(f"Type '{marker}' to remove {scope} under {project_dir}: ")
+                    .strip()
+                    .lower()
+                )
+            except (EOFError, KeyboardInterrupt, OSError):
+                pass  # Closed stdin, interruption and failed prompts cancel safely.
+        if confirmation != marker:
+            if force:
+                logger.warning(
+                    "Purging data requires --yes; --force is not sufficient."
+                )
             cancelled_result: dict[str, Any] = {
                 "status": "cancelled",
                 "planned": [],
@@ -658,6 +658,12 @@ def uninstall(
                     relative,
                     candidate.reason,
                 )
+                if candidate.path.resolve() != candidate.path or (
+                    candidate.reason
+                    in {"recorded-payload-file", "recorded-installer-cache"}
+                    and candidate.path.is_dir()
+                ):
+                    raise OSError("Path changed since the removal plan was built")
                 _delete_path(candidate.path)
                 _prune_empty_parent_directories(candidate.path, project_dir)
                 removed.append(relative)
@@ -691,7 +697,8 @@ def uninstall(
         if dry_run
         else ("removed-with-residuals" if residuals else "removed"),
         "project_dir": _safe_display(project_dir, project_dir),
-        "ownership_rule": "project-owned paths only: canonical .supermedicine/runtime artifacts plus recorded or explicit installer-created binaries, shortcuts, service/environment/PATH metadata, configuration/cache/log/temp directories, platform targets, and explicit targets inside the project root; user data is removed by default unless --preserve-user-data is set",
+        "ownership_rule": "Only installer artifacts and explicit in-project targets; workspaces, local state and recorded user data are protected unless purge is explicitly requested and confirmed.",
+        "preserve_user_data": preserve_user_data,
         "planned": planned,
         "removed": removed,
         "environment_cleaned": environment_cleaned + registry_environment_cleaned,
@@ -705,10 +712,11 @@ def uninstall(
     return result
 
 
-def main() -> None:
+def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     parser = argparse.ArgumentParser(
-        description="Safely remove SuperMedicine-owned local install artifacts"
+        description="Safely remove SuperMedicine-owned local install artifacts",
+        allow_abbrev=False,
     )
     parser.add_argument(
         "--project-dir",
@@ -729,7 +737,7 @@ def main() -> None:
     parser.add_argument(
         "--force",
         action="store_true",
-        help="Non-interactive mode; implies confirmation",
+        help="Non-interactive normal uninstall; never confirms data purge",
     )
     parser.add_argument(
         "--target",
@@ -737,10 +745,17 @@ def main() -> None:
         default=[],
         help="Additional installer-created target path to remove if inside project",
     )
-    parser.add_argument(
+    data_policy = parser.add_mutually_exclusive_group()
+    data_policy.add_argument(
         "--preserve-user-data",
         action="store_true",
-        help="Keep paths recorded as user data; default uninstall removes them for clean deletion",
+        help="Keep workspaces, local state and recorded user data (default)",
+    )
+    data_policy.add_argument(
+        "--purge-user-data",
+        "--remove-user-data",
+        action="store_true",
+        help="Delete workspaces, local state and recorded user data; requires typing the purge marker or --yes",
     )
     parser.add_argument(
         "--components",
@@ -755,17 +770,20 @@ def main() -> None:
     args = parser.parse_args()
     component_list: list[str] | None = None
     if args.components is not None:
+        if args.purge_user_data:
+            parser.error("--components cannot be combined with --purge-user-data")
         component_list = [c.strip() for c in args.components.split(",") if c.strip()]
-    uninstall(
+    result = uninstall(
         args.project_dir,
         dry_run=args.dry_run,
         force=args.force,
-        yes=True,
+        yes=args.yes,
         explicit_targets=args.target,
-        preserve_user_data=args.preserve_user_data,
+        preserve_user_data=not args.purge_user_data,
         components=component_list,
     )
+    return 0 if result["status"] in {"dry-run", "removed"} else 1
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

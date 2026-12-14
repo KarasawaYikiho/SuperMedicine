@@ -5,7 +5,8 @@
   "scripts": {
     "opentui:smoke": "bun core/tui/opentui_runtime.mjs --smoke",
     "opentui:test": "bun test core/tui/opentui/__tests__",
-    "opentui:test:all": "bun run opentui:test && bun core/tui/opentui_runtime.mjs --automated-nav && bun core/tui/opentui_runtime.mjs --full-page-interactions"
+    "opentui:matrix": "bun core/tui/opentui_runtime.mjs --interaction-matrix",
+    "opentui:test:all": "bun run opentui:test && bun core/tui/opentui_runtime.mjs --automated-nav && bun core/tui/opentui_runtime.mjs --full-page-interactions && bun run opentui:matrix"
   },
   "dependencies": {
     "@opentui/core": "0.4.3"

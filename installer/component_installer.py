@@ -26,8 +26,10 @@ import json
 import logging
 import os
 import shutil
-from dataclasses import dataclass
-from pathlib import Path
+import tempfile
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -106,9 +108,7 @@ def load_components(config_path: str | os.PathLike[str]) -> dict[str, ComponentD
 
         comp_name = entry.get("name", name)
         if comp_name != name:
-            raise ComponentError(
-                f"组件键名 '{name}' 与内部 name '{comp_name}' 不一致"
-            )
+            raise ComponentError(f"组件键名 '{name}' 与内部 name '{comp_name}' 不一致")
 
         description = str(entry.get("description", ""))
         required = bool(entry.get("required", False))
@@ -155,9 +155,7 @@ def get_default_selection(components: dict[str, ComponentDef]) -> list[str]:
     """
 
     return sorted(
-        name
-        for name, comp in components.items()
-        if comp.default or comp.required
+        name for name, comp in components.items() if comp.default or comp.required
     )
 
 
@@ -195,22 +193,19 @@ def validate_selection(
 
     # Rule 2: required components must be selected
     missing_required = sorted(
-        name for name, comp in components.items()
+        name
+        for name, comp in components.items()
         if comp.required and name not in selected_set
     )
     if missing_required:
-        raise ComponentError(
-            f"以下必选组件不可取消: {', '.join(missing_required)}"
-        )
+        raise ComponentError(f"以下必选组件不可取消: {', '.join(missing_required)}")
 
     # Rule 3: dependency satisfaction
     for name in sorted(selected_set):
         comp = components[name]
         for dep in comp.dependencies:
             if dep not in selected_set:
-                raise ComponentError(
-                    f"组件 '{name}' 依赖 '{dep}'，但 '{dep}' 未被选中"
-                )
+                raise ComponentError(f"组件 '{name}' 依赖 '{dep}'，但 '{dep}' 未被选中")
 
 
 # ---------------------------------------------------------------------------
@@ -218,45 +213,108 @@ def validate_selection(
 # ---------------------------------------------------------------------------
 
 
+_EXCLUDED_DIRS = {
+    "__pycache__",
+    "node_modules",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".git",
+    ".supermedicine",
+    "workspaces",
+}
+_WHEEL_RESOURCES = Path("installer/resources")
+
+
+def _excluded(relative: Path) -> bool:
+    return (
+        any(part.casefold() in _EXCLUDED_DIRS for part in relative.parts)
+        or relative.name.startswith(".env")
+        or relative.name.endswith(("~", ".log", ".tmp", ".token", ".pyc", ".pyo"))
+    )
+
+
+def _check_relative(entry: str) -> Path:
+    path = Path(entry)
+    if (
+        not path.parts
+        or PureWindowsPath(entry).anchor
+        or ".." in path.parts
+        or ":" in entry
+        or "\\" in entry
+        or _excluded(path)
+    ):
+        raise ComponentError(f"Unsafe component path: {entry!r}")
+    return path
+
+
+def checked_target(root: Path, relative: Path) -> Path:
+    """Reject file/parent links (including Windows junctions) and hardlinks."""
+    root = root.resolve()
+    path = root / relative
+    if relative.anchor or ".." in relative.parts or path.resolve() != path:
+        raise ComponentError(f"Unsafe install path: {relative}")
+    if path.is_file() and path.stat().st_nlink > 1:
+        raise ComponentError(f"Shared install target: {relative}")
+    return path
+
+
+def manifest_for_root(root: Path) -> Path:
+    packaged = root / _WHEEL_RESOURCES / "install.json"
+    return packaged if packaged.is_file() else root / "install.json"
+
+
 def _iter_source_files(
     source_root: Path,
     relative_entry: str,
 ) -> list[tuple[Path, Path]]:
-    """Expand a component file entry into ``(source, relative)`` pairs.
+    """Expand a source, frozen payload or namespaced wheel entry."""
+    relative = _check_relative(relative_entry)
+    source = source_root / relative
+    packaged = source_root / _WHEEL_RESOURCES
+    wheel = (packaged / "install.json").is_file()
+    if wheel and not relative_entry.endswith("/"):
+        if relative_entry == "package-lock.json":
+            source = source_root / "core/tui" / relative
+        elif (packaged / relative).is_file():
+            source = packaged / relative
+    if source.resolve() != source:
+        raise ComponentError(f"Linked component source: {relative}")
+    if not relative_entry.endswith("/"):
+        return [(source, relative)] if source.is_file() else []
+    if not source.is_dir():
+        return []
 
-    * If *relative_entry* ends with ``/`` it is treated as a directory and
-      all files beneath it are included.
-    * Otherwise it is treated as a single file.
-    """
-
-    source = source_root / relative_entry
-
-    if relative_entry.endswith("/"):
-        # Directory entry — enumerate all files recursively
-        if not source.is_dir():
-            logger.warning(
-                "组件目录不存在，跳过: %s", source,
-            )
-            return []
-        pairs: list[tuple[Path, Path]] = []
-        for file in sorted(source.rglob("*")):
-            if file.is_file():
-                pairs.append((file, file.relative_to(source_root)))
-        return pairs
-    else:
-        # Single file entry
-        if not source.is_file():
-            logger.warning(
-                "组件文件不存在，跳过: %s", source,
-            )
-            return []
-        return [(source, source.relative_to(source_root))]
+    pairs: list[tuple[Path, Path]] = []
+    for current, directories, files in os.walk(source):
+        folder = Path(current)
+        directories[:] = [
+            name
+            for name in directories
+            if not _excluded(Path(name))
+            and (folder / name).resolve() == folder / name
+            and not (wheel and folder / name == packaged)
+        ]
+        for filename in files:
+            file = folder / filename
+            rel = file.relative_to(source_root)
+            if _excluded(rel) or file.is_symlink() or not file.is_file():
+                continue
+            if wheel and rel.as_posix() in (
+                "core/tui/package.json",
+                "core/tui/package-lock.json",
+            ):
+                continue
+            pairs.append((file, rel))
+    return pairs
 
 
 def get_component_files(
     components: dict[str, ComponentDef],
     selected: list[str],
     source_root: str | os.PathLike[str] | None = None,
+    *,
+    strict: bool = False,
 ) -> list[tuple[Path, Path]]:
     """Return the ``(source, relative)`` file pairs for *selected* components.
 
@@ -271,17 +329,33 @@ def get_component_files(
         sorted by relative path.
     """
 
-    root = Path(source_root) if source_root else Path.cwd()
+    root = Path(source_root).resolve() if source_root else Path.cwd()
     seen: dict[Path, Path] = {}
 
+    # A nested tree with its own component (e.g. core/web/) follows that
+    # component's selection instead of leaking through the parent core/ tree.
+    disabled = [
+        _check_relative(entry)
+        for name, component in components.items()
+        if name not in selected
+        for entry in component.files
+        if entry.endswith("/")
+    ]
     for name in selected:
         comp = components.get(name)
         if comp is None:
             logger.warning("未知组件 '%s'，跳过", name)
             continue
         for entry in comp.files:
-            for source, relative in _iter_source_files(root, entry):
-                # Last-write-wins deduplication (deterministic due to sorted iteration)
+            pairs = _iter_source_files(root, entry)
+            if strict and not pairs:
+                raise ComponentError(f"Missing installation component: {entry}")
+            for source, relative in pairs:
+                if any(
+                    relative.is_relative_to(path) and path != Path(entry)
+                    for path in disabled
+                ):
+                    continue
                 seen[relative] = source
 
     return sorted(((src, rel) for rel, src in seen.items()), key=lambda pair: pair[1])
@@ -300,6 +374,8 @@ def install_components(
     *,
     overwrite: bool = False,
     dry_run: bool = False,
+    owned: set[str] | None = None,
+    on_copied: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     """Copy files for *selected* components into *install_path*.
 
@@ -321,7 +397,7 @@ def install_components(
     validate_selection(components, selected)
 
     target_dir = Path(install_path).expanduser().resolve()
-    files = get_component_files(components, selected, source_root)
+    files = get_component_files(components, selected, source_root, strict=True)
 
     result: dict[str, Any] = {
         "source_root": str(source_root) if source_root else str(Path.cwd()),
@@ -337,19 +413,38 @@ def install_components(
         logger.info("组件安装跳过: 没有需要释放的文件")
         return result
 
+    if target_dir == Path(source_root or Path.cwd()).resolve():
+        # A checkout is usable as-is, but its source is never installer-owned.
+        result.update({"status": "in-place", "file_count": 0, "payload_files": []})
+        return result
+
+    for _, relative in files:
+        destination = checked_target(target_dir, relative)
+        if destination.exists() and not destination.is_file():
+            raise ComponentError(f"Target is not a regular file: {relative}")
+        if (
+            owned is not None
+            and destination.exists()
+            and relative.as_posix() not in owned
+        ):
+            raise ComponentError(f"Unmanaged file already exists: {relative}")
+
     # Check for existing files when overwrite is False
     if not overwrite:
         existing = [
-            target_dir / relative for _, relative in files
+            target_dir / relative
+            for _, relative in files
             if (target_dir / relative).exists()
         ]
         if existing:
-            result.update({
-                "status": "skipped",
-                "reason": "target-exists",
-                "existing_count": len(existing),
-                "first_existing": str(existing[0]),
-            })
+            result.update(
+                {
+                    "status": "skipped",
+                    "reason": "target-exists",
+                    "existing_count": len(existing),
+                    "first_existing": str(existing[0]),
+                }
+            )
             logger.info(
                 "组件安装跳过: 目标文件已存在 (%d 个冲突)，首个: %s",
                 len(existing),
@@ -367,36 +462,46 @@ def install_components(
         )
         return result
 
-    # Perform actual copy
+    # Keep backups on the destination filesystem instead of reading both
+    # standalone executables into memory. A failed ownership-record write
+    # must roll back the payload too, so the next attempt can safely retry.
     copied = 0
-    created: list[Path] = []
-    overwritten: dict[Path, bytes] = {}
-    try:
-        for source, relative in files:
-            target = target_dir / relative
-            if target.is_file():
-                overwritten[target] = target.read_bytes()
-            else:
-                created.append(target)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, target)
-            copied += 1
-    except Exception as exc:
-        for target in reversed(created):
-            target.unlink(missing_ok=True)
-        for target, payload in overwritten.items():
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(payload)
-        logger.error(
-            "组件安装失败: target=%s copied=%d/%d error=%s",
-            target_dir,
-            copied,
-            len(files),
-            exc,
-        )
-        raise
+    target_dir.mkdir(parents=True, exist_ok=True)
+    changes: list[tuple[Path, Path | None]] = []
+    with tempfile.TemporaryDirectory(prefix=".sm-install-", dir=target_dir) as stage:
+        try:
+            for source, relative in files:
+                target = checked_target(target_dir, relative)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                temporary = Path(stage) / "next"
+                shutil.copy2(source, temporary)
+                backup = None
+                if target.is_file():
+                    backup = Path(stage) / str(copied)
+                    os.replace(target, backup)
+                changes.append((target, backup))
+                os.replace(temporary, target)
+                copied += 1
+            result["payload_files"] = [rel.as_posix() for _, rel in files]
+            result.update(
+                {
+                    "status": "copied",
+                    "reason": "overwritten" if overwrite else "created",
+                }
+            )
+            if on_copied is not None:
+                on_copied(result)
+        except BaseException:
+            for target, backup in reversed(changes):
+                if backup is None:
+                    target.unlink(missing_ok=True)
+                else:
+                    os.replace(backup, target)
+            logger.error(
+                "组件安装失败: target=%s copied=%d/%d", target_dir, copied, len(files)
+            )
+            raise
 
-    result.update({"status": "copied", "reason": "overwritten" if overwrite else "created"})
     logger.info(
         "组件安装完成: target=%s files=%d components=%s",
         target_dir,
@@ -435,11 +540,21 @@ class InstallService:
         source_root: str | os.PathLike[str] | None = None,
     ) -> InstallService:
         path = Path(manifest_path).expanduser().resolve()
-        return cls(
-            manifest_path=path,
-            source_root=(Path(source_root) if source_root else path.parent).resolve(),
-            components=load_components(path),
-        )
+        root = (Path(source_root) if source_root else path.parent).resolve()
+        components = load_components(path)
+        # EXEs are generated artifacts. Include them only in a staged Windows
+        # release and never require them in a source checkout or Python wheel.
+        if (root / "SuperMedicineGUI.exe").is_file() and (
+            root / "dist/SuperMedicine.exe"
+        ).is_file():
+            for name, executable in (
+                ("cli", "dist/SuperMedicine.exe"),
+                ("gui", "SuperMedicineGUI.exe"),
+            ):
+                if name in components:
+                    item = components[name]
+                    components[name] = replace(item, files=(*item.files, executable))
+        return cls(manifest_path=path, source_root=root, components=components)
 
     def default_selection(self) -> list[str]:
         return get_default_selection(self.components)
@@ -465,6 +580,8 @@ class InstallService:
         *,
         overwrite: bool = False,
         dry_run: bool = False,
+        owned: set[str] | None = None,
+        on_copied: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
         return install_components(
             self.components,
@@ -473,4 +590,6 @@ class InstallService:
             self.source_root,
             overwrite=overwrite,
             dry_run=dry_run,
+            owned=owned,
+            on_copied=on_copied,
         )

@@ -32,7 +32,7 @@ def _dispatch_subcommand(command, handlers, parser, error_types=(ValueError,)):
 def _add_init_commands(subparsers):
     # Init 命令
     init_parser = subparsers.add_parser("init", help="初始化项目；可选释放桌面 Exe")
-    init_parser.add_argument("--dir", type=str, default=".", help="项目目录")
+    init_parser.add_argument("--dir", type=Path, help="项目目录（默认使用当前项目）")
     init_parser.add_argument(
         "--provider",
         type=str,
@@ -180,6 +180,7 @@ def _add_shell_commands(subparsers):
     return {
         "permission": permission_parser,
         "sandbox": sandbox_parser,
+        "tui": tui_parser,
         "web": web_parser,
     }
 
@@ -904,7 +905,7 @@ def _dispatch_setup_command(args, cli, parsers) -> bool:
         normalized_provider = _normalize_provider(provider)
         try:
             cli.init(
-                Path(args.dir),
+                args.dir,
                 provider=normalized_provider,
                 base_url=_resolve_install_value("base_url", args.base_url),
                 api_key=_resolve_api_key(normalized_provider, args.api_key),
@@ -943,7 +944,9 @@ def _dispatch_setup_command(args, cli, parsers) -> bool:
     elif args.command == "test":
         cli.test()
     elif args.command == "tui":
-        cli.tui(dry_run=args.dry_run)
+        status = cli.tui(dry_run=args.dry_run)
+        if not args.dry_run and not status.interactive:
+            parsers["tui"].exit(1, f"{status.message}\n")
     elif args.command == "web":
         try:
             cli.web(
@@ -1251,6 +1254,19 @@ def _dispatch_command(args, cli, parser, parsers) -> None:
         parser.print_help()
 
 
+def _command_root(args: argparse.Namespace) -> Path:
+    if args.command == "init" and args.dir is not None:
+        return Path(args.dir).expanduser().resolve()
+    try:
+        from core.runtime_paths import RuntimePaths
+    except ModuleNotFoundError as exc:
+        # Minimal source recovery packages can bootstrap init without core.
+        if args.command != "init" or exc.name != "core.runtime_paths":
+            raise
+        return Path.cwd()
+    return RuntimePaths.resolve_for_command().project_root
+
+
 def main(argv: list[str] | None = None) -> None:
     _configure_stdio_errors()
     parser, command_parsers = _build_parser()
@@ -1268,8 +1284,11 @@ def main(argv: list[str] | None = None) -> None:
             if args.command == "tui"
             else str(args.command or "help")
         )
+        log_root = _command_root(args)
+        if args.command == "init":
+            args.dir = log_root
         log_session = _configure_cli_logging(
-            Path.cwd(),
+            log_root,
             command=command,
             continuous=args.command == "web",
             surface=surface,

@@ -29,7 +29,17 @@ export function userFacingError(error) {
   if (code === "client_timeout" || code === "timeout") return "服务响应超时，请重试。"
   if (code === "permission_denied") return "权限不足，操作未执行。"
   if (code === "cancelled") return "操作已取消。"
-  if (code === "workspace_not_selected") return "请先选择工作区。"
+  if (code === "workspace_not_selected" || code === "paper_input_required") return "请先选择工作区。"
+  if (code === "workspace_changed") return "工作区已变更，请重新检索。"
+  if (code === "paper_query_required") return "请输入论文检索词。"
+  if (code === "online_paper_unavailable") return "在线检索服务不可用，请稍后重试。"
+  if (code === "paper_source_missing") return "未找到论文文件，请检查路径。"
+  if (code === "llm_configuration_error") return "请先配置可用的模型提供方。"
+  if (code === "llm_error" || code === "chat_unavailable") return "模型请求失败，请检查配置后重试。"
+  if (code === "harness_unavailable") return "审计服务不可用，任务未完成。"
+  if (code === "runtime_invariant_error") return "运行检查未通过，请先查看诊断。"
+  if (code === "empty_response") return "没有收到可显示的回答，请重试。"
+  if (code === "frame_too_large") return "内容超过传输上限，请缩小范围后重试。"
   return "操作未完成，请重试。"
 }
 
@@ -40,4 +50,17 @@ export function presentationRecord(record) {
     label: safeUiText(record.label),
     activation: record.activation && typeof record.activation === "object" ? record.activation : null,
   }
+}
+
+// Labels are bounded to one line. Answers are separate, scrollable text and
+// must retain both paragraph structure and evidence at the end of a response.
+export function safeAnswer(value) {
+  if (typeof value !== "string") return ""
+  const text = value.replace(/\r\n?/g, "\n")
+    .replace(/\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g, "")
+    .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, "")
+    .trim()
+  if (!text || looksLikeInternalSerialization(text)) return ""
+  return text.replace(/\b(?:Bearer|Basic)\s+\S+/gi, "[已隐藏]")
+    .replace(SENSITIVE_ASSIGNMENT, "$1=[已隐藏]")
 }

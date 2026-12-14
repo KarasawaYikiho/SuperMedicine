@@ -11,6 +11,8 @@ on:
         type: string
         default: ""
     outputs:
+      archive_artifact_id:
+        value: ${{ jobs.packaging-smoke.outputs.archive_artifact_id }}
       release_label:
         value: ${{ jobs.packaging-smoke.outputs.release_label }}
       release_title:
@@ -26,13 +28,23 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 60
     outputs:
+      archive_artifact_id: ${{ steps.upload.outputs.artifact-id }}
       release_label: ${{ steps.source_zip.outputs.release_label }}
       release_title: ${{ steps.source_zip.outputs.release_title }}
       archive_name: ${{ steps.source_zip.outputs.archive_name }}
     steps:
       - uses: actions/checkout@v6
         with:
+          persist-credentials: false
           ref: ${{ inputs.source-sha || github.sha }}
+
+      - name: Require exact source checkout
+        shell: pwsh
+        env:
+          SOURCE_SHA: ${{ inputs.source-sha || github.sha }}
+        run: |
+          $commit = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $commit -ne $env:SOURCE_SHA) { throw "Source commit mismatch" }
 
       - name: Set up Python
         uses: actions/setup-python@v6
@@ -55,6 +67,7 @@ jobs:
       - name: Install runtime and packaging dependencies
         shell: pwsh
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           python -m pip install --upgrade pip setuptools wheel
           python -m pip install -e . build pyinstaller
           npm ci
@@ -69,6 +82,7 @@ jobs:
         shell: pwsh
         run: |
           python scripts/ci/_pyinstaller_builder.py application
+          if ($LASTEXITCODE -ne 0) { throw "Build or smoke command failed: $LASTEXITCODE" }
           if (!(Test-Path -LiteralPath "dist/SuperMedicine.exe")) { throw "Application EXE missing" }
           $smokeRoot = Join-Path $env:RUNNER_TEMP "supermedicine-app-smoke"
           New-Item -ItemType Directory -Force -Path $smokeRoot | Out-Null
@@ -76,6 +90,7 @@ jobs:
           Push-Location $smokeRoot
           try {
             & "$env:GITHUB_WORKSPACE/dist/SuperMedicine.exe" tui --dry-run
+            if ($LASTEXITCODE -ne 0) { throw "Build or smoke command failed: $LASTEXITCODE" }
             $listener = [System.Net.Sockets.TcpListener]::new(
               [System.Net.IPAddress]::Loopback, 0
             )
@@ -115,6 +130,7 @@ jobs:
         shell: pwsh
         run: |
           python scripts/ci/build_gui_exe.py
+          if ($LASTEXITCODE -ne 0) { throw "Build or smoke command failed: $LASTEXITCODE" }
           if (!(Test-Path -LiteralPath "dist/SuperMedicineGUI.exe")) { throw "GUI EXE missing" }
           & ./dist/SuperMedicineGUI.exe --self-test
 
@@ -122,6 +138,7 @@ jobs:
         shell: pwsh
         run: |
           python scripts/ci/build_installer_exe.py
+          if ($LASTEXITCODE -ne 0) { throw "Build or smoke command failed: $LASTEXITCODE" }
           if (!(Test-Path -LiteralPath "dist/SuperMedicineInstaller.exe")) { throw "Installer EXE missing" }
           & ./dist/SuperMedicineInstaller.exe --self-test
 
@@ -133,7 +150,7 @@ jobs:
       - name: Self-test GUI from release archive
         shell: pwsh
         run: |
-          $archive = Get-ChildItem -LiteralPath . -Filter "SuperMedicine.Beta*.zip" | Select-Object -First 1
+          $archive = Get-Item -LiteralPath "${{ steps.source_zip.outputs.archive_name }}" -ErrorAction Stop
           if (-not $archive) { throw "Release Zip was not created" }
           $extractRoot = Join-Path $env:RUNNER_TEMP "supermedicine-release"
           Expand-Archive -LiteralPath $archive.FullName -DestinationPath $extractRoot
@@ -152,11 +169,12 @@ jobs:
         id: checksum
         shell: pwsh
         run: |
-          $archive = Get-ChildItem -LiteralPath . -Filter "SuperMedicine.Beta*.zip" | Select-Object -First 1
+          $archive = Get-Item -LiteralPath "${{ steps.source_zip.outputs.archive_name }}" -ErrorAction Stop
           $digest = (Get-FileHash -LiteralPath $archive.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
           "$digest  $($archive.Name)" | Set-Content -LiteralPath "$($archive.FullName).sha256" -Encoding ascii
 
       - name: Upload release artifacts
+        id: upload
         uses: actions/upload-artifact@v7
         with:
           name: ${{ inputs.artifact-name }}

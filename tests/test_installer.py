@@ -164,7 +164,7 @@ def _run_isolated_install(
     workspace: Path, *args: str, input_text: str | None = None
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [sys.executable, "install_entry.py", *args],
+        [sys.executable, "-S", "install_entry.py", *args],
         cwd=workspace,
         env=_cp1252_stdio_env(),
         text=True,
@@ -178,7 +178,7 @@ def _run_isolated_install(
 
 def _run_isolated_cli(workspace: Path, *args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [sys.executable, "cli_entry.py", *args],
+        [sys.executable, "-S", "cli_entry.py", *args],
         cwd=workspace,
         env=_cp1252_stdio_env(),
         text=True,
@@ -429,10 +429,10 @@ def test_install_defaults_to_interactive_question_answer_when_args_are_absent(
     assert "安装目录" in prompts[0]
 
 
-def test_python_install_py_bare_flow_needs_only_install_directory_without_optional_installer_package(
+def test_bare_incomplete_install_must_not_report_success(
     tmp_path,
 ):
-    """The dependency-light entrypoint keeps the one-question install flow."""
+    """The fallback can initialize configs but cannot copy absent source files."""
 
     _copy_install_entrypoint_without_installer_package(tmp_path)
     input_text = "\n"
@@ -440,9 +440,9 @@ def test_python_install_py_bare_flow_needs_only_install_directory_without_option
     result = _run_isolated_install(tmp_path, input_text=input_text)
 
     output = result.stdout + result.stderr
-    assert result.returncode == 0
+    assert result.returncode != 0
     assert not (tmp_path / ".supermedicine" / "config.yaml").exists()
-    assert "SuperMedicine" in output
+    assert "Incomplete SuperMedicine package" in output
     assert "ModuleNotFoundError" not in output
     assert "No module named 'installer'" not in output
     assert "UnicodeEncodeError" not in output
@@ -985,10 +985,11 @@ def test_dry_run_does_not_delete_project_owned_files(tmp_path):
 
     assert result["status"] == "dry-run"
     assert (owned / "config.yaml").exists()
-    assert any(item["path"] == ".supermedicine" for item in result["planned"])
+    assert result["planned"] == []
+    assert result["preserve_user_data"] is True
 
 
-def test_force_removes_owned_runtime_artifacts_but_not_unrecorded_platform_dirs(
+def test_force_preserves_runtime_artifacts_and_unrecorded_platform_dirs(
     tmp_path,
 ):
     paths = [
@@ -1006,7 +1007,7 @@ def test_force_removes_owned_runtime_artifacts_but_not_unrecorded_platform_dirs(
     result = uninstall(tmp_path, force=True)
 
     assert result["status"] == "removed"
-    assert not (tmp_path / ".supermedicine").exists()
+    assert all(path.is_file() for path in paths)
     assert (tmp_path / ".opencode" / "plugin.json").exists()
     assert (tmp_path / ".claude" / "skills" / "supermedicine" / "SKILL.md").exists()
     assert (tmp_path / "superpowers" / "supermedicine.md").exists()
@@ -1071,7 +1072,7 @@ def test_uninstall_removes_only_recorded_payload_bytecode_caches(tmp_path):
     assert result["status"] == "removed"
     assert not (tmp_path / "core").exists()
     assert user_cache.is_file()
-    assert "core/__pycache__" in result["removed"]
+    assert "core/__pycache__/module.cpython-313.pyc" in result["removed"]
 
 
 def test_nested_platform_install_records_are_removed_but_unrecorded_home_like_dirs_survive(
@@ -1150,13 +1151,11 @@ def test_collect_candidates_defines_project_owned_rules(tmp_path):
         candidate.path.relative_to(tmp_path).as_posix() for candidate in candidates
     }
 
-    assert ".supermedicine" in candidate_paths
-    assert "workspaces" in candidate_paths
-    assert ".supermedicine/custom-platform-copy" in candidate_paths
-    assert skipped == []
+    assert candidate_paths == set()
+    assert any("preserved-user-data-overlap" in item for item in skipped)
 
 
-def test_uninstall_removes_recorded_binary_shortcut_config_cache_log_temp_and_user_data_by_default(
+def test_uninstall_removes_recorded_artifacts_except_user_data_by_default(
     tmp_path,
 ):
     recorded_paths = {
@@ -1180,9 +1179,9 @@ def test_uninstall_removes_recorded_binary_shortcut_config_cache_log_temp_and_us
     result = uninstall(tmp_path, force=True)
 
     assert result["status"] == "removed"
-    for values in recorded_paths.values():
+    for key, values in recorded_paths.items():
         for relative in values:
-            assert not (tmp_path / relative).exists()
+            assert (tmp_path / relative).exists() == (key == "user_data_paths")
 
 
 def test_uninstall_manifest_ownership_keys_cover_recorded_exe_and_shortcut_artifacts():
@@ -1242,13 +1241,13 @@ def test_uninstall_preserve_user_data_keeps_supermedicine_config_when_recorded(
 
     assert result["status"] == "removed"
     assert config.exists()
-    assert any("preserved-user-data-parent" in item for item in result["skipped"])
+    assert any("preserved-user-data:" in item for item in result["skipped"])
 
 
 def test_uninstall_reports_residuals_and_repair_suggestions_when_delete_fails(
     tmp_path, monkeypatch
 ):
-    blocked = tmp_path / ".supermedicine" / "blocked.log"
+    blocked = tmp_path / "logs" / "blocked.log"
     blocked.parent.mkdir(parents=True)
     blocked.write_text("locked", encoding="utf-8")
 
@@ -1257,31 +1256,28 @@ def test_uninstall_reports_residuals_and_repair_suggestions_when_delete_fails(
 
     monkeypatch.setattr("uninstall_entry._delete_path", fail_delete)
 
-    result = uninstall(tmp_path, force=True)
+    result = uninstall(tmp_path, force=True, explicit_targets=["logs/blocked.log"])
 
     assert result["status"] == "removed-with-residuals"
     assert result["residuals"]
     assert result["repair_suggestions"]
 
 
-def test_uninstall_entrypoint_runs_without_confirmation_prompt(tmp_path, monkeypatch):
+def test_uninstall_entrypoint_requires_confirmation(tmp_path, monkeypatch):
     import uninstall_entry
 
     runtime_dir = tmp_path / ".supermedicine" / "cache"
     runtime_dir.mkdir(parents=True)
     (runtime_dir / "state.json").write_text("{}", encoding="utf-8")
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(
-        "builtins.input",
-        lambda prompt: (_ for _ in ()).throw(
-            AssertionError("one-command uninstall must not prompt")
-        ),
-    )
-    monkeypatch.setattr("sys.argv", ["uninstall_entry.py"])
+    target = tmp_path / "generated.bin"
+    target.write_text("fixture", encoding="utf-8")
+    monkeypatch.setattr("builtins.input", lambda prompt: "no")
+    monkeypatch.setattr("sys.argv", ["uninstall_entry.py", "--target", target.name])
 
-    uninstall_entry.main()
-
-    assert not (tmp_path / ".supermedicine").exists()
+    assert uninstall_entry.main() == 1
+    assert target.is_file()
+    assert (runtime_dir / "state.json").is_file()
 
 
 # ═══ Component Integration Tests ═══════════════════════════════════════════════
@@ -1476,6 +1472,7 @@ def test_component_uninstall_removes_component_files(tmp_path):
         json.dumps(
             {
                 "installed_components": ["cli", "web"],
+                "payload_files": ["cli/main.py", "cli/utils.py", "web/index.html"],
                 "created_paths": [".supermedicine"],
                 "config_dirs": [".supermedicine"],
                 "user_data_paths": [".supermedicine"],

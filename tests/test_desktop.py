@@ -9,9 +9,14 @@ from pathlib import Path
 
 
 def test_desktop_paths_use_user_storage_not_bundle_root(tmp_path, monkeypatch):
+    monkeypatch.delenv("SM_PROJECT_ROOT", raising=False)
+    monkeypatch.delenv("SM_CONFIG", raising=False)
     if sys.platform == "win32":
         base = tmp_path / "Local App Data"
         monkeypatch.setenv("LOCALAPPDATA", str(base))
+    elif sys.platform == "darwin":
+        monkeypatch.setenv("HOME", str(tmp_path))
+        base = tmp_path / "Library" / "Application Support"
     else:
         base = tmp_path / "share"
         monkeypatch.setenv("XDG_DATA_HOME", str(base))

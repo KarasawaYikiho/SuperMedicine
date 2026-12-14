@@ -47,6 +47,11 @@ RELEASE_PAYLOAD_REQUIRED_PATHS = (
 )
 _PAYLOAD_EXCLUDED_DIR_NAMES = {
     "__pycache__",
+    ".git",
+    ".supermedicine",
+    "workspaces",
+    "node_modules",
+    ".venv",
     ".pytest_cache",
     ".ruff_cache",
     ".mypy_cache",
@@ -150,9 +155,9 @@ def validate_release_payload_root(
 
 
 def _is_payload_excluded(relative: Path) -> bool:
-    if any(part in _PAYLOAD_EXCLUDED_DIR_NAMES for part in relative.parts):
+    if any(part.casefold() in _PAYLOAD_EXCLUDED_DIR_NAMES for part in relative.parts):
         return True
-    if relative.suffix in _PAYLOAD_EXCLUDED_SUFFIXES:
+    if relative.name.startswith(".env") or relative.suffix in _PAYLOAD_EXCLUDED_SUFFIXES:
         return True
     if relative.name in {
         DEFAULT_INSTALLER_FILENAME,
@@ -171,14 +176,20 @@ def iter_release_payload_files(
 
     root = validate_release_payload_root(source_root)
     files: list[tuple[Path, Path]] = []
-    for source in sorted(root.rglob("*")):
-        if not source.is_file():
-            continue
-        relative = source.relative_to(root)
-        if _is_payload_excluded(relative):
-            continue
-        files.append((source, relative))
-    return files
+    root = root.resolve()
+    for current, directories, filenames in os.walk(root):
+        folder = Path(current)
+        directories[:] = [
+            name for name in directories if not _is_payload_excluded(Path(name))
+            and (folder / name).resolve() == folder / name
+        ]
+        for name in filenames:
+            source = folder / name
+            relative = source.relative_to(root)
+            if _is_payload_excluded(relative) or source.is_symlink() or not source.is_file():
+                continue
+            files.append((source, relative))
+    return sorted(files)
 
 
 def _safe_directory_target(root: Path, relative: Path) -> Path:
@@ -193,6 +204,8 @@ def _safe_directory_target(root: Path, relative: Path) -> Path:
         raise ExeReleaseError(
             f"Release payload target escapes install directory: {target}"
         ) from exc
+    if target_resolved != root_resolved / relative or (target.is_file() and target.stat().st_nlink > 1):
+        raise ExeReleaseError(f"Linked release target: {target}")
     return target
 
 
@@ -361,6 +374,8 @@ def _safe_target_path(desktop: Path, filename: str) -> Path:
         raise ExeReleaseError(
             f"Target path escapes desktop directory: {target}"
         ) from exc
+    if target.is_symlink() or (target.is_file() and target.stat().st_nlink > 1):
+        raise ExeReleaseError(f"Linked desktop target: {target}")
     return target
 
 

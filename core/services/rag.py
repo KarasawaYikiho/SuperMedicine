@@ -81,13 +81,41 @@ class RAGService:
                 {"reason": type(exc).__name__},
             ) from exc
 
+    @staticmethod
+    def _workspace_index(workspace_path: Path) -> Path:
+        return validate_path_in_project_root(
+            Path(".supermedicine") / "rag" / "local", workspace_path
+        )
+
     def _storage_dir(self, workspace_path: Path | None = None) -> Path:
         if workspace_path is None:
             return self._config_path.parent / "rag" / "local"
         storage_root = validate_path_in_project_root(
             Path(workspace_path), self._project_root
         )
-        return storage_root / ".supermedicine" / "rag" / "local"
+        return self._workspace_index(storage_root)
+
+    def local_plugin_params(
+        self, params: dict[str, Any] | None, workspace_path: Path | None
+    ) -> dict[str, Any]:
+        """Route explicit local RAG actions to the same index as generation."""
+        resolved = dict(params or {})
+        resolved.pop("_workspace", None)  # Already resolved against the project root.
+        if workspace_path is not None or "storage_dir" not in resolved:
+            resolved["storage_dir"] = str(self._storage_dir(workspace_path))
+        else:
+            resolved["storage_dir"] = str(validate_path_in_project_root(
+                resolved["storage_dir"], self._project_root
+            ))
+        return resolved
+
+    @staticmethod
+    def refresh_workspace_citation(
+        workspace_path: Path, document_id: str, *, title: str, doi: str | None, pmid: str | None
+    ) -> bool:
+        return LocalRAGProvider(
+            RAGService._workspace_index(workspace_path)
+        ).refresh_citation(document_id, title=title, doi=doi, pmid=pmid)
 
     @staticmethod
     def classify_task(
@@ -103,7 +131,9 @@ class RAGService:
             return "deterministic_plugin"
         return "knowledge_generation"
 
-    def retrieve(self, query: str, workspace_path: Path | None = None) -> RAGContext:
+    def retrieve(
+        self, query: str, workspace_path: Path | None = None, *, local_only: bool = False
+    ) -> RAGContext:
         settings = self._config.get_rag_config()
         try:
             provider = LocalRAGProvider(self._storage_dir(workspace_path))
@@ -122,7 +152,7 @@ class RAGService:
         ]
         errors: list[dict[str, Any]] = []
         status = "used" if candidates else "empty"
-        if str(settings.get("provider", "local")).lower() in {"hybrid", "pubmed"}:
+        if not local_only and str(settings.get("provider", "local")).lower() in {"hybrid", "pubmed"}:
             external = PubmedRAGProvider(
                 permission_engine=self._permission_engine,
                 agent_id=self._agent_id,
@@ -157,7 +187,9 @@ class RAGService:
             if remaining <= 0:
                 break
             source = dict(candidate)
-            snippet = str(source.get("snippet", ""))[:remaining]
+            snippet = str(source.get("snippet") or "")[:remaining]
+            if not snippet.strip():
+                continue
             source["snippet"] = snippet
             remaining -= len(snippet)
             bounded_sources.append(source)
@@ -174,11 +206,13 @@ class RAGService:
         document_id: str,
         source_path: Path,
         title: str = "",
+        doi: str | None = None,
+        pmid: str | None = None,
         page_texts: list[tuple[int, str]] | None = None,
     ) -> None:
         """Replace an extracted document with traceable, bounded chunks."""
         provider = LocalRAGProvider(
-            Path(workspace_path) / ".supermedicine" / "rag" / "local"
+            RAGService._workspace_index(workspace_path)
         )
         chunks: list[tuple[str, dict[str, Any]]] = []
         inputs: list[tuple[int | None, str]] = (
@@ -201,6 +235,8 @@ class RAGService:
                             "chunk_id": f"{document_id}:{chunk_number}",
                             "title": title or source_path.name,
                             "source": "paper_import",
+                            "doi": doi,
+                            "pmid": pmid,
                             "source_path": source_path.name,
                             "source_type": "paper",
                             "page": page,
@@ -211,11 +247,13 @@ class RAGService:
                 if start + chunk_size >= len(cleaned):
                     break
                 start += chunk_size - overlap
+        if not chunks:
+            raise ValueError("Cannot index a document without extractable text")
         provider.replace_document(document_id, chunks)
 
     @staticmethod
     def remove_workspace_document(workspace_path: Path, document_id: str) -> int:
         """Remove all RAG chunks associated with one imported paper."""
         return LocalRAGProvider(
-            Path(workspace_path) / ".supermedicine" / "rag" / "local"
+            RAGService._workspace_index(workspace_path)
         ).remove_document(document_id)

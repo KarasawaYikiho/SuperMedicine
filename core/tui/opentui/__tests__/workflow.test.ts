@@ -1,0 +1,114 @@
+import { expect, test } from "bun:test"
+import { createTestRenderer } from "@opentui/core/testing"
+import { mountShell } from "../main.ts"
+import { createUiWorkflow, importNotice } from "../workflow.ts"
+
+test("a failed or empty result preserves the question; the next reply scrolls to its final source", async () => {
+  const { renderer, mockInput, renderOnce, captureCharFrame } = await createTestRenderer({ width: 80, height: 24 })
+  const replies = [
+    { ok: false, error: { code: "permission_denied", message: "token=never-render" } },
+    { ok: true, data: { message: "" } },
+    { ok: true, data: { message: "第一段\n" + "行\n".repeat(80) + "\x1b[31mtoken=private-key\n[来源 9]" } },
+  ]
+  const workflow = createUiWorkflow(async ({ operation }) => {
+    if (operation === "catalog") throw new Error("unavailable")
+    return replies.shift()
+  })
+  try {
+    mountShell(renderer, workflow)
+    await renderOnce()
+    const prompt = renderer.root.findDescendantById("prompt-input")
+    const answer = renderer.root.findDescendantById("chat-answer")
+    await mockInput.typeText("问题")
+    for (const notice of ["权限不足", "操作未完成"]) {
+      mockInput.pressEnter()
+      await Bun.sleep(0)
+      await renderOnce()
+      expect(captureCharFrame()).toContain(notice)
+      expect(prompt.value).toBe("问题")
+      expect(answer.visible).toBe(false)
+    }
+    mockInput.pressEnter()
+    await Bun.sleep(0)
+    await renderOnce()
+    await renderOnce()
+    expect(prompt.value).toBe("")
+    expect(captureCharFrame()).toContain("第一段")
+    expect(answer.height).toBeGreaterThan(70)
+    const page = renderer.root.findDescendantById("page-chat")
+    page.scrollTo(page.scrollHeight)
+    await renderOnce()
+    const frame = captureCharFrame()
+    expect(frame).toContain("[来源 9]")
+    expect(frame).toContain("页面刷新失败")
+    expect(frame).not.toContain("private-key")
+    expect(frame).not.toContain("never-render")
+  } finally {
+    renderer.destroy()
+  }
+})
+
+test("search shows selectable remote candidates and refreshes the visible local list only after import", async () => {
+  const { renderer, mockInput, renderOnce, captureCharFrame } = await createTestRenderer({ width: 110, height: 31 })
+  const requests = []
+  const workflow = createUiWorkflow(async (payload) => {
+    requests.push(payload)
+    if (payload.operation === "action") return {
+      ok: true, meta: { workspace_id: "study" },
+      data: [{ source: "crossref", external_id: "10.0000/abc", title: "检索候选 A" }],
+    }
+    if (payload.operation === "activate") return { ok: true, data: { index_status: "ocr_required" } }
+    return { ok: true, data: { pages: { paper: [{ label: "更新后的本地论文" }] }, runtime_state: { last_workspace_id: "study" } } }
+  })
+  try {
+    const shell = mountShell(renderer, workflow)
+    shell.activateRoute("paper")
+    await renderOnce()
+    await mockInput.typeText("search:crossref:study")
+    mockInput.pressEnter()
+    await Bun.sleep(0)
+    await renderOnce()
+    expect(requests).toEqual([{ operation: "action", route: "paper", value: "search:crossref:study" }])
+    expect(captureCharFrame()).toContain("检索候选 A")
+    mockInput.pressTab()
+    expect(renderer.currentFocusedRenderable?.id).toBe("page-candidate-paper-0")
+    mockInput.pressEnter()
+    await Bun.sleep(0)
+    await renderOnce()
+    expect(requests.slice(1)).toEqual([
+      { operation: "activate", route: "paper", record: { source: "crossref", external_id: "10.0000/abc", workspace_id: "study" } },
+      { operation: "catalog" },
+    ])
+    const frame = captureCharFrame()
+    expect(frame).toContain("更新后的本地论文")
+    expect(frame).toContain("需要 OCR")
+    expect(frame).not.toContain("检索候选 A")
+    expect(frame).not.toContain("已加入本地检索")
+    expect(frame).toContain("工作区: study")
+  } finally {
+    renderer.destroy()
+  }
+})
+
+test("a page without a service cannot claim a successful refresh", async () => {
+  const { renderer, mockInput, renderOnce, captureCharFrame } = await createTestRenderer({ width: 100, height: 30 })
+  try {
+    const shell = mountShell(renderer)
+    shell.activateRoute("dashboard")
+    await renderOnce()
+    mockInput.pressEnter()
+    await Bun.sleep(0)
+    await renderOnce()
+    expect(captureCharFrame()).toContain("服务连接已中断")
+    expect(captureCharFrame()).not.toContain("已刷新")
+  } finally {
+    renderer.destroy()
+  }
+})
+
+test("only a confirmed index state warrants a searchable notice", () => {
+  expect(importNotice({ index_status: "imported", duplicate: true })).toContain("已存在。已加入本地检索")
+  expect(importNotice({ index_status: "imported_with_index_error" })).toContain("索引失败")
+  expect(importNotice({ index_status: "not_indexed" })).toContain("仅保存元数据")
+  expect(importNotice({})).toContain("索引状态未知")
+})

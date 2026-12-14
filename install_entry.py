@@ -19,14 +19,16 @@ _FALLBACK_ENV_NAMES = {
     "api_key": "SM_LLM_API_KEY",
     "model": "SM_LLM_MODEL",
 }
-try:
+# Never silently combine an incomplete extracted directory with an unrelated
+# package from site-packages. Only the local installer owns this payload.
+if (
+    Path(__file__).resolve().parent / "installer" / "entrypoint.py"
+).is_file() or getattr(sys, "frozen", False):
     from installer import entrypoint as _imported_entrypoint
-except ModuleNotFoundError as exc:
-    if exc.name != "installer":
-        raise
-    _entrypoint = None
-else:
+
     _entrypoint = _imported_entrypoint
+else:
+    _entrypoint = None
 
 
 def _fallback_init_config(
@@ -40,7 +42,9 @@ def _fallback_init_config(
     """Create a minimal, valid project config when installer extras are absent."""
     supplied = (provider, base_url, api_key, model)
     if any(supplied) and not all(supplied):
-        raise ValueError("provider, base URL, API key, and model must be provided together")
+        raise ValueError(
+            "provider, base URL, API key, and model must be provided together"
+        )
 
     config: dict[str, Any] = {
         "permission": {"mode": "confirm"},
@@ -61,9 +65,11 @@ def _fallback_init_config(
             },
         }
 
-    config_dir = Path(project_dir) / ".supermedicine"
-    config_dir.mkdir(parents=True, exist_ok=True)
+    config_dir = Path(project_dir).resolve() / ".supermedicine"
     config_path = config_dir / "config.yaml"
+    if config_path.resolve() != config_path or config_path.exists():
+        raise ValueError("refusing to overwrite an existing or linked configuration")
+    config_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     config_path.write_text(
         json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
@@ -87,9 +93,7 @@ def _fallback_normalize_provider(provider: str | None) -> str | None:
     return normalized or None
 
 
-def _fallback_resolve_api_key(
-    provider: str | None, explicit: str | None
-) -> str | None:
+def _fallback_resolve_api_key(provider: str | None, explicit: str | None) -> str | None:
     if explicit:
         return explicit
     normalized = (provider or "").upper().replace("-", "_")
@@ -124,7 +128,9 @@ def _fallback_interactive() -> None:
     project_text = input("Installation directory [current]: ").strip()
     project_dir = Path(project_text) if project_text else Path.cwd()
     print(f"SuperMedicine installation directory: {project_dir.resolve()}")
-    print("Configure the LLM later in the GUI or TUI.")
+    raise ValueError(
+        "Incomplete SuperMedicine package: extract the full archive including installer/ first."
+    )
 
 
 def _fallback_main(argv: list[str] | None = None) -> None:
@@ -158,7 +164,17 @@ def _fallback_main(argv: list[str] | None = None) -> None:
             if option == "--release-gui-exe"
             else args.exe_target_name or source.name
         )
-        destination = destination_dir / target_name
+        if (
+            not target_name
+            or any(c in target_name for c in "/\\:")
+            or target_name in (".", "..")
+        ):
+            parser.error("invalid executable filename")
+        destination = destination_dir.resolve() / target_name
+        if destination.resolve() != destination or (
+            destination.is_file() and destination.stat().st_nlink > 1
+        ):
+            parser.error("unsafe executable target")
         if args.exe_dry_run:
             print(f"Release dry-run: {source} -> {destination}")
         else:
@@ -228,6 +244,7 @@ def main(argv: list[str] | None = None) -> None:
         _entrypoint.main(argv)
         return
     _fallback_main(argv)
+
 
 __all__ = [
     name for name in globals() if not (name.startswith("__") and name.endswith("__"))

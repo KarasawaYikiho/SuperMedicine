@@ -18,6 +18,7 @@ from core.services import (
     ServiceResult,
     WorkspaceService,
 )
+from core.web.presentation import clean_text, public_chat_result
 from permission.redaction import redact_sensitive
 
 
@@ -109,7 +110,7 @@ def _first_page_notice(*results: ServiceResult[Any]) -> str:
 
 
 def _safe_label(value: Any, fallback: str) -> str:
-    text = str(redact_sensitive(str(value)))
+    text = clean_text(str(value))
     text = _CONTROL_CHARACTERS.sub(" ", text)
     text = " ".join(text.split()).strip()
     return (text or fallback)[:160]
@@ -262,6 +263,8 @@ def catalog_snapshot(project_root: Any) -> dict[str, Any]:
             "pages": pages,
             "notices": notices,
             "runtime_state": runtime_data,
+            "current_provider": _safe_label(llm.data.get("current_provider") or "", "")
+            if llm.ok and isinstance(llm.data, dict) else "",
             "capabilities": capability_data,
         },
         meta={"service": "opentui", "operation": "catalog_snapshot"},
@@ -302,6 +305,8 @@ def _path_pair(target: Any) -> tuple[Path, Path]:
 
 def _execute_chat(value: str, target: Any) -> dict[str, Any]:
     """Run TUI chat through the same Kernel runtime as Web."""
+    from core.application import ApplicationFacade
+    from core.runtime_paths import RuntimePaths
     from core.web.runtime import WebRuntime
 
     project_root, resource_root = _path_pair(target)
@@ -317,19 +322,24 @@ def _execute_chat(value: str, target: Any) -> dict[str, Any]:
         },
         project_root=project_root,
         resource_root=resource_root,
+        application=ApplicationFacade(
+            target if isinstance(target, RuntimePaths)
+            else RuntimePaths.resolve(project_root=project_root)
+        ),
     )
     try:
         result = runtime.execute_chat_message(
             value, workspace_id=_runtime_workspace(project_root) or None
         )
-        output = result.get("output") if isinstance(result, dict) else None
-        if isinstance(output, dict):
-            message = output.get("message") or output.get("text")
-        else:
-            message = output
+        view = public_chat_result(result)
+        meta = {"service": "opentui", "operation": "chat"}
+        if view["status"] != "success":
+            return ServiceResult.failure(
+                view["error"]["code"], view["error"]["message"], meta=meta,
+            ).to_dict()
         return ServiceResult.success(
-            {"message": _safe_label(message, "对话已完成")},
-            meta={"service": "opentui", "operation": "chat"},
+            {"message": view["display"], "sources": view["metadata"]["sources"]},
+            meta=meta,
         ).to_dict()
     except Exception:
         return ServiceResult.failure(
@@ -369,10 +379,20 @@ def perform_action(route: str, value: str, target: Any) -> dict[str, Any]:
                 "请先选择工作区。",
                 meta={"service": "opentui", "route": route},
             ).to_dict()
-        if value.startswith("search:"):
-            return PaperRAGService(project_root).search_online(
-                value.removeprefix("search:").strip()
-            ).to_dict()
+        if value.lower().startswith("search:"):
+            query = value.split(":", 1)[1].strip()
+            source = "pubmed"
+            prefix, separator, rest = query.partition(":")
+            if separator and prefix.lower() in ("pubmed", "crossref"):
+                source, query = prefix.lower(), rest.strip()
+            if not query:
+                return ServiceResult.failure(
+                    "paper_query_required", "请输入论文检索词。"
+                ).to_dict()
+            result = PaperRAGService(project_root).search_online(query, source=source)
+            response = result.to_dict()
+            response["meta"]["workspace_id"] = workspace_id
+            return response
         for source in ("pubmed", "crossref"):
             prefix = source + ":"
             if value.lower().startswith(prefix):
@@ -449,6 +469,21 @@ def activate_record(
     route: str, record: dict[str, Any], project_root: str | Path
 ) -> dict[str, Any]:
     """Activate a selected OpenTUI record through its application service."""
+    if route == "paper":
+        selected = _runtime_workspace(project_root)
+        if not selected or selected != record.get("workspace_id"):
+            return ServiceResult.failure(
+                "workspace_changed", "工作区已变更，请重新检索。"
+            ).to_dict()
+        source = record.get("source")
+        external_id = record.get("external_id")
+        if source not in ("pubmed", "crossref") or not isinstance(external_id, str) or not external_id.strip():
+            return ServiceResult.failure(
+                "invalid_paper_request", "请选择有效论文。"
+            ).to_dict()
+        return PaperRAGService(project_root).import_online(
+            selected, source, external_id.strip()
+        ).to_dict()
     if route == "workspace":
         workspace_id = str(record.get("id") or "")
         shown = WorkspaceService(project_root).show(workspace_id)
@@ -462,7 +497,9 @@ def activate_record(
         provider = str(record.get("provider") or "")
         switched = LLMService(project_root).switch_provider(provider)
         if switched.ok:
-            LLMService(project_root).save_exit_state(provider)
+            saved = LLMService(project_root).save_exit_state(provider)
+            if not saved.ok:
+                return saved.to_dict()
         return switched.to_dict()
     return ServiceResult.success(
         record, meta={"service": "opentui", "operation": "activate", "route": route}
@@ -475,10 +512,10 @@ def submit_value(route: str, value: str, project_root: str | Path) -> dict[str, 
         created = WorkspaceService(project_root).create(value, fail_if_exists=True)
         if not created.ok:
             return created.to_dict()
-        PermissionLogSystemService(project_root).set_runtime_state_value(
+        saved = PermissionLogSystemService(project_root).set_runtime_state_value(
             "last_workspace_id", value
         )
-        return created.to_dict()
+        return (created if saved.ok else saved).to_dict()
     if route == "chat":
         return _execute_chat(value, project_root)
     if route == "log":
@@ -494,7 +531,7 @@ def bridge_request(request: dict[str, Any], target: Any) -> dict[str, Any]:
     project_root, _ = _path_pair(target)
     operation = str(request.get("operation") or "")
     if operation == "catalog":
-            return catalog_snapshot(target)
+        return catalog_snapshot(target)
     if operation == "multi-agent":
         return multi_agent_operation(
             str(request.get("action") or "status"), project_root

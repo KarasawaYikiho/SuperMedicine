@@ -41,7 +41,9 @@ describe("BridgeClient", () => {
   })
 
   test("bounds pending requests with a client timeout", async () => {
-    server = createServer(() => {})
+    // Drain the request/cancel frames without answering. A paused accepted
+    // stream may never observe the client's FIN, leaving server.close blocked.
+    server = createServer((socket) => socket.resume())
     await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve))
     const address = server.address()
     if (!address || typeof address === "string") throw new Error("test server did not bind")

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 import json
+import os
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any
 
 SENSITIVE_KEYS = {
@@ -173,9 +175,21 @@ class CheckpointManager:
             "stage_history": sanitize_for_checkpoint(stage_history or []),
             "result": safe_result,
         }
-        (step_dir / "status.json").write_text(
-            json.dumps(checkpoint, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
+        # Publish only a complete checkpoint; a failed serialization or write
+        # must not erase the last usable status for this step.
+        temp_path: Path | None = None
+        try:
+            with NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=step_dir, suffix=".tmp", delete=False
+            ) as stream:
+                temp_path = Path(stream.name)
+                json.dump(checkpoint, stream, ensure_ascii=False, indent=2)
+                stream.flush()
+                os.fsync(stream.fileno())
+            temp_path.replace(step_dir / "status.json")
+        finally:
+            if temp_path is not None:
+                temp_path.unlink(missing_ok=True)
         return step_dir
 
     def load(self, task_id: str, step: int) -> dict[str, Any] | None:

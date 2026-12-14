@@ -19,6 +19,34 @@ class RuntimePaths:
     executable_root: Path
 
     @classmethod
+    def resolve_for_command(cls) -> RuntimePaths:
+        """Preserve project-oriented commands without writing into a wheel.
+
+        Source commands historically target the working directory. Installed
+        commands can also open a local project, but otherwise share the desktop
+        user-data location. SM_CONFIG redirects state, not workspace ownership.
+        """
+        if os.environ.get("SM_PROJECT_ROOT"):
+            return cls.resolve()
+        cwd = Path.cwd()
+        packaged = getattr(sys, "frozen", False) or _is_installed_distribution(
+            Path(__file__).resolve().parents[1]
+        )
+        if (
+            not packaged
+            or (cwd / ".supermedicine" / "config.yaml").is_file()
+            or (cwd / ".supermedicine" / "install-record.json").is_file()
+            or any((cwd / "workspaces").glob("*/workspace.yaml"))
+        ):
+            return cls.resolve(project_root=cwd)
+        if os.environ.get("SM_CONFIG"):
+            # Merely creating an external config must not move workspaces
+            # between the first and the second invocation.
+            default = cls.resolve(environ={**os.environ, "SM_CONFIG": ""})
+            return cls.resolve(project_root=default.project_root)
+        return cls.resolve()
+
+    @classmethod
     def resolve(
         cls,
         project_root: str | Path | None = None,
@@ -62,7 +90,12 @@ class RuntimePaths:
             or env.get("SM_PROJECT_ROOT")
             or _project_from_record(record)
             or _project_from_config(discovery_config)
-            or _default_project_root(is_frozen, platform or sys.platform, env, source)
+            or _default_project_root(
+                is_frozen or _is_installed_distribution(source),
+                platform or sys.platform,
+                env,
+                source,
+            )
         )
         project = _absolute(cast(str | Path, selected))
         config = _absolute(config_override) if config_override else project / ".supermedicine" / "config.yaml"
@@ -100,13 +133,18 @@ def _project_from_config(config_path: Path) -> Path | None:
     return parent.parent if parent.name == ".supermedicine" else parent
 
 
+def _is_installed_distribution(source_root: Path) -> bool:
+    """Wheel metadata is next to the packages, unlike an editable checkout."""
+    return any(path.is_dir() for path in source_root.glob("supermedicine-*.dist-info"))
+
+
 def _default_project_root(
-    frozen: bool,
+    packaged: bool,
     platform: str,
     environ: Mapping[str, str],
     source_root: Path,
 ) -> Path:
-    if not frozen:
+    if not packaged:
         return source_root
     if platform == "win32":
         local_app_data = environ.get("LOCALAPPDATA")
@@ -118,7 +156,12 @@ def _default_project_root(
             )
             local_app_data = str(profile / "AppData" / "Local")
         return Path(local_app_data) / "SuperMedicine"
-    return Path.home() / ".local" / "share" / "SuperMedicine"
+    home = Path(environ.get("HOME") or Path.home())
+    if platform == "darwin":
+        return home / "Library" / "Application Support" / "SuperMedicine"
+    xdg_data = Path(environ["XDG_DATA_HOME"]) if environ.get("XDG_DATA_HOME") else None
+    data_dir = xdg_data if xdg_data is not None and xdg_data.is_absolute() else home / ".local" / "share"
+    return data_dir / "SuperMedicine"
 
 
 __all__ = ["RuntimePaths"]

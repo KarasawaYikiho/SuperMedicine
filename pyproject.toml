@@ -26,6 +26,7 @@ requires-python = ">=3.10"
 dependencies = [
     "fastapi>=0.100.0",
     "pyyaml>=6.0",
+    "pypdf>=4.0",
     "rich>=13.7,<15",
     "uvicorn>=0.23.0",
     "websockets>=12,<16",
@@ -53,7 +54,6 @@ dev = [
     "matplotlib>=3.7",
     "mypy>=1.0",
     "pandas>=2.0",
-    "pypdf>=4.0",
     "pywebview==6.2.1",
     "pytest>=7.0",
     "pytest-cov>=4.0",
@@ -77,7 +77,6 @@ figure = [
     "Pillow>=10.0",
     "scipy>=1.10",
     "SciencePlots>=2.1",
-    "pypdf>=4.0",
 ]
 # Platform adapter packages are shipped for backwards compatibility, but they
 # are optional integration surfaces layered around the standalone core.
@@ -85,19 +84,21 @@ platform-adapters = []
 
 [project.scripts]
 supermedicine = "cli.__main__:main"
+supermedicine-gui = "desktop.__main__:main"
 
 [tool.setuptools]
-py-modules = ["cli_entry", "uninstall_entry"]
+py-modules = ["cli_entry", "gui_entry", "gui_standalone", "install", "install_entry", "uninstall_entry"]
 
 [tool.setuptools.package-data]
 permission = ["default_policy.yaml"]
-core = ["tui/*.mjs", "web/frontend/*"]
-plugins = ["**/plugin.yaml", "**/*.yaml", "**/*.R"]
+core = ["tui/*.mjs", "tui/opentui/*.ts", "web/frontend/*"]
+plugins = ["**/README.md", "**/plugin.yaml", "**/*.yaml", "**/*.R"]
 adapters = ["opencode/plugin.json", "opencode/skills/*.md", "opencode/agents/*.md", "claude_code/SKILL.md"]
 installer = ["resources/*.json", "resources/*.md", "resources/*.txt"]
 
 [tool.setuptools.packages.find]
-include = ["core*", "permission*", "agents*", "plugins*", "adapters*", "installer*", "cli*"]
+include = ["core*", "permission*", "agents*", "plugins*", "adapters*", "installer*", "cli*", "desktop*"]
+exclude = ["*.node_modules*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -5,8 +5,9 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from dataclasses import dataclass
-from datetime import datetime
+from io import BytesIO
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -15,12 +16,14 @@ from core.paper_import.contracts import (
     SUPPORTED_PAPER_EXTENSIONS,
     PaperImportResult,
     PaperMetadata,
+    PaperMetadataError,
     UnsupportedPaperFormatError,
 )
 from core.path_safety import validate_path_in_project_root
 from core.serialization import json_ready
 from core.time_utils import utc_now_datetime
 from core.workspace import WorkspaceInfo, WorkspaceManager
+from plugins.rag.storage import atomic_json_write, atomic_write, exclusive_writer
 
 
 _EDITABLE_METADATA_FIELDS: tuple[str, ...] = (
@@ -101,15 +104,16 @@ class PaperImporter:
         source, extension, source_bytes, sha256 = self._read_source(source_path)
         workspace = self.workspace_manager.get_workspace(workspace_id)
         paths = self._prepare_import_paths(workspace, sha256, extension)
-        now = utc_now_datetime()
-        duplicate = self._duplicate_result(
-            paths, source, sha256, now, metadata
-        )
-        if duplicate is not None:
-            return duplicate
-        return self._store_new_paper(
-            workspace, paths, source, extension, source_bytes, sha256, now, metadata
-        )
+        with exclusive_writer(paths.log.with_suffix(".lock")):
+            now = utc_now_datetime()
+            duplicate = self._duplicate_result(
+                workspace, paths, source, sha256, now, metadata
+            )
+            if duplicate is not None:
+                return duplicate
+            return self._store_new_paper(
+                workspace, paths, source, extension, source_bytes, sha256, now, metadata
+            )
 
     @staticmethod
     def _read_source(source_path: str | Path) -> tuple[Path, str, bytes, str]:
@@ -149,6 +153,7 @@ class PaperImporter:
 
     def _duplicate_result(
         self,
+        workspace: WorkspaceInfo,
         paths: _ImportPaths,
         source: Path,
         sha256: str,
@@ -167,7 +172,11 @@ class PaperImporter:
         if duplicate is None:
             return None
         metadata_path, existing, reason = duplicate
+        # Keep curated metadata and never index a DOI/PMID duplicate's bytes
+        # under the original paper's identity. Retry only from the stored copy.
+        status, warnings = self._index_paper(workspace, existing)
         self._log_duplicate_import(
+            index_status=status,
             import_log_path=paths.log,
             imported_at=now,
             paper_id=existing.id,
@@ -179,6 +188,8 @@ class PaperImporter:
         )
         return PaperImportResult(
             metadata=existing,
+            status=status,
+            warnings=warnings,
             source_path=source,
             duplicate=True,
             duplicate_reason=reason,
@@ -195,7 +206,7 @@ class PaperImporter:
         now: datetime,
         metadata: PaperMetadata | dict[str, Any] | None,
     ) -> PaperImportResult:
-        paths.stored.write_bytes(source_bytes)
+        atomic_write(paths.stored, source_bytes)
         paper = PaperMetadata(
             id=sha256,
             sha256=sha256,
@@ -206,40 +217,9 @@ class PaperImporter:
         )
         self._apply_editable_metadata(paper, metadata)
         self._write_metadata(paths.metadata, paper)
-        import_status = "imported"
-        import_warnings: list[str] = []
-        if extension in {".md", ".txt", ".pdf"}:
-            try:
-                from core.services.rag import RAGService
-
-                page_texts = None
-                text = source_bytes.decode("utf-8") if extension != ".pdf" else ""
-                if extension == ".pdf":
-                    from pypdf import PdfReader
-
-                    reader = PdfReader(paths.stored)
-                    page_texts = [
-                        (page_number, page.extract_text() or "")
-                        for page_number, page in enumerate(reader.pages, start=1)
-                    ]
-                    if not any(page_text.strip() for _, page_text in page_texts):
-                        import_status = "ocr_required"
-                        import_warnings.append(
-                            "ocr_required: PDF contains no extractable text"
-                        )
-                        page_texts = None
-                if import_status != "ocr_required":
-                    RAGService.index_workspace_document(
-                        workspace.path,
-                        text=text,
-                        document_id=paper.id or sha256,
-                        source_path=paths.stored,
-                        title=paper.title,
-                        page_texts=page_texts,
-                    )
-            except Exception:
-                import_status = "imported_with_index_error"
-                import_warnings.append("rag_index_failed: retry paper indexing")
+        import_status, import_warnings = self._index_paper(
+            workspace, paper, source_bytes=source_bytes
+        )
         log_record = {
             "event": "paper_imported",
             "imported_at": now,
@@ -261,6 +241,85 @@ class PaperImporter:
             status=import_status,
             warnings=import_warnings,
         )
+
+    def _original(self, workspace: WorkspaceInfo, paper: PaperMetadata) -> Path:
+        """Only use a content-addressed original in this workspace, never a saved arbitrary path."""
+        if (
+            not paper.id or not re.fullmatch(r"[a-f0-9]{64}", paper.id)
+            or paper.sha256 != paper.id or paper.format not in SUPPORTED_PAPER_EXTENSIONS
+        ):
+            raise MissingPaperSourceError("Invalid stored paper identity")
+        original = self._workspace_child(
+            workspace, "papers", "originals", f"{paper.id}{paper.format}"
+        )
+        expected = workspace.path / "papers" / "originals" / f"{paper.id}{paper.format}"
+        if original != expected.absolute():
+            raise MissingPaperSourceError("Invalid stored paper location")
+        return original
+
+    def _refresh_citation(self, workspace: WorkspaceInfo, paper: PaperMetadata) -> bool:
+        from core.services.rag import RAGService
+
+        if paper.format not in {".txt", ".md", ".pdf"}:
+            return False
+        stored = self._original(workspace, paper)
+        return RAGService.refresh_workspace_citation(
+            workspace.path, str(paper.id), title=paper.title or stored.name,
+            doi=paper.doi, pmid=paper.pmid,
+        )
+
+    def _index_paper(
+        self, workspace: WorkspaceInfo, paper: PaperMetadata, *, source_bytes: bytes | None = None
+    ) -> tuple[str, list[str]]:
+        """A copy can succeed without indexing; never report empty text as indexed."""
+        from core.services.rag import RAGService
+
+        if paper.format not in {".txt", ".md", ".pdf"}:
+            return "not_indexed", []
+        try:
+            stored = self._original(workspace, paper)
+            document_id = str(paper.id)
+            if source_bytes is None:
+                if self._refresh_citation(workspace, paper):
+                    return "imported", []
+                source_bytes = stored.read_bytes()
+                if hashlib.sha256(source_bytes).hexdigest() != paper.sha256:
+                    raise ValueError("Stored paper no longer matches the original")
+            page_texts = None
+            warnings: list[str] = []
+            if paper.format == ".pdf":
+                from pypdf import PdfReader
+
+                reader = PdfReader(BytesIO(source_bytes))
+                page_texts = [
+                    (number, page.extract_text() or "")
+                    for number, page in enumerate(reader.pages, start=1)
+                ]
+                text = ""
+                empty_pages = [number for number, body in page_texts if not body.strip()]
+                if len(empty_pages) == len(page_texts):
+                    return "ocr_required", ["ocr_required: PDF contains no extractable text"]
+                if empty_pages:
+                    warnings.append(f"partial_text: {len(empty_pages)} PDF page(s) had no extractable text")
+            else:
+                text = source_bytes.decode("utf-8-sig")
+                if not text.strip():
+                    return "imported_with_index_error", ["rag_index_failed: document contains no text"]
+            RAGService.index_workspace_document(
+                workspace.path,
+                text=text,
+                document_id=document_id,
+                source_path=stored,
+                title=paper.title,
+                doi=paper.doi,
+                pmid=paper.pmid,
+                page_texts=page_texts,
+            )
+            return "imported", warnings
+        except Exception:
+            # PDF parsers may raise different exception families. Keep the copy
+            # available for retry without leaking file paths or document text.
+            return "imported_with_index_error", ["rag_index_failed: retry paper indexing"]
 
     import_paper = import_file
 
@@ -291,28 +350,42 @@ class PaperImporter:
     ) -> PaperMetadata:
         """Apply editable metadata updates to one persisted paper record."""
 
+        workspace = self.workspace_manager.get_workspace(workspace_id)
         path = self._metadata_path_for_paper(workspace_id, paper_id)
-        if not path.exists() or not path.is_file():
-            raise MissingPaperSourceError(f"Paper metadata not found: {paper_id}")
-        current = self._load_metadata(path)
-        self._apply_editable_metadata(current, metadata)
-        current.updated_at = utc_now_datetime()
-        self._write_metadata(path, current)
-        return current
+        lock = self._workspace_child(workspace, "papers", "imports", "import-log.lock")
+        with exclusive_writer(lock):
+            if not path.is_file():
+                raise MissingPaperSourceError(f"Paper metadata not found: {paper_id}")
+            current = self._load_metadata(path)
+            if current.id != paper_id:
+                raise PaperMetadataError("Paper identity mismatch")
+            if isinstance(metadata, PaperMetadata) and metadata.updated_at is not None:
+                if metadata.updated_at != current.updated_at:
+                    raise PaperMetadataError("Paper changed during editing; reload and retry")
+            updated = replace(current)
+            self._apply_editable_metadata(updated, metadata)
+            # The default whole-second timestamp is not a safe edit token.
+            updated.updated_at = datetime.now(timezone.utc)
+            if current.updated_at and current.updated_at.tzinfo and updated.updated_at <= current.updated_at:
+                updated.updated_at = current.updated_at + timedelta(microseconds=1)
+            self._write_metadata(path, updated)
+            try:
+                self._refresh_citation(workspace, updated)
+            except Exception:
+                self._write_metadata(path, current)
+                raise
+            return updated
 
     def save_paper_metadata(
         self, workspace_id: str, metadata: PaperMetadata
     ) -> PaperMetadata:
-        """Persist a complete metadata object for an existing paper."""
+        """Persist the editable fields without replacing the original's identity."""
 
         if not metadata.id:
             raise MissingPaperSourceError("Paper metadata id is required")
-        path = self._metadata_path_for_paper(workspace_id, metadata.id)
-        if not path.exists() or not path.is_file():
-            raise MissingPaperSourceError(f"Paper metadata not found: {metadata.id}")
-        metadata.updated_at = utc_now_datetime()
-        self._write_metadata(path, metadata)
-        return metadata
+        updated = self.update_paper_metadata(workspace_id, metadata.id, metadata)
+        metadata.updated_at = updated.updated_at
+        return updated
 
     def delete_paper(self, workspace_id: str, paper_id: str) -> dict[str, Any]:
         """Delete one imported paper and synchronously remove its RAG chunks."""
@@ -322,12 +395,15 @@ class PaperImporter:
         metadata_path = self._metadata_path_for_paper(workspace_id, paper_id)
         if not metadata_path.is_file():
             raise MissingPaperSourceError(f"Paper metadata not found: {paper_id}")
-        metadata = self._load_metadata(metadata_path)
-        removed_chunks = RAGService.remove_workspace_document(workspace.path, paper_id)
-        stored_path = metadata.stored_path
-        if stored_path is not None and stored_path.is_file():
-            stored_path.unlink()
-        metadata_path.unlink()
+        lock = self._workspace_child(workspace, "papers", "imports", "import-log.lock")
+        with exclusive_writer(lock):
+            metadata = self._load_metadata(metadata_path)
+            if metadata.id != paper_id:
+                raise MissingPaperSourceError("Paper metadata ID does not match requested paper")
+            stored_path = self._original(workspace, metadata)
+            removed_chunks = RAGService.remove_workspace_document(workspace.path, paper_id)
+            stored_path.unlink(missing_ok=True)
+            metadata_path.unlink()
         return {
             "status": "deleted",
             "paper_id": paper_id,
@@ -336,6 +412,8 @@ class PaperImporter:
 
     def _metadata_path_for_paper(self, workspace_id: str, paper_id: str) -> Path:
         workspace = self.workspace_manager.get_workspace(workspace_id)
+        if not re.fullmatch(r"[a-f0-9]{64}", paper_id):
+            raise MissingPaperSourceError("Invalid paper ID")
         return self._workspace_child(
             workspace, "papers", "metadata", f"{paper_id}.json"
         )
@@ -398,9 +476,11 @@ class PaperImporter:
         stored_path: Path | None,
         metadata_path: Path,
         duplicate_reason: str,
+        index_status: str,
     ) -> None:
         log_record = {
             "event": "paper_import_duplicate",
+            "index_status": index_status,
             "imported_at": imported_at,
             "paper_id": paper_id,
             "sha256": sha256,
@@ -435,10 +515,4 @@ class PaperImporter:
         )
 
     def _write_metadata(self, metadata_path: Path, metadata: PaperMetadata) -> None:
-        metadata_path.write_text(
-            json.dumps(
-                json_ready(metadata), ensure_ascii=False, sort_keys=True, indent=2
-            )
-            + "\n",
-            encoding="utf-8",
-        )
+        atomic_json_write(metadata_path, json_ready(metadata))

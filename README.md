@@ -37,12 +37,15 @@ The complete machine-readable capability inventory is
 
 SuperMedicine supports research work; it does not provide clinical advice,
 diagnoses, or treatment decisions. A qualified person must review generated
-claims, citations, statistics, figures, and code before use.
+claims, citations, statistics, figures, and code before use. The citation
+formatter checks reference metadata, not whether a source supports a claim.
+Protein structure prediction is not a built-in capability of this release.
 
 Harness and RAG are mandatory, enabled by default, and fail closed when their
 required runtime state is missing, damaged, or unwritable. Multi-Agent is
 optional: disabled runs use the single-agent path; enabled runs preserve all
-four roles and checkpoint resume.
+four workflow roles and checkpoint resume. These roles are not four independent
+LLM reviewers and do not certify the final generated answer.
 
 Do not commit API keys, patient data, private endpoints, permission audit logs,
 or user workspaces.
@@ -71,8 +74,9 @@ explicit flags and a staged release payload. The
 installation, `SuperMedicineInstaller.exe`, `dist/SuperMedicine.exe`,
 `--extract-release-to`, `--release-exe`, `--exe-dry-run`, and recovery.
 
-Run `python uninstall_entry.py` from the installed directory for one-command
-uninstall.
+Run `python uninstall_entry.py --dry-run` to preview uninstall. A normal
+uninstall asks for confirmation and preserves research workspaces and runtime
+data; deleting user data requires a separate opt-in.
 
 OpenTUI uses `@opentui/core@0.4.3`:
 
@@ -127,7 +131,7 @@ Maintainers can run the following local validation:
 ```bash
 python scripts/maintainers/check_docs.py
 python scripts/maintainers/sync_release_metadata.py --check
-python -m ruff check .
+python -m ruff check --select=E,F,W --ignore=E501 .
 python -m mypy core permission cli plugins agents adapters installer
 python -m pytest tests -q --tb=short
 ```

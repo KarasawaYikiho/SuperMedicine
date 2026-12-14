@@ -9,17 +9,15 @@ import { createPage } from "./pages.ts"
 import { ROUTES, createShellState, findRoute } from "./state.ts"
 import { THEME } from "./theme.ts"
 import { BridgeClient, BridgeError } from "./bridge.ts"
-import { safeUiText, userFacingError } from "./ui_safety.ts"
-
-function safeWorkspaceLabel(projectRoot) {
-  if (!projectRoot) return "未选择"
-  const parts = String(projectRoot).replace(/[\u0000-\u001f]/g, "").split(/[\\/]/).filter(Boolean)
-  return (parts.at(-1) || "工作区").slice(0, 24)
-}
+import { createUiWorkflow } from "./workflow.ts"
+import { safeAnswer, safeUiText, userFacingError } from "./ui_safety.ts"
 
 export function mountShell(renderer, options = {}) {
   const state = createShellState()
-  state.workspaceName = options.workspaceName || safeWorkspaceLabel(options.projectRoot)
+  const rootName = String(options.projectRoot || "").split(/[\\/]/).filter(Boolean).at(-1)
+  state.workspaceName = options.context ? options.context.workspace || "未选择"
+    : safeUiText(options.workspaceName || rootName, "未选择").slice(0, 24)
+  state.llmStatus = options.context ? options.context.provider || "未配置" : state.llmStatus
   state.connectionStatus = options.connectionStatus || state.connectionStatus
   const markdownSyntaxStyle = SyntaxStyle.fromStyles({
     default: { fg: THEME.text },
@@ -42,8 +40,10 @@ export function mountShell(renderer, options = {}) {
     paddingX: 1,
   })
   header.add(createText(renderer, { content: "SuperMedicine", width: "25%", fg: THEME.accent }))
-  header.add(createText(renderer, { content: `工作区: ${state.workspaceName}`, width: "30%", fg: THEME.muted }))
-  header.add(createText(renderer, { content: `LLM: ${state.llmStatus}`, width: "20%", fg: THEME.muted }))
+  const workspaceLabel = createText(renderer, { content: `工作区: ${state.workspaceName}`, width: "30%", fg: THEME.muted })
+  const providerLabel = createText(renderer, { content: `LLM: ${state.llmStatus}`, width: "20%", fg: THEME.muted })
+  header.add(workspaceLabel)
+  header.add(providerLabel)
   const serviceStatus = createText(renderer, { content: `服务: ${state.connectionStatus}`, width: "25%", fg: THEME.muted })
   header.add(serviceStatus)
   root.add(header)
@@ -85,7 +85,7 @@ export function mountShell(renderer, options = {}) {
     paddingX: 1,
   })
   footer.add(createText(renderer, {
-    content: "Tab 聚焦  Enter 打开  PageUp/PageDown 滚动  Q 退出",
+    content: "Tab 聚焦  Enter 打开  Esc 取消/导航  PgUp/PgDn 滚动  Q 退出",
     fg: THEME.muted,
   }))
   root.add(footer)
@@ -94,7 +94,19 @@ export function mountShell(renderer, options = {}) {
   let composer = null
   const navigation = []
 
-  function renderPage(route) {
+  let activeChat = null
+  let answer = ""
+  function syncContext() {
+    if (renderer.isDestroyed || !options.context) return
+    const workspace = options.context.workspace || "未选择"
+    if (workspace !== state.workspaceName) answer = ""
+    state.workspaceName = workspace
+    state.llmStatus = options.context.provider || "未配置"
+    workspaceLabel.content = `工作区: ${state.workspaceName}`
+    providerLabel.content = `LLM: ${state.llmStatus}`
+  }
+
+  function renderPage(route, view = {}) {
     if (currentPage) {
       pageColumn.remove(currentPage)
       currentPage.destroyRecursively()
@@ -105,7 +117,15 @@ export function mountShell(renderer, options = {}) {
       composer = null
     }
     currentPage = createPage(renderer, route, {
-      markdownSyntaxStyle,
+      ...view, answer, markdownSyntaxStyle,
+      onContextChange: syncContext,
+      redraw(nextView) {
+        renderPage(route, nextView)
+        const focus = nextView.candidates ? `page-action-${route.id}` : `page-field-${route.id}`
+        const target = renderer.root.findDescendantById(focus) || renderer.root.findDescendantById(`page-action-${route.id}`)
+        focusPageControl(target)
+        currentPage.scrollChildIntoView(`page-feedback-${route.id}`)
+      },
       pageFixtures: options.pageFixtures,
       pageNotices: options.pageNotices,
       onAction: options.onAction,
@@ -135,20 +155,38 @@ export function mountShell(renderer, options = {}) {
         backgroundColor: THEME.surface,
       })
       prompt.on("enter", () => {
+        if (activeChat || !prompt.value.trim()) return
+        const controller = new AbortController()
+        const question = prompt.value
+        const workspace = state.workspaceName
+        activeChat = controller
+        submitFeedback.content = "处理中… Esc 取消"
+        renderer.requestRender()
         void (async () => {
-          const value = prompt.value.trim()
-          if (!value || !options.onSubmit) return
-          submitFeedback.content = "处理中…"
-          renderer.requestRender()
           try {
-            const outcome = await options.onSubmit("chat", value)
-            prompt.value = ""
-            submitFeedback.content = safeUiText(outcome, "已完成。")
+            if (!options.onSubmit) throw new BridgeError("disconnected", "连接已中断")
+            const outcome = await options.onSubmit("chat", question.trim(), controller.signal)
+            if (controller.signal.aborted) throw new BridgeError("cancelled", "已取消")
+            const text = safeAnswer(typeof outcome === "string" ? outcome : outcome?.message)
+            if (!text) throw new BridgeError("empty_response", "回答为空")
+            syncContext()
+            if (renderer.isDestroyed || workspace !== state.workspaceName) return
+            answer = text
+            if (prompt.isDestroyed) return
+            if (prompt.value === question) prompt.value = ""
+            const result = renderer.root.findDescendantById("chat-answer")
+            renderer.root.findDescendantById("page-markdown-chat").visible = false
+            result.content = text
+            result.visible = true
+            currentPage.scrollTo(0)
+            submitFeedback.content = "已收到回答，PgUp / PgDn 滚动查看。"
           } catch (error) {
-            submitFeedback.content = userFacingError(error)
+            if (!prompt.isDestroyed) submitFeedback.content = userFacingError(error)
+          } finally {
+            if (activeChat === controller) activeChat = null
+            if (!renderer.isDestroyed) renderer.requestRender()
           }
-          renderer.requestRender()
-        })().catch(() => {})
+        })()
       })
       composer.add(prompt)
       composer.add(submitFeedback)
@@ -178,7 +216,7 @@ export function mountShell(renderer, options = {}) {
   }
 
   function focusFirstPageControl() {
-    focusPageControl(pageControls()[0])
+    focusPageControl(renderer.root.findDescendantById("prompt-input") || pageControls()[0])
   }
 
   function focusPageControl(control) {
@@ -229,6 +267,17 @@ export function mountShell(renderer, options = {}) {
       closeMenu()
       return
     }
+    if (name === "escape" && activeChat) {
+      event.preventDefault()
+      activeChat.abort()
+      return
+    }
+    if (name === "escape" && renderer.currentFocusedEditor) {
+      event.preventDefault()
+      if (renderer.terminalWidth < 80) openMenu()
+      else navigation.find((nav) => nav.item.id === `nav-${state.currentRoute}`)?.item.focus()
+      return
+    }
     if (name === "m" && !renderer.currentFocusedEditor && renderer.terminalWidth < 80) {
       event.preventDefault()
       state.menuOpen ? closeMenu() : openMenu()
@@ -261,6 +310,7 @@ export function mountShell(renderer, options = {}) {
   renderer.on("resize", applyLayout)
   renderer.keyInput.on("keypress", handleShellKey)
   renderer.once("destroy", () => {
+    activeChat?.abort()
     renderer.off("resize", applyLayout)
     renderer.keyInput.off("keypress", handleShellKey)
   })
@@ -292,9 +342,28 @@ export async function runAutomatedMode(mode, options = {}) {
   let checkedRoutes = 0
   let checkedActions = 0
   let checkedLayouts = 0
+  const full = mode === "full-page-interactions" || mode === "interaction-matrix"
+  const calls = []
+  let cancelNext = mode === "interaction-matrix"
   try {
-    const shell = mountShell(renderer, mode === "full-page-interactions" ? {
+    // Exercise the renderer's dispatch and response paths without creating
+    // workspaces, running experiments or contacting a model in a user's project.
+    const shell = mountShell(renderer, full ? {
       ...options,
+      async onAction(route, value) {
+        calls.push({ route, value })
+        return "已调用：" + route
+      },
+      async onSubmit(route, value, signal) {
+        calls.push({ route, value })
+        if (cancelNext) {
+          cancelNext = false
+          return new Promise((_, reject) => {
+            signal.addEventListener("abort", () => reject(new BridgeError("cancelled", "已取消")), { once: true })
+          })
+        }
+        return value + "\n" + "长回答".repeat(100) + "\n[末尾来源]"
+      },
       pageFixtures: {
         ...options.pageFixtures,
         paper: Array.from({ length: 40 }, (_, index) => `交互验证记录 ${index + 1}`),
@@ -318,7 +387,7 @@ export async function runAutomatedMode(mode, options = {}) {
     await renderOnce()
     assertAutomation(shell.state.currentRoute === "dashboard", "Enter did not match mouse activation")
 
-    if (mode === "full-page-interactions") {
+    if (full) {
       for (const route of ROUTES) {
         const nav = renderer.root.findDescendantById(`nav-${route.id}`)
         await mockMouse.click(nav.x + 2, nav.y)
@@ -328,15 +397,33 @@ export async function runAutomatedMode(mode, options = {}) {
         assertAutomation(renderer.root.findDescendantById(`page-${route.id}`), `route ${route.id} has no page`)
         assertAutomation(frame.includes(route.label), `route ${route.id} frame lacks its label`)
         checkedRoutes += 1
-        if (route.id !== "chat") {
+        const before = calls.length
+        if (route.id === "chat") {
+          const prompt = renderer.root.findDescendantById("prompt-input")
+          await mockInput.typeText("文献提问")
+          if (cancelNext) {
+            mockInput.pressEnter()
+            await mockInput.pressKeys(["ESCAPE"], 75)
+            await renderOnce()
+            assertAutomation(prompt.value === "文献提问" && captureCharFrame().includes("已取消"), "cancellation lost the question or did not complete")
+          }
+          mockInput.pressEnter()
+          await Bun.sleep(0)
+          await renderOnce()
+          const answer = renderer.root.findDescendantById("chat-answer")
+          assertAutomation(prompt.value === "" && calls.at(-1)?.value === "文献提问", "chat was not submitted")
+          assertAutomation(answer.visible && answer.chunks.some((chunk) => chunk.text.includes("[末尾来源]")), "chat lost evidence on recovery")
+        } else {
           const action = renderer.root.findDescendantById(`page-action-${route.id}`)
           action.focus()
           mockInput.pressEnter()
+          await Bun.sleep(0)
           await renderOnce()
           const feedback = renderer.root.findDescendantById(`page-feedback-${route.id}`)
-          assertAutomation(feedback.chunks.some((chunk) => chunk.text.includes("已刷新")), `route ${route.id} action had no honest feedback`)
-          checkedActions += 1
+          assertAutomation(feedback.chunks.some((chunk) => chunk.text.includes("已调用：" + route.id)), `route ${route.id} did not display callback output`)
         }
+        assertAutomation(calls.length > before && calls.at(-1)?.route === route.id, `route ${route.id} never dispatched`)
+        checkedActions += 1
       }
 
       shell.activateRoute("paper")
@@ -434,6 +521,7 @@ function parseArgs(argv) {
     if (value === "--smoke") parsed.mode = "smoke"
     else if (value === "--automated-nav") parsed.mode = "automated-nav"
     else if (value === "--full-page-interactions") parsed.mode = "full-page-interactions"
+    else if (value === "--interaction-matrix") parsed.mode = "interaction-matrix"
     else if (value === "--project-root") parsed.projectRoot = argv[++index]
   }
   return parsed
@@ -441,9 +529,29 @@ function parseArgs(argv) {
 
 export async function runCli(argv = process.argv.slice(2)) {
   const args = parseArgs(argv)
-  if (args.mode === "automated-nav" || args.mode === "full-page-interactions") {
+  if (["automated-nav", "full-page-interactions", "interaction-matrix"].includes(args.mode)) {
     try {
       const result = await runAutomatedMode(args.mode, { projectRoot: args.projectRoot })
+      if (args.mode === "interaction-matrix") {
+        let transport = "renderer"
+        if (BridgeClient.environmentConfigured()) {
+          const client = BridgeClient.fromEnvironment()
+          try {
+            await client.connect()
+            const pending = client.startRequest("self-test.never")
+            pending.cancel()
+            const code = await pending.promise.then(() => "", (error) => error.code)
+            assertAutomation(code === "cancelled", "bridge cancellation failed")
+            const recovered = await client.request("ui.request", { operation: "catalog" })
+            assertAutomation(recovered?.ok && recovered?.data?.pages?.paper, "bridge catalog did not recover")
+            transport = "python"
+          } finally {
+            client.close()
+          }
+        }
+        process.stdout.write(`SUPERMEDICINE_OPENTUI_MATRIX_OK viewport=80x24>120x30 mouse=true cancel=true recovered=true actions=${result.checkedActions} transport=${transport}\n`)
+        return
+      }
       const signal = args.mode === "automated-nav" ? "NAV" : "FULL_PAGE"
       process.stdout.write(`SUPERMEDICINE_OPENTUI_${signal}_OK route=${result.route}\n`)
     } catch (error) {
@@ -455,33 +563,29 @@ export async function runCli(argv = process.argv.slice(2)) {
   }
 
   let renderer
+  let shell
   let bridge
   try {
     let connectionStatus = "未连接"
-    const pageFixtures = {}
-    const pageNotices = {}
-    const callUi = async (request) => {
+    const workflow = createUiWorkflow(async (request, signal) => {
       if (!bridge) throw new BridgeError("disconnected", "服务连接已中断", true)
-      const response = await bridge.request("ui.request", request)
-      if (!response?.ok) {
-        const error = response?.error || {}
-        throw new BridgeError(error.code || "operation_failed", "操作未完成")
+      await bridge.connect()
+      if (shell && !renderer.isDestroyed) shell.setConnectionStatus("已连接")
+      if (signal?.aborted) throw new BridgeError("cancelled", "已取消")
+      if (!signal) return bridge.request("ui.request", request)
+      const pending = bridge.startRequest("ui.request", request)
+      const cancel = () => {
+        try { pending.cancel() } catch { /* socket closure rejects pending requests */ }
       }
-      return response
-    }
-    const refreshCatalog = async () => {
-      const response = await callUi({ operation: "catalog" })
-      for (const key of Object.keys(pageFixtures)) delete pageFixtures[key]
-      for (const key of Object.keys(pageNotices)) delete pageNotices[key]
-      Object.assign(pageFixtures, response.data?.pages || {})
-      Object.assign(pageNotices, response.data?.notices || {})
-      return response
-    }
+      signal.addEventListener("abort", cancel, { once: true })
+      try { return await pending.promise }
+      finally { signal.removeEventListener("abort", cancel) }
+    })
     if (BridgeClient.environmentConfigured()) {
       bridge = BridgeClient.fromEnvironment()
       try {
         await bridge.connect()
-        await refreshCatalog()
+        await workflow.refreshCatalog()
         connectionStatus = "已连接"
       } catch {
         connectionStatus = "桥断开，可重试"
@@ -496,24 +600,10 @@ export async function runCli(argv = process.argv.slice(2)) {
       consoleMode: "disabled",
       screenMode: "alternate-screen",
     })
-    const shell = mountShell(renderer, {
+    shell = mountShell(renderer, {
       projectRoot: args.projectRoot,
       connectionStatus,
-      pageFixtures,
-      pageNotices,
-      async onActivate(route, record) {
-        await callUi({ operation: "activate", route, record })
-      },
-      async onSubmit(route, value) {
-        const response = await callUi({ operation: "submit", route, value })
-        await refreshCatalog()
-        return response.data?.message || "操作已完成。"
-      },
-      async onAction(route, value) {
-        await callUi({ operation: "action", route, value: value.trim() })
-        await refreshCatalog()
-        return "操作完成，数据已刷新"
-      },
+      ...workflow,
     })
     if (bridge) bridge.onDisconnect = () => shell.setConnectionStatus("桥断开，可重试")
     const onUnhandledRejection = (error) => shell.reportError(error)

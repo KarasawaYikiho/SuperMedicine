@@ -50,7 +50,9 @@ from installer.component_installer import (  # noqa: E402
     ComponentDef,
     ComponentError,
     InstallService,
+    manifest_for_root,
 )
+from installer.entrypoint import install_selected_payload  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -62,25 +64,30 @@ _DEFAULT_WINDOW_SIZE = "620x520"
 _MIN_WINDOW_WIDTH = 580
 _MIN_WINDOW_HEIGHT = 480
 _PADDING = 10
-_INSTALL_JSON_CANDIDATES = (
-    Path(__file__).resolve().parents[1] / "install.json",
-    Path.cwd() / "install.json",
-)
-
-
-# ---------------------------------------------------------------------------
-# Internal helpers
-# ---------------------------------------------------------------------------
 
 
 def _find_install_json() -> Path | None:
-    """Return the first existing *install.json* path or ``None``."""
+    """Always install from the actual release payload, not PyInstaller helpers."""
     bundle_root = getattr(sys, "_MEIPASS", None)
-    bundle_candidates = (Path(bundle_root) / "install.json",) if bundle_root else ()
-    for candidate in (*bundle_candidates, *_INSTALL_JSON_CANDIDATES):
-        if candidate.is_file():
-            return candidate
-    return None
+    if bundle_root:
+        root = Path(bundle_root)
+        if (root / "release_payload").is_dir():
+            root = root / "release_payload"
+    else:
+        root = Path(__file__).resolve().parents[1]
+    manifest = manifest_for_root(root)
+    return manifest if manifest.is_file() else None
+
+
+def _service_for_manifest(manifest: Path) -> InstallService:
+    root = manifest.parent
+    if root.name == "resources" and root.parent.name == "installer":
+        root = root.parents[1]
+    if getattr(sys, "frozen", False):
+        from installer.exe_release import validate_release_payload_root
+
+        validate_release_payload_root(root)
+    return InstallService.from_manifest(manifest, source_root=root)
 
 
 def _default_install_path() -> str:
@@ -124,11 +131,9 @@ class _InstallerGUI:
             logger.warning("install.json 未找到，组件选择不可用")
             return
         try:
-            self._install_service = InstallService.from_manifest(
-                config_path, source_root=config_path.parent
-            )
+            self._install_service = _service_for_manifest(config_path)
             self._components = self._install_service.components
-        except (FileNotFoundError, KeyError, ComponentError) as exc:
+        except (OSError, KeyError, ValueError) as exc:
             logger.warning("加载组件定义失败: %s", exc)
 
     # ---- UI construction --------------------------------------------------
@@ -168,9 +173,7 @@ class _InstallerGUI:
                 if comp.required:
                     label_text += "  (必选)"
 
-                cb = ttk.Checkbutton(
-                    comp_frame, text=label_text, variable=var
-                )
+                cb = ttk.Checkbutton(comp_frame, text=label_text, variable=var)
                 cb.pack(anchor=tk.W, pady=2)
 
                 # Disable required components so they cannot be unchecked
@@ -186,9 +189,7 @@ class _InstallerGUI:
         )
         self._install_btn.pack(side=tk.LEFT, padx=(0, 10))
 
-        cancel_btn = ttk.Button(
-            btn_frame, text="取消", command=self._on_cancel
-        )
+        cancel_btn = ttk.Button(btn_frame, text="取消", command=self._on_cancel)
         cancel_btn.pack(side=tk.LEFT)
 
         # --- Progress section ---
@@ -222,16 +223,12 @@ class _InstallerGUI:
     # ---- callbacks --------------------------------------------------------
 
     def _browse_install_path(self) -> None:
-        directory = filedialog.askdirectory(
-            parent=self._root, title="选择安装目录"
-        )
+        directory = filedialog.askdirectory(parent=self._root, title="选择安装目录")
         if directory:
             self._path_var.set(directory)
 
     def _get_selected_components(self) -> list[str]:
-        return sorted(
-            name for name, var in self._check_vars.items() if var.get()
-        )
+        return sorted(name for name, var in self._check_vars.items() if var.get())
 
     def _set_ui_state(self, installing: bool) -> None:
         """Enable/disable interactive widgets during installation."""
@@ -296,31 +293,17 @@ class _InstallerGUI:
         )
         thread.start()
 
-    def _run_installation(
-        self, selected: list[str], install_path: str
-    ) -> None:
+    def _run_installation(self, selected: list[str], install_path: str) -> None:
         """Execute the actual installation (runs in a worker thread)."""
         try:
-            # Simulate progress stages
             self._update_progress(10, "正在验证组件...")
-            if self._install_service:
-                self._install_service.validate(selected)
-
+            if self._install_service is None:
+                raise ComponentError("安装包缺少有效的组件清单。")
+            self._install_service.validate(selected)
             self._update_progress(30, "正在复制文件...")
-
-            result: dict[str, Any] = {}
-            if self._install_service:
-                result = self._install_service.install(
-                    selected,
-                    install_path,
-                    overwrite=False,
-                )
-            else:
-                result = {
-                    "status": "skipped",
-                    "reason": "no-components-defined",
-                }
-
+            result = install_selected_payload(
+                self._install_service, selected, install_path
+            )
             self._update_progress(100, "安装完成")
 
             # Schedule UI update on the main thread
@@ -334,9 +317,7 @@ class _InstallerGUI:
         self._root.after(0, self._progress_var.set, value)
         self._root.after(0, self._status_var.set, status)
 
-    def _on_install_success(
-        self, result: dict[str, Any], selected: list[str]
-    ) -> None:
+    def _on_install_success(self, result: dict[str, Any], selected: list[str]) -> None:
         """Handle successful installation on the main thread."""
         self._set_ui_state(installing=False)
 
@@ -434,11 +415,20 @@ def installer_self_test() -> dict[str, Any]:
     service: InstallService | None = None
     if manifest is not None:
         try:
-            service = InstallService.from_manifest(
-                manifest, source_root=manifest.parent
-            )
-        except (FileNotFoundError, KeyError, ComponentError):
+            service = _service_for_manifest(manifest)
+        except (OSError, KeyError, ValueError):
             service = None
+    complete = False
+    if service is not None:
+        try:
+            preview = service.install(
+                service.default_selection(),
+                service.source_root / ".preview",
+                dry_run=True,
+            )
+            complete = preview["status"] == "dry-run" and preview["file_count"] > 0
+        except (OSError, ValueError):
+            pass
     persistent_path = Path(_default_install_path()).expanduser().resolve()
     raw_bundle_root = getattr(sys, "_MEIPASS", None)
     bundle_root = Path(raw_bundle_root).resolve() if raw_bundle_root else None
@@ -447,6 +437,7 @@ def installer_self_test() -> dict[str, Any]:
         "manifest": manifest is not None and manifest.is_file(),
         "install_service": service is not None,
         "components": service is not None and bool(service.components),
+        "complete_payload": complete,
         "persistent_path_outside_bundle": (
             bundle_root is None or not persistent_path.is_relative_to(bundle_root)
         ),

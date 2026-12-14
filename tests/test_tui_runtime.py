@@ -46,8 +46,9 @@ def test_tui_dry_run_and_manifests_report_approved_opentui_runtime(
     assert package["scripts"]["opentui:test"] == "bun test core/tui/opentui/__tests__"
     assert package["scripts"]["opentui:test:all"] == (
         "bun run opentui:test && bun core/tui/opentui_runtime.mjs --automated-nav "
-        "&& bun core/tui/opentui_runtime.mjs --full-page-interactions"
+        "&& bun core/tui/opentui_runtime.mjs --full-page-interactions && bun run opentui:matrix"
     )
+    assert package["scripts"]["opentui:matrix"].endswith(" --interaction-matrix")
 
 
 @pytest.mark.parametrize(

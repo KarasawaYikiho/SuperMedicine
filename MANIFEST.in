@@ -2,6 +2,12 @@ exclude .gitignore
 include permission/default_policy.yaml
 include THIRD_PARTY_NOTICES.md
 include scripts/packaging_hooks.py
+include install.json requirements.txt package.json package-lock.json
+include assets/logo.ico
+include core/tui/opentui_runtime.mjs core/tui/opentui/*.ts
+include core/tui/opentui/__tests__/*.ts core/tui/opentui/__tests__/*.mjs
+exclude plugins/tools/r_template/plugin.yaml
+prune node_modules
 prune .github
 prune .supermedicine/checkpoints
 prune .supermedicine/experiments

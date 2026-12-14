@@ -89,13 +89,21 @@ jobs:
           cache: pip
           cache-dependency-path: pyproject.toml
       - run: python -m pip install build
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: npm
+      - uses: oven-sh/setup-bun@v2
       - name: Build and smoke Wheel
         shell: pwsh
         run: |
-          python -m build --wheel --outdir wheelhouse
+          $PSNativeCommandUseErrorActionPreference = $true
+          # By default build constructs the wheel from the extracted sdist.
+          python -m build --outdir wheelhouse
           $wheel = (Get-ChildItem -LiteralPath wheelhouse -Filter *.whl | Select-Object -First 1).FullName
           python -m pip install $wheel --target wheel-smoke
-          python scripts/ci/smoke_wheel_install.py wheel-smoke
+          npm ci --prefix wheel-smoke/core/tui --ignore-scripts --no-audit --no-fund
+          python scripts/ci/smoke_wheel_install.py wheel-smoke --opentui
 
   required-gate:
     name: CI / Required Gate

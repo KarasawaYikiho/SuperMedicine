@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: Validate the complete release without publishing
+        description: Validate only (publishing requires dispatch on an existing Beta tag)
         type: boolean
         default: true
 
@@ -24,8 +24,9 @@ concurrency:
 jobs:
   validate-tag:
     if: >-
-      github.event_name != 'workflow_run' ||
-      (github.event.workflow_run.conclusion == 'success' &&
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.event == 'push' &&
       github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
@@ -38,6 +39,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          persist-credentials: false
           fetch-depth: 0
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
       - uses: actions/setup-python@v6
@@ -46,21 +48,21 @@ jobs:
       - name: Validate version, tag, commit, and immutability
         id: validate
         env:
-          GH_TOKEN: ${{ github.token }}
-        shell: pwsh
+          SOURCE_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+          VERIFY_ONLY: ${{ github.event_name == 'workflow_run' || (github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
+        shell: bash
         run: |
-          $arguments = @(
-            "scripts/ci/validate_release_tag.py",
-            "--tag", "${{ github.ref_name }}",
-            "--sha", "${{ github.event.workflow_run.head_sha || github.sha }}"
-          )
-          if ("${{ github.event_name }}" -eq "workflow_dispatch" -or "${{ github.event_name }}" -eq "workflow_run") {
-            $arguments += "--allow-non-tag"
-          }
-          if ("${{ github.event_name }}" -eq "workflow_dispatch" -and "${{ inputs.dry_run }}" -eq "true") {
-            $arguments += "--dry-run"
-          }
-          python @arguments
+          args=(--tag "$GITHUB_REF_NAME" --sha "$SOURCE_SHA")
+          if [[ "$VERIFY_ONLY" == true ]]; then
+            args+=(--dry-run)
+            if [[ "$GITHUB_REF_TYPE" != tag ]]; then
+              args+=(--allow-non-tag)
+            fi
+          elif [[ "$GITHUB_REF_TYPE" != tag ]]; then
+            echo "::error::Publishing requires an existing Beta tag, not a branch."
+            exit 1
+          fi
+          python scripts/ci/validate_release_tag.py "${args[@]}"
 
   release-tests:
     needs: [validate-tag]
@@ -69,6 +71,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          persist-credentials: false
           ref: ${{ needs.validate-tag.outputs.source_sha }}
       - uses: actions/setup-python@v6
         with:
@@ -86,76 +89,101 @@ jobs:
     needs: [validate-tag, release-tests]
     uses: ./.github/workflows/_reusable-windows-package.yml
     with:
-      artifact-name: release-${{ needs.validate-tag.outputs.release_label }}
+      artifact-name: release-${{ needs.validate-tag.outputs.release_label }}-${{ github.run_attempt }}
       source-sha: ${{ needs.validate-tag.outputs.source_sha }}
 
   verify-artifacts:
     needs: [validate-tag, build-windows-artifacts]
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      verified_artifact_id: ${{ steps.verified.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v6
         with:
+          persist-credentials: false
           ref: ${{ needs.validate-tag.outputs.source_sha }}
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Require the upstream artifact ID
+        env:
+          ARTIFACT_ID: ${{ needs.build-windows-artifacts.outputs.archive_artifact_id }}
+        run: '[[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]'
       - uses: actions/download-artifact@v7
         with:
-          name: release-${{ needs.validate-tag.outputs.release_label }}
+          artifact-ids: ${{ needs.build-windows-artifacts.outputs.archive_artifact_id }}
+          merge-multiple: true
           path: release-artifacts
       - name: Verify exact built archive
+        env:
+          ARCHIVE: release-artifacts/${{ needs.validate-tag.outputs.archive_name }}
+          TAG: ${{ needs.validate-tag.outputs.release_label }}
+          SHA: ${{ needs.validate-tag.outputs.source_sha }}
         run: |
           python scripts/ci/verify_release_artifacts.py \
-            --archive "release-artifacts/${{ needs.validate-tag.outputs.archive_name }}" \
-            --checksum "release-artifacts/${{ needs.validate-tag.outputs.archive_name }}.sha256" \
-            --report release-artifacts/verification.json
+            --archive "$ARCHIVE" --checksum "$ARCHIVE.sha256" \
+            --tag "$TAG" --sha "$SHA" --report release-artifacts/verification.json
       - uses: actions/upload-artifact@v7
+        id: verified
         with:
-          name: verified-release-${{ needs.validate-tag.outputs.release_label }}
-          path: release-artifacts/verification.json
+          name: verified-release-${{ needs.validate-tag.outputs.release_label }}-${{ github.run_attempt }}
+          path: |
+            release-artifacts/${{ needs.validate-tag.outputs.archive_name }}
+            release-artifacts/${{ needs.validate-tag.outputs.archive_name }}.sha256
+            release-artifacts/verification.json
           if-no-files-found: error
 
   release-dry-run:
-    if: github.event_name == 'workflow_dispatch' && inputs.dry_run
+    if: github.event_name == 'workflow_run' || (github.event_name == 'workflow_dispatch' && inputs.dry_run)
     needs: [validate-tag, verify-artifacts]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - run: |
           echo "Validated ${{ needs.validate-tag.outputs.release_label }}"
-          echo "No Release was created because dry_run=true."
+          echo "Verification only. No tags or releases were changed."
 
   publish-release:
-    if: github.event_name == 'push' || github.event_name == 'workflow_run' || !inputs.dry_run
+    if: >-
+      github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/Beta') &&
+      ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) ||
+       (github.event_name == 'workflow_dispatch' && toJSON(inputs.dry_run) == 'false'))
     needs: [validate-tag, verify-artifacts]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: write
     env:
-      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.validate-tag.outputs.release_label }}
+      TITLE: ${{ needs.validate-tag.outputs.release_title }}
+      SHA: ${{ needs.validate-tag.outputs.source_sha }}
+      ARCHIVE: release-artifacts/${{ needs.validate-tag.outputs.archive_name }}
     steps:
       - uses: actions/checkout@v6
         with:
+          persist-credentials: false
           fetch-depth: 0
           ref: ${{ needs.validate-tag.outputs.source_sha }}
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Require the upstream artifact ID
+        env:
+          ARTIFACT_ID: ${{ needs.verify-artifacts.outputs.verified_artifact_id }}
+        run: '[[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]'
       - uses: actions/download-artifact@v7
         with:
-          name: release-${{ needs.validate-tag.outputs.release_label }}
+          artifact-ids: ${{ needs.verify-artifacts.outputs.verified_artifact_id }}
+          merge-multiple: true
           path: release-artifacts
-      - name: Synchronize version tag to verified source
-        shell: pwsh
-        run: |
-          git tag --force "${{ needs.validate-tag.outputs.release_label }}" "${{ needs.validate-tag.outputs.source_sha }}"
-          git push origin "refs/tags/${{ needs.validate-tag.outputs.release_label }}" --force
       - name: Generate release notes
-        run: |
-          python scripts/ci/generate_release_notes.py \
-            --tag "${{ needs.validate-tag.outputs.release_label }}" \
-            --output release-notes.md
-      - name: Publish verified assets through a draft Release
+        run: python scripts/ci/generate_release_notes.py --tag "$TAG" --output release-notes.md
+      - name: Publish verified assets through a new draft Release
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           python scripts/ci/publish_release.py \
-            --tag "${{ needs.validate-tag.outputs.release_label }}" \
-            --title "${{ needs.validate-tag.outputs.release_title }}" \
-            --notes release-notes.md \
-            --archive "release-artifacts/${{ needs.validate-tag.outputs.archive_name }}" \
-            --checksum "release-artifacts/${{ needs.validate-tag.outputs.archive_name }}.sha256"
+            --tag "$TAG" --sha "$SHA" --title "$TITLE" --notes release-notes.md \
+            --archive "$ARCHIVE" --checksum "$ARCHIVE.sha256" \
+            --report release-artifacts/verification.json

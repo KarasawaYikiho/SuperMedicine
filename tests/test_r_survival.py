@@ -211,3 +211,14 @@ class TestRSurvivalContract:
         assert result["metadata"]["r_backend"]["requested"] is True
         assert result["metadata"]["r_backend"]["selected"] == "r"
         assert result["metadata"]["r_backend"]["r_survival_available"] is True
+
+
+def test_survival_tool_rejects_missing_partial_and_fractional_inputs():
+    action = "r.survival.km"
+    assert execute(action)["status"] == "plugin_error"
+    assert execute(action, {"times": [1, 2, 3]})["status"] == "plugin_error"
+    assert execute(action, {"times": [1, 2], "events": [0.5, 1]})["status"] == "plugin_error"
+    assert execute(action, {"demo": True, "times": [1, 2]})["status"] == "plugin_error"
+    fixture = execute(action, {"demo": True})
+    assert fixture["status"] == "success"
+    assert fixture["metadata"]["demo_fixture"] is True

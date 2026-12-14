@@ -56,6 +56,10 @@
     const RECONNECT_DELAY = 3000;
     let currentWorkspaceId = null;
     let chatProcessing = false;
+    let chatSocket = null;
+    let socketReady = false;
+    let searchRevision = 0;
+    let paperRevision = 0;
     let latestDiagnostics = {};
     let webAuthToken = sessionStorage.getItem("supermedicine.webAuthToken") || "";
 
@@ -319,6 +323,13 @@
             var sel = document.getElementById(selId);
             if (sel) sel.value = normalized;
         });
+        if (currentWorkspaceId !== (normalized || null)) {
+            searchRevision++;
+            paperRevision++;
+            document.getElementById("paper-search-results").textContent = "";
+            document.getElementById("paper-import-status").textContent = "";
+            renderPapers([]);
+        }
         currentWorkspaceId = normalized || null;
     }
 
@@ -642,13 +653,30 @@
                 chatWsSelect.appendChild(opt);
             });
             if (current) chatWsSelect.value = current;
-            currentWorkspaceId = chatWsSelect.value || null;
+            syncWorkspaceSelectors(chatWsSelect.value);
         } catch (err) {
             // 加载失败时保持静默
         }
     }
 
     // ---- 论文管理 ---------------------------------------------------------
+
+    function reportImport(data, workspaceId) {
+        if (workspaceId !== document.getElementById("paper-ws-select").value) return;
+        const messages = {
+            imported: "已加入本地检索。",
+            imported_with_index_error: "索引失败，可重新导入同一文件重试。",
+            ocr_required: "需要 OCR，当前无法检索正文。",
+            not_indexed: "仅保存元数据，未建立正文索引。"
+        };
+        const status = data?.index_status;
+        const warnings = Array.isArray(data?.warnings) ? data.warnings.length : 0;
+        const prefix = data?.duplicate ? "论文已存在。" : "论文已保存。";
+        const message = prefix + (Object.hasOwn(messages, status) ? messages[status] : "索引状态未知。") +
+            (warnings ? " 导入提示：" + warnings + " 条。" : "");
+        document.getElementById("paper-import-status").textContent = message;
+        showToast(message, status === "imported" && !warnings ? "success" : "warning");
+    }
 
     function setupPaperForm() {
         var form = document.getElementById("paper-form");
@@ -667,15 +695,19 @@
             var source = document.getElementById("paper-source").value.trim();
             var title = document.getElementById("paper-title").value.trim();
             var enrich = document.getElementById("paper-enrich").checked;
-            if (!source) {
-                showToast("源路径为必填项", "warning");
+            if (!wsId || !source) {
+                showToast("请选择工作区并输入源路径", "warning");
                 return;
             }
+            if (enrich && !await requestConfirmation("将论文内容发送给已配置的模型，提取元数据？", "确认模型充实")) return;
+            if (wsId !== document.getElementById("paper-ws-select").value) return;
+            this.disabled = true;
             try {
-                var body = { source_path: source, enrich: enrich };
+                var body = { source_path: source, enrich: enrich, confirm_enrich: enrich };
                 if (title) body.metadata = { title: title };
-                await apiCall("POST", "/api/v1/workspaces/" + encodeURIComponent(wsId) + "/papers", body);
-                showToast("论文导入成功", "success");
+                const result = await apiCall("POST", "/api/v1/workspaces/" + encodeURIComponent(wsId) + "/papers", body);
+                if (wsId !== document.getElementById("paper-ws-select").value) return;
+                reportImport(result, wsId);
                 form.classList.add("hidden");
                 document.getElementById("paper-source").value = "";
                 document.getElementById("paper-title").value = "";
@@ -683,6 +715,8 @@
                 loadPapers(wsId);
             } catch (err) {
                 showToast("导入论文失败: " + err.message, "error");
+            } finally {
+                this.disabled = false;
             }
         });
         document.getElementById("btn-refresh-papers").addEventListener("click", function () {
@@ -700,7 +734,6 @@
         );
         document.getElementById("paper-ws-select").addEventListener("change", function () {
             handleWorkspaceSelection(this.value);
-            if (this.value) loadPapers(this.value);
         });
     }
 
@@ -717,6 +750,7 @@
             showToast("请输入论文检索词", "warning");
             return;
         }
+        const revision = ++searchRevision;
         container.textContent = "正在检索…";
         try {
             var data = await apiCall(
@@ -724,14 +758,17 @@
                 "/api/v1/papers/search?q=" + encodeURIComponent(query) +
                 "&source=" + encodeURIComponent(source) + "&limit=20"
             );
-            renderOnlinePaperResults(Array.isArray(data) ? data : []);
+            if (revision !== searchRevision) return;
+            if (!Array.isArray(data)) throw new Error("检索结果格式错误。");
+            renderOnlinePaperResults(data, workspaceId);
         } catch (error) {
+            if (revision !== searchRevision) return;
             container.textContent = "";
             showToast("互联网论文检索失败：" + error.message, "error");
         }
     }
 
-    function renderOnlinePaperResults(records) {
+    function renderOnlinePaperResults(records, workspaceId) {
         var container = document.getElementById("paper-search-results");
         if (!records.length) {
             container.innerHTML = '<p class="empty-state">没有找到匹配论文</p>';
@@ -750,34 +787,43 @@
                 escapeHtml((record.authors || []).join(", ") || "作者未知") +
                 '</div><div class="text-dim">' + escapeHtml(details) +
                 '</div></div><button class="btn btn-primary btn-sm" ' +
-                'data-action="import-online-paper" data-source="' +
+                'data-action="import-online-paper" data-workspace="' +
+                escapeAttribute(workspaceId) + '" data-source="' +
                 escapeAttribute(record.source) + '" data-id="' +
                 escapeAttribute(record.external_id) + '">导入</button></article>';
         }).join("");
     }
 
-    async function importOnlinePaper(source, externalId) {
-        var workspaceId = document.getElementById("paper-ws-select").value;
-        if (!workspaceId) return;
+    async function importOnlinePaper(button) {
+        const { source, id: externalId, workspace: workspaceId } = button.dataset;
+        if (button.disabled || !workspaceId || workspaceId !== document.getElementById("paper-ws-select").value) return;
+        button.disabled = true;
         try {
-            await apiCall(
+            const result = await apiCall(
                 "POST",
                 "/api/v1/workspaces/" + encodeURIComponent(workspaceId) +
                 "/papers/import-online",
                 { source: source, external_id: externalId }
             );
-            showToast("论文已从互联网导入并加入本地检索", "success");
+            reportImport(result, workspaceId);
             await loadPapers(workspaceId);
         } catch (error) {
             showToast("导入在线论文失败：" + error.message, "error");
+        } finally {
+            button.disabled = false;
         }
     }
 
     async function loadPapers(wsId) {
+        if (!wsId || wsId !== document.getElementById("paper-ws-select").value) return;
+        const revision = ++paperRevision;
         try {
             const data = await apiCall("GET", "/api/v1/workspaces/" + encodeURIComponent(wsId) + "/papers");
-            renderPapers(Array.isArray(data) ? data : []);
+            if (revision !== paperRevision) return;
+            if (!Array.isArray(data)) throw new Error("列表格式错误。");
+            renderPapers(data);
         } catch (err) {
+            if (revision !== paperRevision) return;
             showToast("加载论文失败: " + err.message, "error");
         }
     }
@@ -848,8 +894,10 @@
     async function enrichPaper(wsId, paperId) {
         if (!wsId || !paperId) return;
         try {
-            await apiCall("POST", "/api/v1/workspaces/" + encodeURIComponent(wsId) + "/papers/" + encodeURIComponent(paperId) + "/enrich", { confirm_enrich: true });
-            showToast("论文充实已启动", "info");
+            if (!await requestConfirmation("将论文内容发送给已配置的模型，提取元数据？", "确认模型充实")) return;
+            const result = await apiCall("POST", "/api/v1/workspaces/" + encodeURIComponent(wsId) + "/papers/" + encodeURIComponent(paperId) + "/enrich", { confirm_enrich: true });
+            if (result.status === "enriched") showToast("论文元数据已更新", "success");
+            else showToast("未更新元数据，请检查模型与权限配置。", "warning");
             loadPapers(wsId);
         } catch (err) {
             showToast("充实论文失败: " + err.message, "error");
@@ -1931,6 +1979,28 @@
 
     // ---- WebSocket -------------------------------------------------------
 
+    function finishChat(result, fallback) {
+        const text = result?.display || result?.output;
+        const completed = result?.status === "success" && !result.error &&
+            typeof text === "string" && text.trim();
+        if (completed) {
+            if (assistantStreamMessage) {
+                assistantStreamMessage.querySelector(".message-body").textContent = text;
+                assistantStreamMessage.classList.remove("streaming");
+            } else {
+                addMessage("assistant", text, "", result.agent ? "Agent · " + result.agent : undefined);
+            }
+            chatInput.value = "";
+        } else {
+            assistantStreamMessage?.remove();
+            addMessage("system", fallback || result?.error?.message || "对话未完成，请重试。", "error");
+        }
+        thinkingMessage = null;
+        assistantStreamMessage = null;
+        chatSocket = null;
+        setChatProcessing(false);
+    }
+
     function connect() {
         if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
             return;
@@ -1938,12 +2008,15 @@
 
         var proto = location.protocol === "https:" ? "wss:" : "ws:";
         var url = proto + "//" + location.host + "/ws/chat";
-        ws = new WebSocket(url);
+        socketReady = false;
+        const socket = ws = new WebSocket(url);
 
         ws.onopen = function () {
+            if (ws !== socket) return;
             if (webAuthToken) {
                 ws.send(JSON.stringify({ type: "auth", token: webAuthToken }));
             } else {
+                socketReady = true;
                 setConnected(true);
             }
             if (reconnectTimer) {
@@ -1952,31 +2025,38 @@
             }
         };
 
-        ws.onclose = function () {
+        function disconnected() {
+            if (chatSocket === socket) finishChat(null, "连接已中断，输入已保留。");
+            if (ws !== socket) return;
+            socketReady = false;
             setConnected(false);
-            setChatProcessing(false);
-            scheduleReconnect();
+        }
+        ws.onclose = function () {
+            disconnected();
+            if (ws === socket) scheduleReconnect();
         };
 
-        ws.onerror = function () {
-            setConnected(false);
-            setChatProcessing(false);
-        };
+        ws.onerror = disconnected;
 
         ws.onmessage = function (event) {
-            var data;
+            if (ws !== socket) return;
+            let data;
             try {
                 data = JSON.parse(event.data);
             } catch (_) {
-                addMessage("assistant", event.data);
+                if (chatSocket === socket) finishChat(null, "无法解析对话结果。");
                 return;
             }
-
-            switch (data.type) {
-                case "auth_ok":
-                    setConnected(true);
-                    break;
-
+            if (data?.type === "auth_ok") {
+                socketReady = true;
+                setConnected(true);
+                return;
+            }
+            if (chatSocket !== socket) {
+                if (data?.type === "error") showToast("对话连接失败，请检查访问令牌。", "error");
+                return;
+            }
+            switch (data?.type) {
                 case "progress":
                     if (!data.data) break;
                     if (data.data.kind === "thinking_content") {
@@ -2007,50 +2087,12 @@
                     }
                     break;
 
-                case "result": {
-                    setChatProcessing(false);
-                    var result = data.data;
-                    var text = "";
-                    if (result.output && typeof result.output === "object") {
-                        text = typeof result.output.message === "string"
-                            ? result.output.message
-                            : (typeof result.output.text === "string" ? result.output.text : "");
-                    } else if (result.output) {
-                        text = String(result.output);
-                    } else if (result.error) {
-                        text = result.error && typeof result.error.message === "string"
-                            ? result.error.message
-                            : "操作未完成，请重试。";
-                        addMessage("assistant", text, "error");
-                        return;
-                    } else {
-                        text = "操作未完成，请重试。";
-                    }
-                    if (assistantStreamMessage) {
-                        var streamBody =
-                            assistantStreamMessage.querySelector(".message-body");
-                        if (text) streamBody.textContent = text;
-                        assistantStreamMessage.classList.remove("streaming");
-                    } else {
-                        addMessage(
-                            "assistant",
-                            text || "操作已完成。",
-                            "",
-                            result.agent ? "Agent · " + result.agent : undefined
-                        );
-                    }
-                    thinkingMessage = null;
-                    assistantStreamMessage = null;
+                case "result":
+                    finishChat(data.data);
                     break;
-                }
-
                 case "error":
-                    setChatProcessing(false);
-                    addMessage("system", data.content || "未知错误", "error");
-                    break;
-
                 default:
-                    addMessage("system", "Unrecognized service response. Please retry.", "error");
+                    finishChat(null, "对话服务暂时不可用，请检查配置后重试。");
             }
         };
     }
@@ -2083,26 +2125,17 @@
             payload.agent_mode = chatAgentMode.value;
         }
 
-        if (ws && ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify(payload));
+        if (socketReady && ws?.readyState === WebSocket.OPEN) {
+            chatSocket = ws;
+            try {
+                ws.send(JSON.stringify(payload));
+            } catch (_) {
+                finishChat(null, "连接已中断，输入已保留。");
+            }
         } else {
-            authorizedFetch("/api/v1/chat", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify(payload),
-            })
-                .then(function (r) { return r.json(); })
-                .then(function (data) {
-                    setChatProcessing(false);
-                    var out = data.output
-                        ? (typeof data.output === "object" ? (data.output.message || JSON.stringify(data.output, null, 2)) : String(data.output))
-                        : JSON.stringify(data, null, 2);
-                    addMessage("assistant", out);
-                })
-                .catch(function (err) {
-                    setChatProcessing(false);
-                    addMessage("system", "请求失败: " + err.message, "error");
-                });
+            apiCall("POST", "/api/v1/chat", payload)
+                .then(function (data) { finishChat(data); })
+                .catch(function () { finishChat(null, "对话请求失败，请检查配置后重试。"); });
         }
     }
 
@@ -2110,9 +2143,7 @@
 
     chatForm.addEventListener("submit", function (e) {
         e.preventDefault();
-        var text = chatInput.value;
-        chatInput.value = "";
-        sendMessage(text);
+        sendMessage(chatInput.value);
     });
 
     chatInput.addEventListener("keydown", function (e) {
@@ -2190,7 +2221,7 @@
         if (action === "delete-artifact") deleteArtifact(actionTarget.dataset.id);
         if (action === "confirm-artifact") confirmArtifact(actionTarget.dataset.id);
         if (action === "import-online-paper") {
-            importOnlinePaper(actionTarget.dataset.source, actionTarget.dataset.id);
+            importOnlinePaper(actionTarget);
         }
         if (action === "revoke-authorized-root") {
             document.getElementById("permission-path").value =

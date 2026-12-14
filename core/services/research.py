@@ -633,6 +633,7 @@ class PaperRAGService:
     ) -> dict[str, Any]:
         return {
             "metadata": PaperRAGService.metadata_payload(imported.metadata),
+            "index_status": imported.status,
             "source_path": str(imported.source_path) if imported.source_path else None,
             "warnings": warnings if warnings is not None else list(imported.warnings),
             "duplicate": imported.duplicate,

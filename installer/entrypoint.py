@@ -16,7 +16,7 @@ import getpass
 import importlib.util
 import logging
 import os
-import shutil
+from contextlib import suppress
 import sys
 import tempfile
 from dataclasses import dataclass, field
@@ -35,13 +35,13 @@ from core.llm_providers.config import (
 )
 from permission.redaction import redact_sensitive
 from core.secure_files import secure_config_permissions
-from permission.policy import ensure_default_policy
+from permission.policy import DEFAULT_POLICY_RELATIVE_PATH, ensure_default_policy
 from installer.component_installer import (
-    ComponentDef,
     ComponentError,
     InstallService,
-    get_default_selection,
-    validate_selection,
+    checked_target,
+    get_component_files,
+    manifest_for_root,
 )
 
 logger = logging.getLogger("Install")
@@ -159,7 +159,7 @@ def _load_config(config_file: Path) -> dict[str, Any]:
         return cast(dict[str, Any], yaml.safe_load(_default_config_text()) or {})
     loaded = yaml.safe_load(config_file.read_text(encoding="utf-8")) or {}
     if not isinstance(loaded, dict):
-        loaded = {}
+        raise ValueError("现有 config.yaml 格式无效，拒绝覆盖。")
     defaults = cast(dict[str, Any], yaml.safe_load(_default_config_text()) or {})
     return _deep_merge_missing(loaded, defaults)
 
@@ -170,10 +170,8 @@ def _write_config(config_file: Path, config: dict[str, Any]) -> None:
         "# Local project configuration. Keep API keys private and do not commit\n"
         "# real secrets from a user workspace.\n"
     )
-    config_file.write_text(
-        header + yaml.safe_dump(config, sort_keys=False, allow_unicode=True),
-        encoding="utf-8",
-    )
+    text = header + yaml.safe_dump(config, sort_keys=False, allow_unicode=True)
+    _atomic_write(config_file, text.encode("utf-8"))
     secure_config_permissions(config_file)
 
 
@@ -277,15 +275,21 @@ def _read_package_version() -> str:
     return str(DEFAULT_CONFIG.get("version", ""))
 
 
+def _atomic_write(path: Path, payload: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    handle = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    temporary = Path(handle.name)
+    try:
+        with handle:
+            handle.write(payload)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
     text = json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
-    with tempfile.NamedTemporaryFile(
-        "w", encoding="utf-8", dir=path.parent, delete=False
-    ) as handle:
-        tmp_name = handle.name
-        handle.write(text)
-    os.replace(tmp_name, path)
+    _atomic_write(path, text.encode("utf-8"))
 
 
 def detect_existing_install(
@@ -358,7 +362,7 @@ def write_install_record(
     """Write or refresh secret-free installer ownership metadata."""
 
     project_dir = Path(project_dir).expanduser().resolve()
-    record_path = project_dir / INSTALL_RECORD_RELATIVE
+    record_path = checked_target(project_dir, INSTALL_RECORD_RELATIVE)
     previous: dict[str, Any] = {}
     if record_path.is_file():
         try:
@@ -457,127 +461,6 @@ def _prompt_base_url(default: str | None = None) -> str:
         )
 
 
-def _prompt_yes_no(prompt: str, default: bool = False) -> bool:
-    default_text = "Y/n" if default else "y/N"
-    while True:
-        value = input(f"{prompt} [{default_text}]: ").strip().lower()
-        if not value:
-            return default
-        if value in {"y", "yes", "1", "true", "是", "好"}:
-            return True
-        if value in {"n", "no", "0", "false", "否", "不"}:
-            return False
-        logger.info("提示: 请输入 y 或 n。")
-
-
-def _prompt_existing_install_action(detection: ExistingInstallDetection) -> str:
-    logger.info("")
-    logger.info("检测到已有 SuperMedicine 安装: %s", detection.project_dir)
-    logger.info(
-        "检测依据: %s (%s)",
-        detection.reason,
-        detection.primary.path if detection.primary else "",
-    )
-    logger.info("请选择处理方式:")
-    logger.info("  1) 卸载旧版本后继续安装")
-    logger.info("  2) 更新版本（保留 .supermedicine/config.yaml 和用户数据）")
-    logger.info("  3) 取消安装")
-    while True:
-        value = input("已有安装处理 [1/2/3]: ").strip().lower()
-        if value in {"1", "uninstall", "u", "卸载"}:
-            return "uninstall"
-        if value in {"2", "update", "更新"}:
-            return "update"
-        if value in {"3", "cancel", "c", "取消"}:
-            return "cancel"
-        logger.info("提示: 请输入 1、2 或 3。")
-
-
-def _prompt_preserve_user_data() -> bool:
-    logger.info("")
-    logger.info("卸载旧版本时是否保留用户数据？")
-    logger.info("  1) 保留用户数据（推荐）")
-    logger.info("  2) 删除用户数据（干净卸载）")
-    logger.info("  3) 返回上一步")
-    while True:
-        value = input("用户数据处理 [1/2/3]: ").strip().lower()
-        if value in {"1", "preserve", "keep", "保留"}:
-            return True
-        if value in {"2", "remove", "delete", "删除"}:
-            return False
-        if value in {"3", "back", "返回"}:
-            raise KeyboardInterrupt("back")
-        logger.info("提示: 请输入 1、2 或 3。")
-
-
-def _prompt_component_selection(
-    components: dict[str, ComponentDef],
-) -> list[str]:
-    """Interactive component selection with toggle support.
-
-    Required components cannot be deselected.  Dependencies are automatically
-    pulled in when a component is selected.
-    """
-    selected = set(get_default_selection(components))
-
-    while True:
-        logger.info("")
-        for name in sorted(components):
-            comp = components[name]
-            is_selected = name in selected
-            marker = "✓" if is_selected else " "
-            parts: list[str] = []
-            if comp.required:
-                parts.append("必选")
-            if comp.default and not comp.required:
-                parts.append("默认选中")
-            tag = f" ({', '.join(parts)})" if parts else ""
-            logger.info("  [%s] %s - %s%s", marker, name, comp.description, tag)
-
-        logger.info("")
-        logger.info("输入组件名切换选中状态，直接回车确认当前选择。")
-        value = input("组件选择: ").strip().lower()
-
-        if not value:
-            selected_list = sorted(selected)
-            try:
-                validate_selection(components, selected_list)
-                return selected_list
-            except ComponentError as exc:
-                logger.info("选择无效: %s", exc)
-                continue
-
-        if value not in components:
-            logger.info(
-                "未知组件: %s。可用: %s", value, ", ".join(sorted(components))
-            )
-            continue
-
-        if components[value].required:
-            logger.info("组件 '%s' 为必选组件，不可取消。", value)
-            continue
-
-        if value in selected:
-            selected.discard(value)
-            dependents = [
-                n for n in selected if value in components[n].dependencies
-            ]
-            if dependents:
-                logger.info(
-                    "无法取消 '%s'：以下组件依赖它: %s",
-                    value,
-                    ", ".join(dependents),
-                )
-                selected.add(value)
-                continue
-        else:
-            selected.add(value)
-            for dep in components[value].dependencies:
-                if dep not in selected:
-                    selected.add(dep)
-                    logger.info("自动选中依赖组件: %s", dep)
-
-
 def _prompt_path(prompt: str, default: Path) -> Path:
     value = _prompt_value(prompt, str(default))
     return Path(value or str(default)).expanduser().resolve()
@@ -613,241 +496,73 @@ def _collect_interactive_llm_config(
     }
 
 
-def _log_interactive_summary(
-    *,
-    install_path: Path,
-    init_config_enabled: bool,
-    provider: str | None,
-    base_url: str | None,
-    model: str | None,
-    create_shortcut: bool,
-    add_to_path: bool,
-    release_exe: Path | None,
-    extract_release: bool,
-    selected_components: list[str] | None = None,
-) -> None:
-    logger.info("")
-    logger.info("%s", INSTALLER_RULE)
-    logger.info("安装摘要")
-    logger.info("%s", INSTALLER_RULE)
-    logger.info("目标目录      %s", install_path)
-    if selected_components is not None:
-        logger.info("已选组件      %s", ", ".join(selected_components))
-    logger.info("初始化配置    %s", "是" if init_config_enabled else "否")
-    if init_config_enabled:
-        logger.info("Provider      %s", provider or "")
-        logger.info("Base URL      %s", base_url or "")
-        logger.info("Model         %s", model or "")
-        logger.info("API key       %s", _redact("provided"))
-    logger.info("释放程序文件  %s", "是" if extract_release else "否")
-    logger.info("桌面 Exe      %s", release_exe if release_exe else "跳过")
-    logger.info("快捷方式      %s", "记录选择" if create_shortcut else "跳过")
-    logger.info("PATH          %s", "显示手动配置提示" if add_to_path else "跳过")
-    logger.info("%s", INSTALLER_RULE)
-
-
-@dataclass
-class _InteractiveInstallPlan:
-    install_path: Path
-    existing_action: str
-    preserve_user_data: bool
-    extract_release: bool
-    selected_components: list[str] | None
-    init_config_enabled: bool
-    llm_config: dict[str, str | None]
-    create_shortcut: bool
-    add_to_path: bool
-    release_exe: Path | None
-
-
-def _load_interactive_components() -> tuple[InstallService | None, dict[str, ComponentDef]]:
-    source_root = _release_entrypoint_dir()
-    try:
-        service = InstallService.from_manifest(
-            source_root / "install.json", source_root=source_root
-        )
-        return service, service.components
-    except (FileNotFoundError, KeyError, ComponentError):
-        return None, {}
-
-
-def _prompt_install_target() -> tuple[Path, str, bool, bool]:
-    install_path = _prompt_path("安装/项目路径", Path.cwd())
-    detection = detect_existing_install(install_path, include_payload=False)
-    existing_action = "ignore"
-    preserve_user_data = True
-    if detection.installed:
-        existing_action = _prompt_existing_install_action(detection)
-        if existing_action == "cancel":
-            return install_path, existing_action, preserve_user_data, False
-        if existing_action == "uninstall":
-            preserve_user_data = _prompt_preserve_user_data()
-    extract_release = _prompt_yes_no(
-        "释放完整程序文件到该目录", bool(getattr(sys, "frozen", False))
-    )
-    return install_path, existing_action, preserve_user_data, extract_release
-
-
-def _prompt_interactive_llm_config(
-    args: argparse.Namespace, install_path: Path, existing_action: str
-) -> tuple[bool, dict[str, str | None]]:
-    enabled = _prompt_yes_no("初始化 .supermedicine 配置", True)
-    empty: dict[str, str | None] = {
-        "provider": None,
-        "base_url": None,
-        "api_key": None,
-        "model": None,
-    }
-    if not enabled:
-        return enabled, empty
-    if existing_action == "update" and (install_path / CONFIG_RELATIVE).is_file():
-        logger.info("更新模式: 跳过 LLM 重新填写，保留现有 config.yaml。")
-        return enabled, empty
-    imported = _load_llm_config_file(args.llm_config) if args.llm_config else {}
-    provider = _resolve_install_value("provider", args.provider) or cast(
-        str | None, imported.get("provider")
-    )
-    normalized = _normalize_provider(provider)
-    return enabled, _collect_interactive_llm_config(
-        provider=normalized,
-        base_url=_resolve_install_value("base_url", args.base_url)
-        or cast(str | None, imported.get("base_url")),
-        api_key=_resolve_api_key(normalized, args.api_key)
-        or cast(str | None, imported.get("api_key")),
-        model=_resolve_install_value("model", args.model)
-        or cast(str | None, imported.get("model")),
-    )
-
-
-def _prompt_interactive_plan(
-    args: argparse.Namespace, components: dict[str, ComponentDef]
-) -> _InteractiveInstallPlan | None:
-    install_path = _prompt_path("安装目录", Path.cwd())
-    detection = detect_existing_install(install_path, include_payload=False)
-    action = "update" if detection.installed else "ignore"
-    extract = bool(getattr(sys, "frozen", False))
-    selected = sorted(get_default_selection(components)) if components else None
-    llm_config: dict[str, str | None] = {
-        "provider": None,
-        "base_url": None,
-        "api_key": None,
-        "model": None,
-    }
-    return _InteractiveInstallPlan(
-        install_path=install_path,
-        existing_action=action,
-        preserve_user_data=True,
-        extract_release=extract,
-        selected_components=selected,
-        init_config_enabled=False,
-        llm_config=llm_config,
-        create_shortcut=False,
-        add_to_path=False,
-        release_exe=Path(args.release_exe).resolve() if args.release_exe else None,
-    )
-
-
-def _confirm_interactive_plan(plan: _InteractiveInstallPlan) -> bool:
-    _log_interactive_summary(
-        install_path=plan.install_path,
-        init_config_enabled=plan.init_config_enabled,
-        provider=plan.llm_config.get("provider"),
-        base_url=plan.llm_config.get("base_url"),
-        model=plan.llm_config.get("model"),
-        create_shortcut=plan.create_shortcut,
-        add_to_path=plan.add_to_path,
-        release_exe=plan.release_exe,
-        extract_release=plan.extract_release,
-        selected_components=plan.selected_components,
-    )
-    return _prompt_yes_no("开始安装", True)
-
-
-def _apply_interactive_config(plan: _InteractiveInstallPlan) -> None:
-    if plan.existing_action == "uninstall":
-        _uninstall_existing_install(
-            plan.install_path, preserve_user_data=plan.preserve_user_data
-        )
-    if not plan.init_config_enabled:
-        return
+def install_selected_payload(
+    service: InstallService,
+    selected: list[str],
+    destination: str | Path,
+) -> dict[str, Any]:
+    """One source/GUI install path. Only refresh files we previously copied."""
+    root = Path(destination).expanduser().resolve()
+    record_path = checked_target(root, INSTALL_RECORD_RELATIVE)
+    previous: dict[str, Any] = {}
+    if record_path.exists():
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        if not isinstance(record, dict) or record.get("name") != INSTALL_RECORD_NAME:
+            raise ComponentError("安装记录无效，未覆盖现有文件。")
+        previous = record
+    artifacts = previous.get("artifacts", {})
+    recorded = artifacts.get("payload_files", []) if isinstance(artifacts, dict) else []
+    owned = {name for name in recorded if isinstance(name, str)} if isinstance(recorded, list) else set()
     if (
-        plan.existing_action == "update"
-        and (plan.install_path / CONFIG_RELATIVE).is_file()
+        not owned
+        and previous.get("installed_components") == ["cli"]
+        and previous.get("install_dir") == str(root)
+        and "cli" in selected
     ):
-        _refresh_existing_project_config(plan.install_path)
-    else:
-        init_config(plan.install_path, **plan.llm_config)
-    logger.info("配置完成: %s", plan.install_path / ".supermedicine")
+        # Older installers recorded only the cli component, not individual
+        # files. Migrate matching CLI paths, never the rest of the directory.
+        owned = {
+            rel.as_posix()
+            for _, rel in get_component_files(service.components, ["cli"], service.source_root)
+            if rel.parts[0] == "cli" and (root / rel).is_file()
+        }
+    update = bool(previous) or (root / CONFIG_RELATIVE).is_file()
 
+    def record_copy(payload: dict[str, Any]) -> None:
+        metadata = _install_record_artifacts_from_results(
+            payload_result=payload, selected_components=selected
+        )
+        write_install_record(root, artifacts=metadata, mode="update" if update else "init")
 
-def _execute_interactive_plan(
-    args: argparse.Namespace,
-    plan: _InteractiveInstallPlan,
-    service: InstallService | None,
-) -> None:
-    if plan.existing_action == "update":
-        args.extract_overwrite = True
-        args.exe_overwrite = True
+    if update:
         logger.info("更新模式: 将保留 .supermedicine/config.yaml 和用户数据。")
-    _apply_interactive_config(plan)
-    payload_result = None
-    if plan.extract_release:
-        args.extract_release_to = plan.install_path
-        payload_result = _extract_release_from_args(args)
-    if plan.selected_components and service is not None:
-        component_result = service.install(
-            plan.selected_components,
-            plan.install_path,
-            overwrite=plan.existing_action == "update",
-        )
-        logger.info(
-            "组件安装完成: status=%s files=%d",
-            component_result.get("status"),
-            component_result.get("file_count", 0),
-        )
-    exe_result = None
-    if plan.release_exe:
-        args.release_exe = plan.release_exe
-        if plan.extract_release:
-            _align_release_exe_with_extracted_payload(args)
-        exe_result = _release_exe_from_args(args)
-    if plan.init_config_enabled or plan.extract_release or plan.release_exe or plan.selected_components:
-        write_install_record(
-            plan.install_path,
-            artifacts=_install_record_artifacts_from_results(
-                payload_result=payload_result,
-                exe_result=exe_result,
-                selected_components=plan.selected_components,
-            ),
-            mode="update" if plan.existing_action == "update" else "init",
-        )
-    _log_interactive_completion(plan)
+    result = service.install(selected, root, overwrite=update, owned=owned, on_copied=record_copy)
+    if result["status"] == "in-place":
+        logger.info("已位于程序目录，不复制或登记现有源文件。")
+        return result
+    if result["status"] != "copied":
+        raise ComponentError(f"安装未完成: {result.get('reason', 'no payload')}")
+    return result
 
 
-def _log_interactive_completion(plan: _InteractiveInstallPlan) -> None:
-    if plan.add_to_path:
-        logger.info(
-            "PATH 提示: 可将 Python Scripts 目录加入系统 PATH，或使用 python cli_entry.py。"
-        )
-    if plan.create_shortcut:
-        logger.info(
-            "快捷方式提示: 当前版本请手动创建指向 supermedicine 或 python cli_entry.py 的快捷方式。"
-        )
-    logger.info("安装完成。可运行 python cli_entry.py status 检查状态。")
-
-
-def _run_interactive_installer(args: argparse.Namespace) -> None:
+def _run_interactive_installer() -> None:
     logger.info("%s", INSTALLER_RULE)
     logger.info("%s", INSTALLER_TITLE)
     logger.info("%s", INSTALLER_RULE)
     logger.info("选择安装目录后自动安装；LLM 可在 GUI 或 TUI 中配置。")
-
-    install_service, components = _load_interactive_components()
-    plan = _prompt_interactive_plan(args, components)
-    if plan is None:
-        return
-    logger.info("正在安装...")
-    _execute_interactive_plan(args, plan, install_service)
+    source_root = _release_entrypoint_dir()
+    try:
+        service = InstallService.from_manifest(
+            manifest_for_root(source_root), source_root=source_root
+        )
+    except (OSError, KeyError, ValueError) as exc:
+        raise ComponentError("缺少有效的 install.json，请使用完整的安装包。") from exc
+    install_path = _prompt_path("安装目录", Path.cwd())
+    result = install_selected_payload(service, service.default_selection(), install_path)
+    logger.info("程序目录: %s（复制 %d 个文件）", install_path, result["file_count"])
+    if (install_path / "cli_entry.py").is_file():
+        logger.info("请在该目录运行 python cli_entry.py status 检查状态。")
+        logger.info("OpenTUI 需 Bun 和 npm ci；源码桌面版需安装 .[desktop]。")
 
 
 def _apply_llm_config(
@@ -919,23 +634,6 @@ def _load_llm_config_file(config_path: Path) -> dict[str, str | None]:
     }
 
 
-def _snapshot_install_state(config_dir: Path) -> Path | None:
-    if not config_dir.exists():
-        return None
-    backup_dir = config_dir.parent / f".{config_dir.name}.install-backup"
-    if backup_dir.exists():
-        shutil.rmtree(backup_dir)
-    shutil.copytree(config_dir, backup_dir)
-    return backup_dir
-
-
-def _restore_install_state(config_dir: Path, backup_dir: Path | None) -> None:
-    if config_dir.exists():
-        shutil.rmtree(config_dir)
-    if backup_dir is not None and backup_dir.exists():
-        shutil.move(str(backup_dir), str(config_dir))
-
-
 def write_llm_config(
     project_dir: Path,
     *,
@@ -955,8 +653,8 @@ def write_llm_config(
         api_key=api_key,
         model=model,
     )
-    config_file = project_dir / ".supermedicine" / "config.yaml"
-    config_file.parent.mkdir(parents=True, exist_ok=True)
+    config_file = checked_target(project_dir, CONFIG_RELATIVE)
+    config_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     config = _load_config(config_file)
     _apply_llm_config(
         config,
@@ -1012,13 +710,21 @@ def init_config(
         api_key=api_key,
         model=model,
     )
-    config_dir = project_dir / ".supermedicine"
-    backup_dir = _snapshot_install_state(config_dir)
+    # Never snapshot or replace a user's entire data directory. Only the
+    # config can be modified; existing policy and workspace data stay intact.
+    project_dir = project_dir.expanduser().resolve()
+    config_file = checked_target(project_dir, CONFIG_RELATIVE)
+    checked_target(project_dir, INSTALL_RECORD_RELATIVE)
+    policy = checked_target(project_dir, DEFAULT_POLICY_RELATIVE_PATH)
+    config_dir = config_file.parent
+    original = config_file.read_bytes() if config_file.is_file() else None
+    new_policy = not policy.exists()
+    created_dirs = [
+        path for path in (config_dir / "agents", config_dir / "plugins", policy.parent, config_dir)
+        if not path.exists()
+    ]
     try:
-        config_dir.mkdir(parents=True, exist_ok=True)
-        config_file = config_dir / "config.yaml"
-        if not config_file.exists():
-            config_file.write_text(_default_config_text(), encoding="utf-8")
+        _refresh_existing_project_config(project_dir)
         write_llm_config(
             project_dir,
             provider=normalized_provider,
@@ -1026,16 +732,19 @@ def init_config(
             api_key=api_key,
             model=model,
         )
-        (config_dir / "agents").mkdir(exist_ok=True)
-        (config_dir / "plugins").mkdir(exist_ok=True)
-        ensure_default_policy(project_dir, Path(__file__).resolve().parents[1])
+        write_install_record(project_dir, mode="init")
     except Exception as exc:
-        _restore_install_state(config_dir, backup_dir)
-        logger.error("初始化失败，已回滚更改: %s", redact_sensitive(str(exc)))
+        if original is None:
+            config_file.unlink(missing_ok=True)
+        elif not config_file.exists() or config_file.read_bytes() != original:
+            _atomic_write(config_file, original)
+        if new_policy:
+            policy.unlink(missing_ok=True)
+        for directory in created_dirs:
+            with suppress(OSError):
+                directory.rmdir()
+        logger.error("初始化失败，已回滚更改: %s", type(exc).__name__)
         raise
-    if backup_dir is not None and backup_dir.exists():
-        shutil.rmtree(backup_dir)
-    write_install_record(project_dir, mode="init")
     logger.info("初始化完成: %s", config_dir)
     logger.info("")
     logger.info("如果 'supermedicine' 命令不可用，请将以下目录添加到系统 PATH：")
@@ -1102,23 +811,7 @@ def _load_release_exe_to_desktop() -> Any:
     installer_dir = entrypoint_dir / "installer"
     release_module = installer_dir / "exe_release.py"
     if not installer_dir.is_dir() or not release_module.is_file():
-        # Dry-run mode: return a stub function when exe_release.py is missing
-        def _dry_run_release_stub(
-            exe_path: Any,
-            desktop_dir: Any = None,
-            target_filename: Any = None,
-            overwrite: bool = False,
-            dry_run: bool = False,
-        ) -> dict[str, Any]:
-            return {
-                "status": "dry-run",
-                "exe_path": str(exe_path),
-                "desktop_dir": str(desktop_dir) if desktop_dir else None,
-                "target_filename": target_filename,
-                "message": "dry-run: installer/exe_release.py 不可用，仅模拟释放",
-            }
-
-        return _dry_run_release_stub
+        raise ValueError("安装包不完整: 缺少 installer/exe_release.py。")
 
     try:
         return _load_release_function_from_path(
@@ -1168,6 +861,9 @@ def _load_release_payload_to_directory() -> Any:
 def _release_entrypoint_dir() -> Path:
     """Return the release root for optional Exe helpers without falling through to unrelated packages."""
 
+    bundle_root = getattr(sys, "_MEIPASS", None)
+    if bundle_root and (Path(bundle_root) / "release_payload").is_dir():
+        return Path(bundle_root) / "release_payload"
     script_path = Path(sys.argv[0]).resolve() if sys.argv and sys.argv[0] else None
     if script_path is not None and script_path.name.lower() in {
         "install_entry.py",
@@ -1295,50 +991,36 @@ def _resolve_desktop_collision_args(
 
 
 def _uninstall_existing_install(
-    project_dir: Path, *, preserve_user_data: bool
+    project_dir: Path, *, preserve_user_data: bool, confirmed_purge: bool = False
 ) -> dict[str, Any]:
-    project_dir = Path(project_dir).expanduser().resolve()
-    preserved_config_backup: Path | None = None
-    preserved_tempdir: tempfile.TemporaryDirectory[str] | None = None
-    config_dir = project_dir / ".supermedicine"
-    if preserve_user_data and config_dir.exists():
-        preserved_tempdir = tempfile.TemporaryDirectory(
-            prefix="supermedicine-preserve-"
-        )
-        preserved_config_backup = Path(preserved_tempdir.name) / ".supermedicine"
-        shutil.copytree(config_dir, preserved_config_backup)
+    # Preservation is enforced in place. Do not copy credentials and the entire
+    # research store to temporary storage just to uninstall program files.
     try:
         from uninstall_entry import uninstall
     except ImportError as exc:
         raise SystemExit(f"error: 卸载旧版本失败: uninstall_entry.py 不可用 ({exc})") from exc
-    try:
-        result = uninstall(
-            project_dir, force=True, preserve_user_data=preserve_user_data
-        )
-        if (
-            preserved_config_backup is not None
-            and preserved_config_backup.exists()
-            and not config_dir.exists()
-        ):
-            shutil.copytree(preserved_config_backup, config_dir)
-        if str(result.get("status", "")).startswith("removed-with-residuals"):
-            logger.warning("旧版本卸载存在残留，请查看上方 repair_suggestions。")
-        elif result.get("status") not in {"removed", "dry-run"}:
-            raise SystemExit(f"error: 卸载旧版本未完成: {result.get('status')}")
-        return result
-    finally:
-        if preserved_tempdir is not None:
-            preserved_tempdir.cleanup()
+    result = uninstall(
+        Path(project_dir).expanduser().resolve(),
+        force=preserve_user_data,
+        yes=confirmed_purge,
+        preserve_user_data=preserve_user_data,
+    )
+    if str(result.get("status", "")).startswith("removed-with-residuals"):
+        logger.warning("旧版本卸载存在残留，请查看上方 repair_suggestions。")
+    elif result.get("status") not in {"removed", "dry-run"}:
+        raise SystemExit(f"error: 卸载旧版本未完成: {result.get('status')}")
+    return result
 
 
 def _refresh_existing_project_config(project_dir: Path) -> None:
     """Refresh installer-owned metadata around an existing config without rewriting secrets."""
 
     project_dir = Path(project_dir).expanduser().resolve()
-    config_dir = project_dir / ".supermedicine"
-    config_dir.mkdir(parents=True, exist_ok=True)
-    (config_dir / "agents").mkdir(exist_ok=True)
-    (config_dir / "plugins").mkdir(exist_ok=True)
+    checked_target(project_dir, DEFAULT_POLICY_RELATIVE_PATH)
+    config_dir = checked_target(project_dir, CONFIG_RELATIVE).parent
+    config_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for name in ("agents", "plugins"):
+        checked_target(project_dir, CONFIG_RELATIVE.parent / name).mkdir(exist_ok=True)
     ensure_default_policy(project_dir, Path(__file__).resolve().parents[1])
 
 
@@ -1366,8 +1048,14 @@ def _enforce_existing_install_policy(
             raise SystemExit(
                 "error: --if-installed uninstall 需要显式选择 --preserve-user-data 或 --remove-user-data"
             )
+        if args.remove_user_data and not args.yes:
+            raise SystemExit(
+                "error: --remove-user-data 会删除全部工作区和本地数据，需要额外传入 --yes 确认"
+            )
         _uninstall_existing_install(
-            detection.project_dir, preserve_user_data=bool(args.preserve_user_data)
+            detection.project_dir,
+            preserve_user_data=bool(args.preserve_user_data),
+            confirmed_purge=bool(args.remove_user_data and args.yes),
         )
         return action
     if action == "update":
@@ -1387,9 +1075,9 @@ def _install_record_artifacts_from_results(
     artifacts: dict[str, Any] = {
         "created_paths": [".supermedicine"],
         "config_dirs": [".supermedicine"],
-        "user_data_paths": [".supermedicine"],
+        "user_data_paths": [".supermedicine", "workspaces"],
     }
-    if payload_result and payload_result.get("status") in {"copied", "dry-run"}:
+    if payload_result and payload_result.get("status") == "copied":
         artifacts["payload_dir"] = payload_result.get("target_dir")
         payload_files = payload_result.get("payload_files")
         if isinstance(payload_files, list):
@@ -1399,7 +1087,7 @@ def _install_record_artifacts_from_results(
     binaries = [
         result.get("target_path")
         for result in (exe_result, gui_exe_result)
-        if result and result.get("target_path")
+        if result and result.get("status") == "copied" and result.get("target_path")
     ]
     if binaries:
         artifacts["binaries"] = binaries
@@ -1507,7 +1195,12 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--remove-user-data",
         action="store_true",
-        help="配合 --if-installed uninstall 使用：卸载旧版本时删除记录的用户数据",
+        help="配合 --if-installed uninstall --yes 使用：删除工作区、配置和记录的用户数据",
+    )
+    parser.add_argument(
+        "--yes",
+        action="store_true",
+        help="确认 --if-installed uninstall --remove-user-data 的不可逆数据删除",
     )
     parser.add_argument(
         "--release-gui-exe",
@@ -1529,7 +1222,7 @@ def _run_scripted_installer(
             "--preserve-user-data and --remove-user-data are mutually exclusive"
         )
     if not (argv if argv is not None else sys.argv[1:]):
-        _run_interactive_installer(args)
+        _run_interactive_installer()
         return
     run_init = args.init or args.unified_install
     if args.unified_install and not args.release_exe:
@@ -1561,7 +1254,7 @@ def _run_scripted_installer(
         _align_release_exe_with_extracted_payload(args)
         _align_release_exe_with_extracted_payload(args, gui=True)
         if not run_init and not args.release_exe and not args.release_gui_exe:
-            if payload_result.get("status") != "dry-run":
+            if payload_result.get("status") == "copied":
                 write_install_record(
                     scripted_project_dir,
                     artifacts=_install_record_artifacts_from_results(
@@ -1635,7 +1328,7 @@ def _run_scripted_installer(
         if args.release_gui_exe:
             gui_exe_result = _release_exe_from_args(args, gui=True)
         results = [result for result in (exe_result, gui_exe_result) if result]
-        if any(result.get("status") != "dry-run" for result in results):
+        if any(result.get("status") == "copied" for result in [*results, payload_result] if result):
             write_install_record(
                 scripted_project_dir,
                 artifacts=_install_record_artifacts_from_results(

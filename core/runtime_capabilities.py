@@ -163,14 +163,22 @@ def validate_required_plugins(
     return RuntimeCapabilities(diagnostics=tuple(diagnostics))
 
 
-def required_runtime_snapshot(project_dir: Path) -> dict[str, Any]:
-    """Build the shared mandatory runtime health snapshot for every interface."""
-    from core.config_center import ConfigCenter, resolve_config_path
+def required_runtime_snapshot(
+    project_dir: Path,
+    *,
+    config_path: Path | None = None,
+    resource_root: Path | None = None,
+) -> dict[str, Any]:
+    """Check the same configuration and bundled plugin tree used for execution."""
+    from core.config_center import ConfigCenter
+    from core.runtime_paths import RuntimePaths
 
-    root = Path(project_dir).resolve()
-    config_path = resolve_config_path(root)
+    paths = RuntimePaths.resolve(project_root=project_dir, config_path=config_path)
+    config_path = paths.config_path
     config = ConfigCenter(config_path)
-    registry = PluginRegistry(root / "plugins", allow_package_fallback=True)
+    registry = PluginRegistry(
+        (resource_root or paths.resource_root) / "plugins", allow_package_fallback=False
+    )
     registry.discover()
     try:
         capabilities = validate_required_plugins(registry, config_path)

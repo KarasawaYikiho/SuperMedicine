@@ -109,6 +109,7 @@ def test_uninstall_removes_owned_artifacts_but_preserves_user_files(tmp_path):
     result = uninstall(tmp_path, force=True)
 
     assert result["status"] == "removed"
-    assert not (tmp_path / ".supermedicine").exists()
-    assert not (tmp_path / "workspaces").exists()
+    assert (tmp_path / ".supermedicine/config.yaml").is_file()
+    assert (tmp_path / "workspaces/demo/state.json").is_file()
+    assert not (tmp_path / "platform-targets/opencode/supermedicine.json").exists()
     assert user_file.exists()
