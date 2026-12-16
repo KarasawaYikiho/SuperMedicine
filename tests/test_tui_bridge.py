@@ -45,15 +45,6 @@ def _stream_forever(context: BridgeContext, _params: dict) -> None:
         context.raise_if_cancelled()
 
 
-def _late_stream(context: BridgeContext, _params: dict) -> None:
-    time.sleep(0.08)
-    context.emit("progress", {"value": 0.5})
-    context.emit("chunk", {"text": "late"})
-    while True:
-        time.sleep(0.01)
-        context.raise_if_cancelled()
-
-
 def _complete_stream(context: BridgeContext, params: dict) -> dict:
     context.emit("progress", {"value": 1})
     context.emit("chunk", {"text": "done"})
@@ -707,13 +698,20 @@ def test_real_bun_client_keeps_socket_after_late_abandoned_stream(
     bun = [bun_path]
     server = TUIBridgeServer(
         _application(tmp_path),
-        handlers={"test.late": _late_stream},
+        handlers={"test.late": _stream_forever},
         request_timeout=4,
     ).start()
     original_cancel = server._cancel
+    # Order the client timeout, both late frames and cancellation explicitly.
+    # A fixed sleep can kill the Windows spawn worker before it emits anything.
+    cancel_received = threading.Event()
+    late_frames_sent = threading.Event()
+    ordering_errors: list[str] = []
 
     def delayed_cancel(connection, request_id) -> None:
-        time.sleep(1.5)
+        cancel_received.set()
+        if not late_frames_sent.wait(6):
+            ordering_errors.append("late frames did not arrive before cancellation")
         original_cancel(connection, request_id)
 
     monkeypatch.setattr(server, "_cancel", delayed_cancel)
@@ -721,8 +719,13 @@ def test_real_bun_client_keeps_socket_after_late_abandoned_stream(
     original_send_event = server._send_event_bytes
 
     def record_event(active, payload) -> None:
-        emitted.append(json.loads(payload)["event"])
+        if not cancel_received.wait(3):
+            ordering_errors.append("client did not abandon the request before delivery")
+            return
         original_send_event(active, payload)
+        emitted.append(json.loads(payload)["event"])
+        if emitted == ["progress", "chunk"]:
+            late_frames_sent.set()
 
     monkeypatch.setattr(server, "_send_event_bytes", record_event)
     script = tmp_path / "late-bridge-client.mjs"
@@ -732,9 +735,10 @@ def test_real_bun_client_keeps_socket_after_late_abandoned_stream(
         "const env = process.env;\n"
         "const client = new BridgeClient(env.SUPERMEDICINE_TUI_BRIDGE_HOST, Number(env.SUPERMEDICINE_TUI_BRIDGE_PORT), env.SUPERMEDICINE_TUI_BRIDGE_TOKEN, 1048576, 10000);\n"
         "await client.connect();\n"
-        "if (await client.request('test.late', {}, undefined, 25).catch(error => error.code) !== 'client_timeout') throw new Error('client timeout missing');\n"
-        "await Bun.sleep(1800);\n"
+        "const leaked = [];\n"
+        "if (await client.request('test.late', {}, event => leaked.push(event), 25).catch(error => error.code) !== 'client_timeout') throw new Error('client timeout missing');\n"
         "if (!(await client.request('status')).ok) throw new Error('socket was not reusable');\n"
+        "if (leaked.length) throw new Error('abandoned request received a late callback');\n"
         "client.close();\n"
         "process.stdout.write('LATE_STREAM_OK\\n');\n",
         encoding="utf-8",
@@ -749,6 +753,7 @@ def test_real_bun_client_keeps_socket_after_late_abandoned_stream(
         )
         assert completed.returncode == 0, completed.stderr
         assert completed.stdout == "LATE_STREAM_OK\n"
+        assert not ordering_errors
         assert emitted == ["progress", "chunk"]
     finally:
         server.close()
