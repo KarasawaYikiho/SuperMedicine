@@ -7,6 +7,7 @@ Integration tests cover: Database → SessionManager → Kernel full pipeline.
 from __future__ import annotations
 
 import shutil
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -105,6 +106,21 @@ class TestDatabaseExecuteFetch:
 
 
 class TestDatabaseTransaction:
+    def test_failed_batch_never_commits_a_prefix_or_poison_next_write(self, database):
+        insert = "INSERT INTO users (id, username) VALUES (?, ?)"
+        with pytest.raises(sqlite3.IntegrityError):
+            database.executemany(insert, [("1", "first"), ("2", "first")])
+        assert database.fetchall("SELECT * FROM users") == []
+        with database.transaction():
+            database.execute(insert, ("0", "original"))
+            with pytest.raises(sqlite3.IntegrityError):
+                database.executemany(insert, [("3", "third"), ("4", "original")])
+            database.execute(insert, ("5", "last"))
+        with pytest.raises(sqlite3.IntegrityError):
+            database.execute(insert, ("5", "duplicate"))
+        with database.transaction():
+            assert database.fetchall("SELECT id FROM users ORDER BY id") == [{"id": "0"}, {"id": "5"}]
+
     """Tests for Database.transaction context manager."""
 
     def test_transaction_commits_on_success(self, database):

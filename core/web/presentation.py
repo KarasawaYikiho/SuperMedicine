@@ -19,6 +19,7 @@ _FAILURES = {
     "cancelled": ("cancelled", "操作已取消。"),
     "llm_configuration_error": ("llm_configuration_error", "请先配置可用的模型提供方。"),
     "llm_error": ("llm_error", "模型请求失败，请检查模型配置后重试。"),
+    "incomplete_response": ("incomplete_response", "回复中断或长度超限，请检查生成上限后重试。"),
     "harness_unavailable": ("harness_unavailable", "审计服务不可用，任务未完成。"),
     "runtime_invariant_error": ("runtime_invariant_error", "运行检查未通过，请先查看诊断。"),
     "empty_response": ("empty_response", "没有收到可显示的回答，请重试。"),
@@ -85,6 +86,9 @@ def public_chat_result(result: Any) -> dict[str, Any]:
         return _failure("failed")
     status = str(result.get("status") or "failed")
     if status != "success" or result.get("error"):
+        error = result.get("error")
+        if status == "llm_error" and isinstance(error, dict) and error.get("code") == "incomplete_response":
+            return _failure("incomplete_response")
         return _failure(status)
     output = result.get("output")
     metadata = result.get("metadata")

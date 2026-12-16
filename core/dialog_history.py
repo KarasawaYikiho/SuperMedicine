@@ -132,8 +132,7 @@ class DialogHistoryStore:
         path = self.history_path(workspace_id, session_id)
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a", encoding="utf-8", newline="\n") as handle:
-            handle.write(json.dumps(payload, ensure_ascii=False, sort_keys=True))
-            handle.write("\n")
+            handle.write(json.dumps(payload, ensure_ascii=False, sort_keys=True) + "\n")
         return history_event
 
     def load_events(

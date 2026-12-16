@@ -23,6 +23,49 @@ def test_required_plugins_are_discovered() -> None:
     assert {"rag-interface", "harness-core"} <= discovered
 
 
+def test_same_size_manifest_changes_and_returned_mutations_do_not_poison_cache(tmp_path):
+    plugins = tmp_path / "plugins"
+    registry = _copy_required_plugins(plugins)
+    registry.get_meta("rag-interface").provides.clear()
+    registry.discover()
+    assert validate_required_plugins(registry).healthy
+    manifest = plugins / "rag/plugin.yaml"
+    old = manifest.read_text(encoding="utf-8")
+    manifest.write_text(old.replace("rag.query", "rag.other"), encoding="utf-8")
+    registry.discover()
+    with pytest.raises(RuntimeInvariantError, match="actions"):
+        validate_required_plugins(registry)
+
+
+def test_runtime_status_detects_corruption_without_creating_storage(tmp_path):
+    from core.runtime_capabilities import required_runtime_snapshot
+
+    config = tmp_path / "state/config.yaml"
+    index = config.parent / "rag/local/documents.json"
+    assert required_runtime_snapshot(tmp_path, config_path=config)["rag"]["healthy"]
+    assert not config.parent.exists()
+    index.parent.mkdir(parents=True)
+    index.write_text("[", encoding="utf-8")
+    status = required_runtime_snapshot(tmp_path, config_path=config)
+    assert not status["rag"]["healthy"] and status["harness"]["healthy"]
+    assert status["diagnostics"][-1]["code"] == "rag_index_corrupt"
+    assert index.read_bytes() == b"["
+
+
+@pytest.mark.parametrize("limits", [
+    "min_score: true", "top_k: 0", "chunk_size: 4, chunk_overlap: 4", "max_context_chars: -1",
+])
+def test_invalid_rag_limits_are_visible_before_indexing(tmp_path, limits):
+    from core.runtime_capabilities import required_runtime_snapshot
+
+    config = tmp_path / "config.yaml"
+    config.write_text(f"rag: {{{limits}}}", encoding="utf-8")
+    status = required_runtime_snapshot(tmp_path, config_path=config)
+    assert not status["rag"]["healthy"] and status["harness"]["healthy"]
+    assert status["diagnostics"][-1]["code"] == "rag_config_invalid"
+    assert not (tmp_path / "rag").exists()
+
+
 def test_required_runtime_plugin_missing_fails_closed(tmp_path):
     registry = PluginRegistry(tmp_path / "plugins", allow_package_fallback=False)
     registry.discover()

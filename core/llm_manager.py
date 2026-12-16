@@ -7,7 +7,7 @@ from typing import Any
 
 from core.config_center import ConfigCenter
 from core.llm_client import LLMClient, TrackedLLMClient, create_llm_client
-from core.llm_providers.config import LLMProviderConfig
+from core.llm_providers.config import LLMProviderConfig, provider_options
 from permission.redaction import redact_sensitive
 from core.token_tracker import TokenTracker
 
@@ -67,14 +67,39 @@ class LLMConfigManager:
             self._config.config_path,
         )
 
-        config_values = dict(values)
-        config_values.setdefault("api_format", self._default_api_format(provider_name))
-        config_values.setdefault("provider", provider_name)
+        for key in ("base_url", "api_key", "api_key_env", "model", "api_format"):
+            if key in values and not isinstance(values[key], str):
+                return self._error("invalid_provider_options", f"{key} must be a string")
+        existing = self._config.get_llm_providers().get(provider_name, {})
+        # Retain omitted options for partial edits, but never carry existing
+        # credentials or headers over to a different endpoint.
+        if "base_url" in values and values["base_url"] != existing.get("base_url"):
+            existing = {}
+        config_values = {**existing, **values}
+        if values.get("api_key_env") and not values.get("api_key"):
+            config_values.pop("api_key", None)
+        if values.get("api_key") and not values.get("api_key_env"):
+            config_values.pop("api_key_env", None)
+        config_values.setdefault("api_format", config_values.get("format") or self._default_api_format(provider_name))
+        config_values["api_format"] = str(config_values["api_format"]).strip().lower()
+        config_values["provider"] = provider_name
+        try:
+            config_values.update(provider_options(config_values, config_values["api_format"]))
+        except ValueError as exc:
+            return self._error("invalid_provider_options", str(exc), provider=provider_name)
+        headers = config_values.get("headers", {})
+        if not isinstance(headers, dict) or any(
+            not isinstance(k, str) or not isinstance(v, str) for k, v in headers.items()
+        ):
+            return self._error("invalid_provider_options", "headers must map names to strings")
+        if set_current or provider_name == self._config.get_llm_runtime_provider_name():
+            error = self.validate_provider(provider_name, config_values)
+            if error:
+                return error
         self._config.set_llm_provider_config(provider_name, config_values)
         if set_current:
-            switch_result = self.switch_provider(provider_name, save=False)
-            if not switch_result["ok"]:
-                return switch_result
+            self._config.set_llm_current_provider(provider_name)
+            self._config.set_llm_last_provider(provider_name)
         if save:
             self._config.save()
         return {"ok": True, "provider": self.get_provider(provider_name, redacted=True)}
@@ -190,13 +215,14 @@ class LLMConfigManager:
                 provider=provider_name,
             )
 
-        self._config.set_llm_current_provider(provider_name)
         restored_last_provider = bool(
             last_provider
             and provider_name == last_provider
             and current_provider != provider_name
         )
-        if save or restored_last_provider:
+        if current_provider != provider_name:
+            self._config.set_llm_current_provider(provider_name)
+        if current_provider != provider_name and (save or restored_last_provider):
             self._config.save()
         return {"ok": True, "provider": self.get_provider(provider_name, redacted=True)}
 
@@ -207,6 +233,8 @@ class LLMConfigManager:
         provider_name = self._normalize_provider(provider)
         raw_values = dict(values or self._config.get_llm_provider_config(provider_name))
         config = LLMProviderConfig.from_mapping(provider_name, raw_values)
+        if config.option_error:
+            return self._error("invalid_provider_options", config.option_error, provider=provider_name)
         missing = config.missing_fields()
         if not missing:
             return None

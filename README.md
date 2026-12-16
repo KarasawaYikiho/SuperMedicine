@@ -93,22 +93,23 @@ The JavaScript runtime defaults to Bun. Advanced diagnosis may set
 
 ```bash
 supermedicine --help
-supermedicine init --provider openai --base-url https://api.openai.com/v1 \
-  --api-key "$OPENAI_API_KEY" --model gpt-4o-mini
+supermedicine llm add openai --base-url https://api.openai.com/v1 \
+  --api-key-env OPENAI_API_KEY --model gpt-4o-mini --set-current
 supermedicine workspace init --workspace demo
 supermedicine run "Summarize the evidence" --workspace demo
 supermedicine tui
 supermedicine web
 ```
 
-Provider configuration may also come from `SM_LLM_PROVIDER`,
-`SM_LLM_BASE_URL`, `SM_LLM_API_KEY`, `SM_LLM_MODEL`, or
-`.supermedicine/config.yaml`. Secret values are redacted from diagnostics and
-logs.
+Set `OPENAI_API_KEY` in the environment of the process before running this example.
+`--api-key-env` stores the variable name instead of the key. The installer and
+`supermedicine init` also accept `SM_LLM_PROVIDER`, `SM_LLM_BASE_URL`,
+`SM_LLM_API_KEY` and `SM_LLM_MODEL` as setup inputs. For runtime provider
+settings and generation limits, see [Getting started](docs/guides/getting-started.md).
 
-Permission modes are `strict`, `balanced`, and `permissive`; hard limits and
-explicit deny rules apply in every mode. Use `supermedicine permission`,
-`authorize`, and `revoke` to inspect or update policy.
+File access modes are `conservative`, `sandbox`, and `full`. Full access requires
+explicit confirmation. Use `supermedicine permission status` to inspect the
+current mode and `supermedicine permission --help` to see available commands.
 
 <a id="documentation"></a>
 ## Documentation

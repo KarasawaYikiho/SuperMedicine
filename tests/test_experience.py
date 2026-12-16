@@ -35,6 +35,40 @@ def _prepare_workspace(tmp_path, monkeypatch, *workspace_ids: str) -> None:
 # ═══ Experience Storage Tests ═══
 
 
+def test_independent_editors_and_appends_preserve_all_experiences(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    _prepare_workspace(tmp_path, monkeypatch)
+    store = ExperienceStore(tmp_path)
+    records = [store.store_confirmed_workspace_experience(
+        workspace_id="study-a", title=str(i), summary="before"
+    ) for i in range(4)]
+
+    def change(i):
+        editor = ExperienceStore(tmp_path)
+        if i < len(records):
+            editor.edit_experience(records[i].id, workspace_id="study-a", scope="workspace", summary="after")
+        else:
+            editor.store_confirmed_workspace_experience(workspace_id="study-a", title=str(i), summary="after")
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        list(pool.map(change, range(8)))
+    assert sorted((r.title, r.summary) for r in store.list_workspace_experiences("study-a")) == [
+        (str(i), "after") for i in range(8)
+    ]
+
+
+def test_failed_experience_rewrite_preserves_confirmed_file(tmp_path, monkeypatch):
+    _prepare_workspace(tmp_path, monkeypatch)
+    store = ExperienceStore(tmp_path)
+    record = store.store_confirmed_workspace_experience(workspace_id="study-a", title="A", summary="prior")
+    path = store.workspace_confirmed_path("study-a")
+    before = path.read_bytes()
+    with patch.object(Path, "replace", side_effect=OSError("write failed")), pytest.raises(OSError):
+        store.delete_experience(record.id, workspace_id="study-a", scope="workspace")
+    assert path.read_bytes() == before
+
+
 def test_experience_learning_enabled_by_default_constant():
     assert EXPERIENCE_LEARNING_ENABLED_BY_DEFAULT is True
 

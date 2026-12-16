@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-import yaml
-
+from core.config_center import ConfigCenter
 from core.plugin_registry import PluginRegistry
 
 
@@ -78,8 +78,14 @@ class RuntimeCapabilities:
         }
 
 
+@lru_cache(maxsize=16)
+def _validate_entry(source: str, filename: str) -> None:
+    """Reuse a successful syntax check only for byte-equivalent source."""
+    compile(source, filename, "exec")
+
+
 def validate_required_plugins(
-    registry: PluginRegistry, config_path: Path | None = None
+    registry: PluginRegistry, config_path: Path | None = None, *, config: ConfigCenter | None = None,
 ) -> RuntimeCapabilities:
     """Ensure mandatory plugin manifests, entries, and actions are available."""
     diagnostics = list(registry.diagnostics())
@@ -125,7 +131,7 @@ def validate_required_plugins(
                 {"plugin": plugin_name, "entry": meta.entry},
             )
         try:
-            compile(entry_path.read_text(encoding="utf-8"), str(entry_path), "exec")
+            _validate_entry(entry_path.read_text(encoding="utf-8"), str(entry_path))
         except (OSError, SyntaxError, UnicodeError) as exc:
             raise RuntimeInvariantError(
                 "required_plugin_import_error",
@@ -144,22 +150,23 @@ def validate_required_plugins(
                 f"Required runtime plugin actions are unavailable: {plugin_name}",
                 {"plugin": plugin_name, "actions": missing_actions},
             )
-    if config_path is not None and Path(config_path).is_file():
-        try:
-            config = yaml.safe_load(Path(config_path).read_text(encoding="utf-8")) or {}
-        except (OSError, UnicodeError, yaml.YAMLError):
-            config = {}
-        if isinstance(config, dict):
-            for section in ("harness", "rag"):
-                values = config.get(section)
-                if isinstance(values, dict) and values.get("enabled") is False:
-                    diagnostics.append(
-                        {
-                            "code": "invalid_disable_request",
-                            "plugin": section,
-                            "message": f"{section}.enabled=false is ignored",
-                        }
-                    )
+    if config is None and config_path is not None:
+        config = ConfigCenter(Path(config_path))
+    if config is not None:
+        if config.load_error:
+            raise RuntimeInvariantError(
+                "config_unreadable", "Cannot read runtime configuration; repair and retry.", {}
+            )
+        for section in ("harness", "rag"):
+            values = config.get(section)
+            if isinstance(values, dict) and values.get("enabled") is False:
+                diagnostics.append(
+                    {
+                        "code": "invalid_disable_request",
+                        "plugin": section,
+                        "message": f"{section}.enabled=false is ignored",
+                    }
+                )
     return RuntimeCapabilities(diagnostics=tuple(diagnostics))
 
 
@@ -168,20 +175,30 @@ def required_runtime_snapshot(
     *,
     config_path: Path | None = None,
     resource_root: Path | None = None,
+    config: ConfigCenter | None = None,
+    registry: PluginRegistry | None = None,
 ) -> dict[str, Any]:
     """Check the same configuration and bundled plugin tree used for execution."""
-    from core.config_center import ConfigCenter
     from core.runtime_paths import RuntimePaths
+    from plugins.rag.providers import LocalRAGProvider
 
     paths = RuntimePaths.resolve(project_root=project_dir, config_path=config_path)
     config_path = paths.config_path
-    config = ConfigCenter(config_path)
-    registry = PluginRegistry(
-        (resource_root or paths.resource_root) / "plugins", allow_package_fallback=False
-    )
-    registry.discover()
+    config = config or ConfigCenter(config_path)
+    if registry is None:
+        registry = PluginRegistry(
+            (resource_root or paths.resource_root) / "plugins", allow_package_fallback=False
+        )
+        registry.discover()
     try:
-        capabilities = validate_required_plugins(registry, config_path)
+        capabilities = validate_required_plugins(registry, config=config)
+        try:
+            agent_mode = "multi" if config.get_multi_agent_config()["enabled"] else "single"
+            config.get_agents_config()
+        except (ValueError, TypeError, OverflowError) as exc:
+            raise RuntimeInvariantError(
+                "agent_config_invalid", "Invalid agent configuration.", {}
+            ) from exc
     except RuntimeInvariantError as exc:
         return {
             "harness": {
@@ -198,11 +215,21 @@ def required_runtime_snapshot(
             "agents": {"mode": "single", "multi_available": True},
             "diagnostics": [exc.to_dict()],
         }
-    capabilities = replace(
-        capabilities,
-        agent_mode=(
-            "multi" if config.get_multi_agent_config()["enabled"] else "single"
-        ),
-        rag_index=str(config_path.parent / "rag" / "local"),
-    )
-    return capabilities.to_dict()
+    index = config_path.parent / "rag" / "local"
+    snapshot = replace(
+        capabilities, agent_mode=agent_mode, rag_index=str(index)
+    ).to_dict()
+    # A status request must not initialize storage or repair a malformed index.
+    try:
+        config.validated_rag_config()
+    except (ValueError, TypeError, OverflowError):
+        snapshot["rag"]["healthy"] = False
+        snapshot["diagnostics"].append({"code": "rag_config_invalid"})
+    try:
+        LocalRAGProvider.validate_existing_index(index)
+    except (OSError, TypeError, ValueError) as exc:
+        snapshot["rag"]["healthy"] = False
+        snapshot["diagnostics"].append({
+            "code": "rag_index_corrupt", "reason": type(exc).__name__,
+        })
+    return snapshot

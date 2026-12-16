@@ -5,6 +5,35 @@ import pytest
 from cli_entry import CLI
 
 
+def test_provider_display_keeps_numeric_limits_but_masks_actual_tokens(caplog):
+    from cli.commands.execution import _log_provider_result
+    item = {"max_tokens": 321, "token": "private-value", "api_key": "private-value"}
+    with caplog.at_level("INFO", logger="cli.commands.execution"):
+        for data in (item, {"provider": item}, {"providers": {"demo": item}}):
+            _log_provider_result(data)
+        _log_provider_result({"max_tokens": "private-value"})
+    assert caplog.text.count('"max_tokens": 321') == 3
+    assert "private-value" not in caplog.text
+
+
+def test_cli_provider_limits_and_nonzero_failure(tmp_path, monkeypatch):
+    from cli.parser import main
+    from core.config_center import ConfigCenter
+
+    path = tmp_path / "state/config.yaml"
+    monkeypatch.setenv("SM_CONFIG", str(path))
+    monkeypatch.setenv("SM_PROJECT_ROOT", str(tmp_path))
+    args = ["llm", "add", "demo", "--max-tokens", "120", "--temperature", "0"]
+    main(args + ["--top-p", "0.8"])
+    options = ConfigCenter(path).get_llm_provider_config("demo")
+    assert options["max_tokens"] == 120 and options["temperature"] == 0 and options["top_p"] == 0.8
+    before = path.read_bytes()
+    with pytest.raises(SystemExit) as rejected:
+        main(args + ["--timeout", "nan"])
+    assert rejected.value.code == 1
+    assert path.read_bytes() == before
+
+
 def test_cli_paper_delete_requires_id_and_preserves_source(tmp_path, monkeypatch):
     from cli.parser import main
 

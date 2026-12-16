@@ -239,6 +239,7 @@ class ApplicationLogManager:
         severity: str = "INFO",
         surface: str | None = None,
         module: str = "manual",
+        receipt_only: bool = False,
     ) -> dict[str, Any]:
         active = self._active_path()
         created_session = False
@@ -263,6 +264,8 @@ class ApplicationLogManager:
         session.write(severity, module, message, surface=surface)
         if created_session:
             session.stop(reason="normal")
+        if receipt_only:
+            return {"file": active.name}
         return self.show(active.name)
 
     def _paths(self) -> builtins.list[Path]:

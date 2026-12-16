@@ -6,7 +6,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Callable
 
-from core.config_center import ConfigCenter, resolve_config_path
+from core.config_center import ConfigCenter, ConfigConflictError, resolve_config_path
 from core.dialog_history import DialogHistoryPrivacyError, DialogHistoryStore
 from core.llm_manager import LLMConfigManager
 from core.workspace import WorkspaceError
@@ -42,6 +42,9 @@ class LLMService:
         api_key_env: str | None = None,
         model: str | None = None,
         timeout: float | None = None,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+        top_p: float | None = None,
         headers: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Build the persisted values for an LLM provider."""
@@ -54,6 +57,9 @@ class LLMService:
                 "api_key_env": api_key_env,
                 "model": model,
                 "timeout": timeout,
+                "temperature": temperature,
+                "max_tokens": max_tokens,
+                "top_p": top_p,
             }.items()
             if value is not None
         }
@@ -171,6 +177,11 @@ class LLMService:
     ) -> ServiceResult[dict[str, Any]]:
         try:
             raw = action()
+        except ConfigConflictError as exc:
+            self.config.reload()
+            return ServiceResult.failure(
+                "config_conflict", str(exc), request_id=request_id, meta=self._meta(operation)
+            )
         except Exception as exc:
             return ServiceResult.failure(
                 "internal_error",

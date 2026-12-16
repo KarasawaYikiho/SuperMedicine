@@ -24,7 +24,9 @@ def _dispatch_subcommand(command, handlers, parser, error_types=(ValueError,)):
         parser.print_help()
         return
     try:
-        handler()
+        result = handler()
+        if isinstance(result, dict) and result.get("ok") is False:
+            parser.exit(1)
     except error_types as exc:
         parser.error(str(exc))
 
@@ -592,6 +594,9 @@ def _add_llm_commands(subparsers):
         help="读取 API key 的环境变量名；可避免命令行明文 key",
     )
     llm_add_parser.add_argument("--model", type=str, default=None, help="默认模型")
+    llm_add_parser.add_argument("--max-tokens", type=int, help="生成长度上限，正整数")
+    llm_add_parser.add_argument("--temperature", type=float, help="采样温度，0–2，Anthropic 最高 1")
+    llm_add_parser.add_argument("--top-p", type=float, help="核采样概率，大于 0 且不超过 1")
     llm_add_parser.add_argument(
         "--timeout", type=float, default=None, help="请求超时秒数"
     )
@@ -1152,6 +1157,9 @@ def _dispatch_llm_command(args, cli, parsers) -> bool:
                 api_key_env=args.api_key_env,
                 model=args.model,
                 timeout=args.timeout,
+                temperature=args.temperature,
+                max_tokens=args.max_tokens,
+                top_p=args.top_p,
                 headers=_parse_llm_headers(args.header, args.headers_json),
                 set_current=args.set_current,
             ),

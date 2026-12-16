@@ -23,11 +23,8 @@ supermedicine diagnose
 
 ## 2. Configure an LLM Provider
 
-Prefer environment variables for keys:
-
-```bash
-set OPENAI_API_KEY=<OPENAI_API_KEY>
-```
+Set `OPENAI_API_KEY` in the environment before starting the application.
+Only the variable name is saved when you use `--api-key-env`.
 
 Add or switch providers with the CLI:
 
@@ -41,6 +38,26 @@ supermedicine llm add openai \
 
 supermedicine llm list
 ```
+
+To adjust an existing provider without re-entering credentials:
+
+```bash
+supermedicine llm add openai --timeout 60 --max-tokens 2048 --temperature 0.3
+supermedicine llm show openai
+```
+
+Timeout is in seconds and must be positive. The output limit is a positive
+integer; Responses requests send it as `max_output_tokens`. Temperature ranges
+from 0 to 2 (0 to 1 for Anthropic). Optional `--top-p` must be greater than
+0 and at most 1. Choose settings supported by your model. Omitted settings
+are retained for the same endpoint. When changing the base URL, supply the
+model and credential reference again. An interrupted or length-limited reply
+is not a completed answer.
+
+In OpenTUI, add a new provider in the LLM page with
+`add:demo https://api.example.com/v1 model DEMO_API_KEY max_tokens=2048 timeout=60`.
+Replace the example values first. The optional fields are `api_format`,
+`timeout`, `temperature`, `top_p` and `max_tokens`; never paste a secret here.
 
 ## 3. Create a Workspace
 

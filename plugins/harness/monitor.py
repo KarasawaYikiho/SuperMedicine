@@ -69,9 +69,19 @@ class CheckpointVerifier:
                 "final_state_success": False,
                 "warnings": scan.warnings,
             }
-        existing = {int(item["step"]) for item in scan.steps}
-        max_step = max(existing) if existing else 0
-        missing = [step for step in range(1, max_step + 1) if step not in existing]
+        # A sparse or damaged directory name must not allocate a list proportional
+        # to the largest step number. Keep exact counts and a bounded preview.
+        existing = sorted({int(item["step"]) for item in scan.steps if item["step"] > 0})
+        max_step = existing[-1] if existing else 0
+        missing_count = max_step - len(existing)
+        missing: list[int] = []
+        next_step = 1
+        for step in existing:
+            if len(missing) >= 1000:
+                break
+            if step > next_step:
+                missing.extend(range(next_step, min(step, next_step + 1000 - len(missing))))
+            next_step = step + 1
         invalid_codes = {"missing_status", "malformed_json", "non_object_json"}
         structurally_complete = (
             not missing
@@ -87,6 +97,8 @@ class CheckpointVerifier:
             "total_steps": len(scan.steps),
             "steps": scan.steps,
             "missing_steps": missing,
+            "missing_step_count": missing_count,
+            "missing_steps_truncated": len(missing) < missing_count,
             "complete": structurally_complete,
             "structurally_complete": structurally_complete,
             "final_state_success": final_state_success,

@@ -3,11 +3,41 @@
 from __future__ import annotations
 
 import os
+import sys
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 IS_POSIX = os.name == "posix"
+
+
+@contextmanager
+def exclusive_writer(lock_file: Path) -> Iterator[None]:
+    """Lock a stable sibling, not the data file whose inode is replaced."""
+    with lock_file.open("a+b") as handle:
+        if sys.platform == "win32":
+            import msvcrt
+
+            if not handle.tell():
+                handle.write(b"\0")
+                handle.flush()
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
 def atomic_write(path: Path, content: bytes) -> None:

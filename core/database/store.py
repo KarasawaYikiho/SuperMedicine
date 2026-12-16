@@ -139,13 +139,18 @@ class Database:
         """
         with self._lock:
             conn = self._get_connection()
-            if params:
-                cursor = conn.execute(sql, params)
-            else:
-                cursor = conn.execute(sql)
-            if not getattr(self._local, "transaction_depth", 0):
-                conn.commit()
-            return cursor
+            owned = not getattr(self._local, "transaction_depth", 0)
+            try:
+                cursor = conn.execute(sql, params or ())
+                if owned and conn.in_transaction:
+                    conn.commit()
+                return cursor
+            except BaseException:
+                # Do not leave an implicit transaction for the next caller
+                # (including a subsequent SELECT) to commit accidentally.
+                if owned and conn.in_transaction:
+                    conn.rollback()
+                raise
 
     def executemany(self, sql: str, params_list: list[tuple[Any, ...]]) -> sqlite3.Cursor:
         """Execute a SQL statement with multiple parameter sets.
@@ -157,12 +162,10 @@ class Database:
         Returns:
             Cursor object
         """
-        with self._lock:
-            conn = self._get_connection()
-            cursor = conn.executemany(sql, params_list)
-            if not getattr(self._local, "transaction_depth", 0):
-                conn.commit()
-            return cursor
+        # SQLite executes each row separately. A nested savepoint also keeps
+        # a caught mid-batch failure from committing the successful prefix.
+        with self.transaction() as conn:
+            return conn.executemany(sql, params_list)
 
     def fetchone(self, sql: str, params: tuple[Any, ...] | None = None) -> dict[str, Any] | None:
         """Execute SQL and return a single row as dict.

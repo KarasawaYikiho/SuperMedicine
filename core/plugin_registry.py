@@ -34,10 +34,12 @@ class PluginRegistry:
         plugins_dir = self._discovery_root()
         if plugins_dir is None:
             return []
-        plugin_manifests = set(plugins_dir.rglob("plugin.yaml"))
+        manifests = {path for path in plugins_dir.rglob("*.yaml")
+                     if path.name in {"plugin.yaml", "tool.yaml"}}
+        plugin_manifests = {path for path in manifests if path.name == "plugin.yaml"}
         tool_manifests = {
             path
-            for path in plugins_dir.rglob("tool.yaml")
+            for path in manifests - plugin_manifests
             if path.with_name("plugin.yaml") not in plugin_manifests
         }
         for yml in sorted(plugin_manifests | tool_manifests):

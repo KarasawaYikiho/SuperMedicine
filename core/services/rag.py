@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import math
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -136,13 +135,11 @@ class RAGService:
         self, query: str, workspace_path: Path | None = None, *,
         local_only: bool = False, agent_id: str | None = None,
     ) -> RAGContext:
-        settings = self._config.get_rag_config()
         try:
-            top_k = int(str(settings["top_k"]))
-            minimum = float(settings["min_score"])
-            remaining = int(str(settings["max_context_chars"]))
-            if top_k < 1 or remaining < 0 or not math.isfinite(minimum) or minimum < 0:
-                raise ValueError("Invalid RAG ranking limits")
+            settings = self._config.validated_rag_config()
+            top_k = settings["top_k"]
+            minimum = settings["min_score"]
+            remaining = settings["max_context_chars"]
         except (TypeError, ValueError, OverflowError) as exc:
             raise RuntimeInvariantError(
                 "rag_config_invalid", "Invalid retrieval limits; generation was blocked.",

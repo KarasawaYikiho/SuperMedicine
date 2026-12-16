@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from dataclasses import replace
 from pathlib import Path
+from threading import RLock
 from uuid import uuid4
 from typing import Any, Callable, cast
 
@@ -68,6 +69,7 @@ class Kernel:
             config_path = resolve_config_path()
 
         self._config_path = config_path or Path(".supermedicine/config.yaml")
+        self._task_lock = RLock()
         self._project_root = (
             Path(project_root).resolve()
             if project_root is not None
@@ -90,7 +92,7 @@ class Kernel:
         )
         self._plugin_registry.discover()
         self._runtime_capabilities = validate_required_plugins(
-            self._plugin_registry, self._config_path
+            self._plugin_registry, config=self._config
         )
         self._session_manager = SessionManager()
         self._checkpoint_manager = CheckpointManager(
@@ -143,16 +145,17 @@ class Kernel:
 
         # P0 权限引擎集成
         audit_log_path = self._policies_dir / "audit.jsonl"
-        self._permission_engine = PermissionEngine(
-            self._policies_dir,
-            audit_log_path,
-        )
-        self._rag_service = RAGService(
-            self._config,
-            self._config_path,
-            project_root=self._project_root,
-            permission_engine=self._permission_engine,
-        )
+        try:
+            self._permission_engine = PermissionEngine(self._policies_dir, audit_log_path)
+            self._rag_service = RAGService(
+                self._config,
+                self._config_path,
+                project_root=self._project_root,
+                permission_engine=self._permission_engine,
+            )
+        except BaseException:
+            self.close()
+            raise
 
     def _ensure_canonical_default_policy(self) -> None:
         """Create the canonical default policy for normal project policy dirs.
@@ -174,11 +177,13 @@ class Kernel:
 
     def _refresh_runtime_capabilities(self) -> None:
         """Attach config-derived state to the validated shared health snapshot."""
-        agent_mode = (
-            "multi"
-            if self._config.get_multi_agent_config()["enabled"]
-            else "single"
-        )
+        try:
+            self._config.get_agents_config()
+            agent_mode = "multi" if self._config.get_multi_agent_config()["enabled"] else "single"
+        except (ValueError, TypeError, OverflowError) as exc:
+            raise RuntimeInvariantError(
+                "agent_config_invalid", "Invalid agent configuration.", {}
+            ) from exc
         rag_index = str(self._config_path.parent / "rag" / "local")
         self._runtime_capabilities = replace(
             self._runtime_capabilities,
@@ -364,12 +369,10 @@ class Kernel:
 
     def close(self) -> None:
         """Close database connection and release resources."""
-        if self._database is not None:
-            try:
+        with self._task_lock:
+            if self._database is not None:
                 self._database.disconnect()
-            except Exception:
-                pass
-            self._database = None
+                self._database = None
 
     def save_agent_state(self, agent_id: str, state: dict[str, Any]) -> None:
         """Persist agent runtime state to the database.
@@ -420,11 +423,10 @@ class Kernel:
         recoverable: bool | None = None,
         not_recoverable_reason: str | None = None,
     ) -> None:
-        latest = self._checkpoint_manager.get_latest_step(task_id) or 0
         checkpoint_state = "running" if state in {"completed", "failed"} else state
         self._checkpoint_manager.save(
             task_id=task_id,
-            step=latest + 1,
+            step=self._checkpoint_manager.next_step(task_id),
             state=checkpoint_state,
             status=state,
             agent_id=agent_id,
@@ -452,10 +454,31 @@ class Kernel:
         use_agent_chain: bool | None = None,
     ) -> dict[str, Any]:
         """Execute every task inside the mandatory Harness lifecycle."""
+        # One kernel owns one mutable configuration, registry and repository.
+        # HTTP and WebSocket workers must not swap them during another run.
+        with self._task_lock:
+            return self._execute_run(
+                task, plugin_name, action, params, agent_id, progress_callback, use_agent_chain
+            )
+
+    def _execute_run(
+        self,
+        task: str,
+        plugin_name: str | None,
+        action: str | None,
+        params: dict[str, Any] | None,
+        agent_id: str,
+        progress_callback: Callable[[dict[str, Any]], None] | None,
+        use_agent_chain: bool | None,
+    ) -> dict[str, Any]:
         self._config.reload()
         if plugin_name is None and action is None:
             plugin_name, action = select_plugin_action(task, params)
-        configured_multi_agent = self._config.get_multi_agent_config()["enabled"]
+        try:
+            configured_multi_agent = self._config.get_multi_agent_config()["enabled"]
+        except (ValueError, TypeError, OverflowError):
+            # Validation inside Harness will record a structured failure.
+            configured_multi_agent = False
         resolved_agent_mode = plugin_name is None and action is None and (
             configured_multi_agent
             if use_agent_chain is None
@@ -639,12 +662,9 @@ class Kernel:
         multi-agent pipeline (alpha → beta → gamma) coordinated by delta,
         rather than executing a single agent directly.
         """
-        # Reload config from disk to pick up changes made by TUI/CLI
-        # (e.g. permission mode switch via PermissionScreenController).
-        self._config.reload()
         self._plugin_registry.discover()
         self._runtime_capabilities = validate_required_plugins(
-            self._plugin_registry, self._config_path
+            self._plugin_registry, config=self._config
         )
         self._refresh_runtime_capabilities()
 
@@ -840,7 +860,12 @@ class Kernel:
         if selected_plugin == "rag-interface":
             params = self._rag_service.local_plugin_params(params, workspace_path)
             if selected_action == "rag.query" and "top_k" not in params:
-                params["top_k"] = self._config.get_rag_config()["top_k"]
+                try:
+                    params["top_k"] = self._config.validated_rag_config()["top_k"]
+                except (TypeError, ValueError, OverflowError) as exc:
+                    raise RuntimeInvariantError(
+                        "rag_config_invalid", "Invalid retrieval limits.", {}
+                    ) from exc
             if scope and selected_action == "rag.query":
                 provider = str(params.get("provider") or params.get("provider_type") or "local")
                 if provider.lower() not in {"local", "local-tfidf"}:
@@ -1127,8 +1152,6 @@ class Kernel:
         rag_context: RAGContext | None = None,
     ) -> dict[str, Any]:
         """Execute an unmatched natural-language task through the configured LLM."""
-        # Ensure config is fresh before building LLM messages with permission context.
-        self._config.reload()
         if rag_context is None:
             rag_context = self._rag_service.retrieve(task, workspace_path, agent_id=agent_id)
         return _execute_llm_chat_fn(

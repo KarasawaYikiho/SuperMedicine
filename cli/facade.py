@@ -217,16 +217,19 @@ class CLI:
 
     def status(self) -> None:
         """显示项目状态"""
+        from core.config_center import ConfigCenter
         from core.runtime_capabilities import required_runtime_snapshot
 
         from core import PUBLIC_VERSION
 
         logger.info("SuperMedicine %s", PUBLIC_VERSION)
         logger.info("=" * 40)
+        config = ConfigCenter(self.paths.config_path)
         runtime = required_runtime_snapshot(
             self.paths.project_root,
             config_path=self.paths.config_path,
             resource_root=self.paths.resource_root,
+            config=config,
         )
         logger.info(
             "[RUNTIME] Harness %s | RAG %s | Agents %s",
@@ -237,21 +240,15 @@ class CLI:
 
         # 检查配置
         config_path = self.paths.config_path
-        if config_path.is_file():
-            from core.config_center import ConfigCenter
-
+        if config.load_error:
+            logger.info("[FAIL] 配置读取异常，请修复配置后重试")
+        elif config_path.is_file():
             logger.info("[OK] 项目配置已初始化")
-            config = ConfigCenter(config_path)
             logger.info(
                 "[OK] 权限模式: %s (%s)",
                 config.get_permission_mode_label(),
                 config.get_file_access_config().get("mode"),
             )
-            if config.diagnostics().get("load_error"):
-                logger.info(
-                    "[WARN] 配置读取异常，已使用安全默认值: %s",
-                    config.diagnostics().get("load_error"),
-                )
         else:
             logger.info("[FAIL] 项目配置未初始化 (运行 'supermedicine init')")
 

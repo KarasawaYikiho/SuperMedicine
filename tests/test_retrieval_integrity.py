@@ -16,6 +16,7 @@ from core.kernel.citations import review_citations
 from core.kernel.plugins import select_plugin_action
 from core.llm_client import LLMClient
 from core.paper_import import PaperImporter
+from core.paper_import.contracts import PaperMetadataError
 from core.services.rag import RAGService
 from core.services.research import PaperRAGService
 from core.workspace import WorkspaceManager
@@ -79,6 +80,18 @@ def test_wrong_shape_index_is_not_overwritten(tmp_path, invalid):
     with pytest.raises(ValueError):
         provider.add_document("new fixture")
     assert index.read_text(encoding="utf-8") == invalid
+
+
+def test_bad_paper_metadata_cannot_leave_an_orphan_copy(tmp_path):
+    manager = WorkspaceManager(tmp_path)
+    workspace = manager.initialize_workspace("research")
+    source = tmp_path / "fixture.txt"
+    source.write_text("example", encoding="utf-8")
+    importer = PaperImporter(manager)
+    with pytest.raises(PaperMetadataError):
+        importer.import_file(workspace.id, source, {"tags": "not a list"})
+    assert not list((workspace.path / "papers" / "originals").iterdir())
+    assert importer.list_papers(workspace.id) == []
 
 
 def test_reimport_repairs_failed_index_from_original_without_replacing_curated_metadata(
@@ -184,6 +197,22 @@ def test_batch_seed_is_atomic_and_preserves_first_equal_score_hits(tmp_path, mon
     assert writer.call_count == 1
     assert [hit["id"] for hit in provider.query("quasar", 2)["items"]] == ["0", "1"]
     assert len(provider.query("quasar", 100)["items"]) == len(docs)
+
+
+@pytest.mark.parametrize(("text", "code"), [
+    ("rag: [", "config_unreadable"),
+    ("agents: {max_retries: -1}", "agent_config_invalid"),
+    ("agents: {mode: unknown}", "agent_config_invalid"),
+])
+def test_config_reload_failure_is_finalized_and_recoverable_after_repair(kernel, text, code):
+    path = kernel.config.config_path
+    original = path.read_bytes()
+    path.write_text(text, encoding="utf-8")
+    result = kernel.execute_task("quasar")
+    assert result["error"]["code"] == code
+    assert result["metadata"]["harness"]["finalized"]
+    path.write_bytes(original)
+    assert kernel.execute_task("Use only workspace evidence about quasar")["status"] == "success"
 
 
 def test_invalid_ranking_and_agent_budget_stop_before_generation(kernel):

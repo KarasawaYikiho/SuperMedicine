@@ -416,11 +416,23 @@
                 </div>
                 <div class="form-group">
                     <label for="llm-api-key">API 密钥（可选，将由后端按安全策略处理）</label>
-                    <input type="text" id="llm-api-key" placeholder="不建议在共享环境填写明文密钥">
+                    <input type="password" id="llm-api-key" autocomplete="off" placeholder="建议改用环境变量名">
                 </div>
                 <div class="form-group">
                     <label for="llm-timeout">超时秒数（可选）</label>
                     <input type="text" id="llm-timeout" placeholder="例如 60">
+                </div>
+                <div class="form-group">
+                    <label for="llm-max-tokens">最大生成 Token 数（可选）</label>
+                    <input type="text" inputmode="numeric" id="llm-max-tokens" placeholder="正整数，例如 4096">
+                </div>
+                <div class="form-group">
+                    <label for="llm-temperature">采样温度（可选）</label>
+                    <input type="text" inputmode="decimal" id="llm-temperature" placeholder="0–2，Anthropic 最高 1">
+                </div>
+                <div class="form-group">
+                    <label for="llm-top-p">Top P（可选）</label>
+                    <input type="text" inputmode="decimal" id="llm-top-p" placeholder="大于 0 且不超过 1">
                 </div>
                 <div class="form-group">
                     <label>

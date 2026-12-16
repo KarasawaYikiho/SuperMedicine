@@ -238,7 +238,7 @@ def _records_from_params(params: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _top_k(value: Any) -> int:
-    top_k = int(value)
+    top_k = int(str(value))
     if top_k < 1:
         raise ValueError("top_k must be >= 1")
     return top_k

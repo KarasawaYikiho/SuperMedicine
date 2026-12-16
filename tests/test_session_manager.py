@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from core.session_manager import SessionManager, Session
 
 
@@ -67,6 +69,11 @@ class TestSessionManager:
 class TestSessionTTL:
     """测试会话 TTL 超时"""
 
+    @pytest.mark.parametrize("ttl", [-1, float("nan"), float("inf"), True])
+    def test_invalid_ttl_rejected(self, ttl):
+        with pytest.raises(ValueError, match="ttl_seconds"):
+            SessionManager(ttl_seconds=ttl)
+
     def test_ttl_cleanup_expired(self, monkeypatch):
         """验证 TTL 过期清理"""
         from datetime import datetime, timezone, timedelta
@@ -109,9 +116,11 @@ class TestSessionTTL:
             session.created_at -= timedelta(seconds=120)
             db.execute(
                 "UPDATE sessions SET created_at = ? WHERE id = ?",
-                (session.created_at.isoformat(), session.session_id),
+                (session.created_at.replace(tzinfo=None).isoformat(), session.session_id),
             )
             assert manager.get(session.session_id) is None
+            with pytest.raises(ValueError, match="expired"):
+                session.set("late", "edit")
             assert manager.get(session.session_id) is None
             assert SessionManager(db=db).get(session.session_id) is not None
 

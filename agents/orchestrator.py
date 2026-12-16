@@ -143,9 +143,7 @@ class Orchestrator:
 
     def _next_step(self, task_id: str) -> int:
         current = self._task_steps.get(task_id)
-        if current is None:
-            current = self.checkpoint_manager.get_latest_step(task_id) or 0
-        current += 1
+        current = self.checkpoint_manager.next_step(task_id) if current is None else current + 1
         self._task_steps[task_id] = current
         return current
 

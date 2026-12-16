@@ -13,6 +13,7 @@ from typing import Any, Generator, Iterable
 from core.llm_client import LLMClient
 from core.llm_providers.config import (
     LLMProviderConfig,
+    provider_options,
     sanitize_error_message,
     sanitized_headers,
 )
@@ -47,6 +48,15 @@ class ConfiguredLLMClient(LLMClient):
     def model(self) -> str:
         return self.config.model
 
+    def _request_options(self, overrides: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+        """Apply the same constraints to stored defaults and one-off overrides."""
+        options = {**self.config.generation, **{k: v for k, v in overrides.items() if v is not None}}
+        api_format = str(options.pop("api_format", self.config.api_format)).strip().lower()
+        if api_format in {"openai_responses", "responses"} and "max_output_tokens" in options:
+            options["max_tokens"] = options.pop("max_output_tokens")
+        options.update(provider_options(options, api_format))
+        return api_format, options
+
     def chat(self, messages: list[dict[str, str]], **kwargs: Any) -> dict[str, Any]:
         validation_error = self.config.validation_error()
         if validation_error:
@@ -67,7 +77,10 @@ class ConfiguredLLMClient(LLMClient):
                 "LLM request requires at least one non-empty message with role and content",
             )
 
-        api_format = kwargs.pop("api_format", self.config.api_format).lower()
+        try:
+            api_format, kwargs = self._request_options(kwargs)
+        except ValueError as exc:
+            return self.config.error("invalid_provider_options", str(exc))
         if api_format == "anthropic":
             return self._anthropic_request(messages, **kwargs)
         if api_format in {"openai_responses", "responses"}:
@@ -110,7 +123,11 @@ class ConfiguredLLMClient(LLMClient):
             )
             return
 
-        api_format = kwargs.pop("api_format", self.config.api_format).lower()
+        try:
+            api_format, kwargs = self._request_options(kwargs)
+        except ValueError as exc:
+            yield self.config.error("invalid_provider_options", str(exc))
+            return
         if api_format == "anthropic":
             yield from self._anthropic_stream_request(messages, **kwargs)
         elif api_format in {"openai_responses", "responses"}:
@@ -146,7 +163,7 @@ class ConfiguredLLMClient(LLMClient):
             "Content-Type": "application/json",
             **self.config.headers,
         }
-        response = self._post_json(OPENAI_CHAT_COMPLETIONS_PATH, payload, headers)
+        response = self._post_json(OPENAI_CHAT_COMPLETIONS_PATH, payload, headers, timeout=kwargs.get("timeout"))
         if "error" in response:
             return response
         return self._parse_openai_chat_response(response)
@@ -184,28 +201,38 @@ class ConfiguredLLMClient(LLMClient):
         }
         model = self.config.model
         usage: dict[str, Any] = {}
-        for chunk in self._post_json_stream(OPENAI_CHAT_COMPLETIONS_PATH, payload, headers):
+        finish_reason = ""
+        for chunk in self._post_json_stream(OPENAI_CHAT_COMPLETIONS_PATH, payload, headers, timeout=kwargs.get("timeout")):
             if "error" in chunk:
                 yield chunk
                 return
             model = chunk.get("model", model)
             chunk_usage = chunk.get("usage")
-            if chunk_usage:
+            if isinstance(chunk_usage, dict) and chunk_usage:
                 usage = chunk_usage
             choices = chunk.get("choices") or []
+            if not isinstance(choices, list) or not all(isinstance(choice, dict) for choice in choices):
+                yield self.config.error("invalid_response", "Invalid streaming choices")
+                return
             for choice in choices:
                 delta = choice.get("delta") or {}
-                content = delta.get("content") or ""
+                if not isinstance(delta, dict):
+                    yield self.config.error("invalid_response", "Invalid streaming delta")
+                    return
+                content = self._content_to_text(delta.get("content"))
                 if content:
                     yield {"delta": content, "model": model, "usage": usage}
                 finish = choice.get("finish_reason")
                 if finish:
-                    yield {
-                        "delta": "",
-                        "model": model,
-                        "usage": usage,
-                        "finish_reason": finish,
-                    }
+                    if not isinstance(finish, str):
+                        yield self.config.error("invalid_response", "Invalid streaming finish reason")
+                        return
+                    finish_reason = finish
+        # A usage-only frame (empty choices) can follow the finish frame.
+        if not finish_reason or finish_reason in {"length", "content_filter"}:
+            yield self.config.error("incomplete_response", "Incomplete chat response")
+            return
+        yield {"delta": "", "model": model, "usage": usage, "finish_reason": finish_reason}
 
     def _openai_responses_request(
         self, messages: list[dict[str, str]], **kwargs: Any
@@ -231,7 +258,7 @@ class ConfiguredLLMClient(LLMClient):
             "Content-Type": "application/json",
             **self.config.headers,
         }
-        response = self._post_json(OPENAI_RESPONSES_PATH, payload, headers)
+        response = self._post_json(OPENAI_RESPONSES_PATH, payload, headers, timeout=kwargs.get("timeout"))
         if "error" in response:
             return response
         return self._parse_openai_responses_response(response)
@@ -264,29 +291,50 @@ class ConfiguredLLMClient(LLMClient):
         }
         model = self.config.model
         usage: dict[str, Any] = {}
-        for chunk in self._post_json_stream(OPENAI_RESPONSES_PATH, payload, headers):
+        emitted = False
+        for chunk in self._post_json_stream(OPENAI_RESPONSES_PATH, payload, headers, timeout=kwargs.get("timeout")):
             if "error" in chunk:
                 yield chunk
                 return
             event_type = chunk.get("type", "")
+            if event_type in ("response.failed", "response.incomplete", "response.cancelled"):
+                yield self.config.error("incomplete_response", "Response did not complete")
+                return
             if event_type == "response.output_text.delta":
                 text = chunk.get("delta") or ""
+                if not isinstance(text, str):
+                    yield self.config.error("invalid_response", "Invalid streaming text")
+                    return
                 if text:
+                    emitted = True
                     yield {"delta": text, "model": model, "usage": usage}
             elif event_type == "response.completed":
-                resp = chunk.get("response") or {}
+                resp = chunk.get("response")
+                if not isinstance(resp, dict) or resp.get("status", "completed") != "completed":
+                    yield self.config.error("incomplete_response", "Response did not complete")
+                    return
                 model = resp.get("model", model)
                 usage = resp.get("usage") or usage
+                if not emitted:
+                    parsed = self._parse_openai_responses_response(resp)
+                    if "error" in parsed:
+                        yield parsed
+                        return
+                    yield {"delta": parsed["content"], "model": model, "usage": usage}
                 yield {
                     "delta": "",
                     "model": model,
                     "usage": usage,
                     "finish_reason": "stop",
                 }
+                return
+        yield self.config.error("incomplete_response", "Missing response completion event")
 
     def _parse_openai_chat_response(self, response: dict[str, Any]) -> dict[str, Any]:
         choices = response.get("choices") or [{}]
         choice = choices[0] if isinstance(choices, list) and choices else {}
+        if isinstance(choice, dict) and choice.get("finish_reason") in ("length", "content_filter"):
+            return self.config.error("incomplete_response", "Incomplete chat response")
         message = choice.get("message", {}) if isinstance(choice, dict) else {}
         content = (
             self._content_to_text(message.get("content", ""))
@@ -306,19 +354,20 @@ class ConfiguredLLMClient(LLMClient):
     def _parse_openai_responses_response(
         self, response: dict[str, Any]
     ) -> dict[str, Any]:
+        if response.get("status", "completed") != "completed":
+            return self.config.error("incomplete_response", "Response did not complete")
         content = response.get("output_text")
         if not content:
             parts: list[str] = []
-            for item in response.get("output", []) or []:
+            output = response.get("output") or []
+            if not isinstance(output, list):
+                return self._invalid_response("Invalid response output", response)
+            for item in output:
                 if not isinstance(item, dict):
                     continue
-                for block in item.get("content", []) or []:
-                    if isinstance(block, dict):
-                        parts.append(
-                            str(block.get("text") or block.get("content") or "")
-                        )
+                parts.append(self._content_to_text(item.get("content")))
             content = "".join(parts)
-        if not content:
+        if not isinstance(content, str) or not content:
             return self._invalid_response(
                 "OpenAI responses response did not contain output text", response
             )
@@ -354,9 +403,11 @@ class ConfiguredLLMClient(LLMClient):
             "Content-Type": "application/json",
             **self.config.headers,
         }
-        response = self._post_json(ANTHROPIC_MESSAGES_PATH, payload, headers)
+        response = self._post_json(ANTHROPIC_MESSAGES_PATH, payload, headers, timeout=kwargs.get("timeout"))
         if "error" in response:
             return response
+        if response.get("stop_reason") == "max_tokens":
+            return self.config.error("incomplete_response", "Response reached max_tokens")
         content = self._content_to_text(response.get("content", []))
         if not content:
             return self._invalid_response(
@@ -399,38 +450,55 @@ class ConfiguredLLMClient(LLMClient):
         model = self.config.model
         usage: dict[str, Any] = {}
         finish_reason = "stop"
-        for chunk in self._post_json_stream(ANTHROPIC_MESSAGES_PATH, payload, headers):
+        for chunk in self._post_json_stream(ANTHROPIC_MESSAGES_PATH, payload, headers, timeout=kwargs.get("timeout")):
             if "error" in chunk:
                 yield chunk
                 return
             event_type = chunk.get("type", "")
             if event_type == "message_start":
                 msg = chunk.get("message") or {}
+                if not isinstance(msg, dict):
+                    yield self.config.error("invalid_response", "Invalid message start")
+                    return
                 model = msg.get("model", model)
-                usage = msg.get("usage") or usage
+                if isinstance(msg.get("usage"), dict):
+                    usage = dict(msg["usage"])
             elif event_type == "content_block_delta":
                 delta = chunk.get("delta") or {}
+                if not isinstance(delta, dict) or not isinstance(delta.get("text", ""), str):
+                    yield self.config.error("invalid_response", "Invalid streaming delta")
+                    return
                 text = delta.get("text") or ""
                 if text:
                     yield {"delta": text, "model": model, "usage": usage}
             elif event_type == "message_delta":
                 delta = chunk.get("delta") or {}
+                if not isinstance(delta, dict):
+                    yield self.config.error("invalid_response", "Invalid message delta")
+                    return
                 usage_update = chunk.get("usage") or {}
-                usage.update(usage_update)
+                if isinstance(usage_update, dict):
+                    usage = {**usage, **usage_update}
                 stop_reason = delta.get("stop_reason")
                 if stop_reason:
                     finish_reason = stop_reason
             elif event_type == "message_stop":
+                if finish_reason == "max_tokens":
+                    yield self.config.error("incomplete_response", "Response reached max_tokens")
+                    return
                 yield {
                     "delta": "",
                     "model": model,
                     "usage": usage,
                     "finish_reason": finish_reason,
                 }
+                return
+        yield self.config.error("incomplete_response", "Missing message completion event")
 
     def _post_json(
-        self, path: str, payload: dict[str, Any], headers: dict[str, str]
+        self, path: str, payload: dict[str, Any], headers: dict[str, str], *, timeout: float | None = None
     ) -> dict[str, Any]:
+        timeout = self.config.timeout if timeout is None else timeout
         try:
             url = self._provider_url(path)
         except UnsafeProviderURL as exc:
@@ -448,14 +516,14 @@ class ConfiguredLLMClient(LLMClient):
             self.config.api_format,
             self.config.model,
             safe_url,
-            self.config.timeout,
+            timeout,
             sanitized_headers(headers),
             len(payload.get("messages") or payload.get("input") or []),
         )
         try:
             data = json.dumps(payload).encode("utf-8")
             req = urllib.request.Request(url, data=data, headers=headers, method="POST")
-            with urllib.request.urlopen(req, timeout=self.config.timeout) as resp:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
                 raw_bytes = self._read_limited_response(resp)
                 if raw_bytes is None:
                     return self.config.error(
@@ -473,6 +541,10 @@ class ConfiguredLLMClient(LLMClient):
                         "invalid_response",
                         "LLM provider returned non-object JSON response",
                     )
+                if parsed.get("error"):
+                    message = self._extract_error_message(parsed) or "Provider request failed"
+                    return self.config.error("provider_error", message)
+                parsed.pop("error", None)
                 logger.info(
                     "LLM request completed: provider=%s model=%s",
                     self.config.provider,
@@ -486,11 +558,11 @@ class ConfiguredLLMClient(LLMClient):
                 "LLM request timed out: provider=%s url=%s timeout=%s",
                 self.config.provider,
                 safe_url,
-                self.config.timeout,
+                timeout,
             )
             return self.config.error(
                 "timeout",
-                f"LLM provider request timed out after {self.config.timeout} seconds: {exc}",
+                f"LLM provider request timed out after {timeout} seconds: {exc}",
             )
         except urllib.error.URLError as exc:
             reason = sanitize_error_message(
@@ -525,8 +597,36 @@ class ConfiguredLLMClient(LLMClient):
             )
             return self.config.error("request_error", message)
 
+    @staticmethod
+    def _stream_events(response: Any) -> Generator[str, None, None]:
+        """Bound the complete stream and join multi-line SSE data fields."""
+        remaining = MAX_PROVIDER_RESPONSE_BYTES
+        fields: list[str] = []
+        readline = getattr(response, "readline", None)
+        lines = iter(lambda: readline(remaining + 1), b"") if callable(readline) else iter(response)
+        for raw_line in lines:
+            if not isinstance(raw_line, bytes):
+                raise ValueError("Expected a byte stream")
+            remaining -= len(raw_line)
+            if remaining < 0:
+                raise ValueError("Provider stream exceeded maximum supported size")
+            line = raw_line.decode("utf-8").rstrip("\r\n")
+            if line.startswith("data:"):
+                value = line[5:].lstrip()
+                if value == "[DONE]":
+                    if fields:
+                        yield "\n".join(fields)
+                    yield value
+                    return
+                fields.append(value)
+            elif not line and fields:
+                yield "\n".join(fields)
+                fields.clear()
+        if fields:
+            yield "\n".join(fields)
+
     def _post_json_stream(
-        self, path: str, payload: dict[str, Any], headers: dict[str, str]
+        self, path: str, payload: dict[str, Any], headers: dict[str, str], *, timeout: float | None = None
     ) -> Generator[dict[str, Any], None, None]:
         """发送流式 POST 请求并从 SSE data 行中 yield 解析后的 JSON 对象。
 
@@ -535,6 +635,7 @@ class ConfiguredLLMClient(LLMClient):
         - ``data: <json>`` 行
         - ``data: [DONE]`` 表示流结束（OpenAI）
         """
+        timeout = self.config.timeout if timeout is None else timeout
         try:
             url = self._provider_url(path)
         except UnsafeProviderURL as exc:
@@ -554,42 +655,26 @@ class ConfiguredLLMClient(LLMClient):
             self.config.api_format,
             self.config.model,
             safe_url,
-            self.config.timeout,
+            timeout,
             sanitized_headers(headers),
         )
         try:
             data = json.dumps(payload).encode("utf-8")
             req = urllib.request.Request(url, data=data, headers=headers, method="POST")
-            with urllib.request.urlopen(req, timeout=self.config.timeout) as resp:
-                event_data = ""
-                for raw_line in resp:
-                    line = raw_line.decode("utf-8").rstrip("\r\n")
-                    if line.startswith("event:"):
-                        # Skip event type lines; the JSON payload's "type" field is used.
-                        continue
-                    if line.startswith("data:"):
-                        event_data = line[5:].lstrip()
-                        if event_data == "[DONE]":
-                            return
-                        try:
-                            parsed = json.loads(event_data)
-                            yield parsed
-                        except json.JSONDecodeError:
-                            logger.debug(
-                                "SSE data line is not valid JSON, skipping: provider=%s",
-                                self.config.provider,
-                            )
-                        event_data = ""
-                    elif line == "":
-                        # SSE event boundary — reset (data already yielded inline)
-                        event_data = ""
-                # Handle trailing data if stream closes without final empty line
-                if event_data and event_data != "[DONE]":
-                    try:
-                        parsed = json.loads(event_data)
-                        yield parsed
-                    except json.JSONDecodeError:
-                        pass
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                for event in self._stream_events(resp):
+                    if event == "[DONE]":
+                        return
+                    parsed = json.loads(event)
+                    if not isinstance(parsed, dict):
+                        yield self.config.error("invalid_response", "Expected a streaming object")
+                        return
+                    if parsed.get("error") or parsed.get("type") == "error":
+                        message = self._extract_error_message(parsed) or "Provider stream failed"
+                        yield self.config.error("provider_error", message)
+                        return
+                    parsed.pop("error", None)
+                    yield parsed
         except urllib.error.HTTPError as exc:
             yield self._http_error(exc)
         except socket.timeout as exc:
@@ -597,11 +682,11 @@ class ConfiguredLLMClient(LLMClient):
                 "Streaming LLM request timed out: provider=%s url=%s timeout=%s",
                 self.config.provider,
                 safe_url,
-                self.config.timeout,
+                timeout,
             )
             yield self.config.error(
                 "timeout",
-                f"LLM provider request timed out after {self.config.timeout} seconds: {exc}",
+                f"LLM provider request timed out after {timeout} seconds: {exc}",
             )
         except urllib.error.URLError as exc:
             reason = sanitize_error_message(
@@ -616,7 +701,7 @@ class ConfiguredLLMClient(LLMClient):
             yield self.config.error(
                 "network_error", f"LLM provider network failure: {reason}"
             )
-        except json.JSONDecodeError as exc:
+        except (ValueError, UnicodeError) as exc:
             logger.error(
                 "Streaming LLM provider returned invalid JSON: provider=%s url=%s error=%s",
                 self.config.provider,
@@ -624,7 +709,7 @@ class ConfiguredLLMClient(LLMClient):
                 exc,
             )
             yield self.config.error(
-                "invalid_response", f"LLM provider returned invalid JSON: {exc}"
+                "invalid_response", "Invalid or oversized provider stream"
             )
         except Exception as exc:
             message = sanitize_error_message(str(exc), [self.config.api_key])
@@ -640,7 +725,7 @@ class ConfiguredLLMClient(LLMClient):
         details = ""
         native_error: dict[str, Any] | None = None
         try:
-            raw = exc.read().decode("utf-8")
+            raw = (self._read_limited_response(exc) or b"").decode("utf-8")
             parsed = json.loads(raw) if raw else {}
             details = self._extract_error_message(parsed)
             native_error = self._extract_native_error(parsed)
@@ -668,7 +753,13 @@ class ConfiguredLLMClient(LLMClient):
         base_url = self.config.base_url.strip()
         if any(ord(character) < 32 for character in base_url):
             raise UnsafeProviderURL("LLM provider base_url contains unsafe characters")
-        parsed = urllib.parse.urlsplit(base_url)
+        try:
+            parsed = urllib.parse.urlsplit(base_url)
+            port = parsed.port
+        except ValueError as exc:
+            raise UnsafeProviderURL("LLM provider base_url is invalid") from exc
+        if port == 0:
+            raise UnsafeProviderURL("LLM provider base_url has an invalid port")
         if parsed.scheme not in {"http", "https"}:
             raise UnsafeProviderURL("LLM provider base_url must use http or https")
         if not parsed.hostname:
@@ -711,14 +802,17 @@ class ConfiguredLLMClient(LLMClient):
     def _valid_messages(messages: list[dict[str, str]]) -> bool:
         if not isinstance(messages, list) or not messages:
             return False
+        has_content = False
         for message in messages:
             if not isinstance(message, dict):
                 return False
-            if not str(message.get("role") or "").strip():
+            if not isinstance(message.get("role"), str) or not message["role"].strip():
                 return False
-            if str(message.get("content") or "").strip():
-                return True
-        return False
+            if not isinstance(message.get("content"), str):
+                return False
+            if message["content"].strip():
+                has_content = True
+        return has_content
 
     @staticmethod
     def _copy_options(
@@ -745,9 +839,11 @@ class ConfiguredLLMClient(LLMClient):
                 if isinstance(block, str):
                     parts.append(block)
                 elif isinstance(block, dict):
-                    parts.append(str(block.get("text") or block.get("content") or ""))
+                    text = block.get("text") or block.get("content")
+                    if isinstance(text, str):
+                        parts.append(text)
             return "".join(parts)
-        return str(content or "")
+        return ""
 
     @staticmethod
     def _combined_system_prompt(messages: list[dict[str, str]]) -> str:

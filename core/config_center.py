@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import math
 import os
 import logging
 import shlex
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
@@ -12,13 +14,51 @@ import yaml
 
 from permission.redaction import redact_sensitive
 from core.llm_providers.config import LLMProviderConfig, sanitized_headers
-from core.secure_files import atomic_write, secure_config_permissions
+from core.secure_files import atomic_write, exclusive_writer, secure_config_permissions
 from permission.access_mode import AccessMode, AccessModePolicy, normalize_access_mode
 
 
 logger = logging.getLogger(__name__)
 
 CONFIG_PATH_ENV = "SM_CONFIG"
+
+
+class ConfigConflictError(ValueError):
+    """A concurrent editor made an incompatible change to the same section."""
+
+
+def _same_setting(left: Any, right: Any) -> bool:
+    """YAML distinguishes boolean flags from the numeric values 0 and 1."""
+    if left is right:
+        return True
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return left.keys() == right.keys() and all(_same_setting(left[k], right[k]) for k in left)
+    if isinstance(left, list):
+        return len(left) == len(right) and all(_same_setting(a, b) for a, b in zip(left, right))
+    return bool(left == right)
+
+
+def _merge_sections(
+    original: dict[str, Any], edited: dict[str, Any], current: dict[str, Any]
+) -> dict[str, Any]:
+    """Preserve independent edits, but never split an atomic section such as llm."""
+    missing = object()
+    merged = dict(current)
+    for key in original.keys() | edited.keys():
+        before = original.get(key, missing)
+        after = edited.get(key, missing)
+        latest = current.get(key, missing)
+        if _same_setting(after, before) or _same_setting(after, latest):
+            continue
+        if not _same_setting(latest, before):
+            raise ConfigConflictError("Configuration changed concurrently; reload and retry")
+        if after is missing:
+            merged.pop(key, None)
+        else:
+            merged[key] = after
+    return merged
 
 
 def resolve_config_path(
@@ -111,6 +151,8 @@ class ConfigCenter:
     def __init__(self, config_path: Path):
         self._config_path = config_path
         self._config: dict[str, Any] = {}
+        self._snapshot: dict[str, Any] = {}
+        self._loaded_text: str | None = None
         self._load_error: str = ""
         self.reload()
 
@@ -140,10 +182,27 @@ class ConfigCenter:
         """将内存中的配置持久化到 YAML 文件（不包含 SM_* 环境变量覆盖值）"""
         if self._load_error:
             raise ValueError("Cannot overwrite unreadable configuration; repair and reload it first")
-        content = yaml.safe_dump(self._config, allow_unicode=True, default_flow_style=False)
         self._config_path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write(self._config_path.resolve(), content.encode("utf-8"))
-        secure_config_permissions(self._config_path)
+        path = self._config_path.resolve()
+        with exclusive_writer(path.with_name(f".{path.name}.lock")):
+            current_text = path.read_text(encoding="utf-8") if path.exists() else None
+            if current_text == self._loaded_text:
+                current = self._snapshot
+                merged = self._config
+            else:
+                disk = ConfigCenter(path)
+                if disk.load_error:
+                    raise ValueError("Cannot overwrite unreadable configuration; repair and reload it first")
+                current = disk._config
+                current_text = disk._loaded_text
+                merged = _merge_sections(self._snapshot, self._config, current)
+            if current_text is None or not _same_setting(merged, current):
+                current_text = yaml.safe_dump(merged, allow_unicode=True, default_flow_style=False)
+                atomic_write(path, current_text.encode("utf-8"))
+            secure_config_permissions(path)
+            self._loaded_text = current_text
+            self._config = merged
+            self._snapshot = deepcopy(merged)
 
     def reload(self) -> None:
         """从磁盘重新读取配置文件，刷新内存中的配置。
@@ -152,10 +211,12 @@ class ConfigCenter:
         组件应调用此方法确保后续执行使用最新配置。
         """
         self._load_error = ""
+        self._config = {}
+        self._loaded_text = None
         if self._config_path.exists():
             try:
-                with open(self._config_path, "r", encoding="utf-8") as f:
-                    loaded = yaml.safe_load(f)
+                self._loaded_text = self._config_path.read_text(encoding="utf-8")
+                loaded = yaml.safe_load(self._loaded_text)
                 if loaded is None:
                     loaded = {}
                 if isinstance(loaded, dict):
@@ -185,8 +246,7 @@ class ConfigCenter:
                     self._config_path,
                     redact_sensitive(str(exc)),
                 )
-        else:
-            self._config = {}
+        self._snapshot = deepcopy(self._config)
 
     def all(self) -> dict[str, Any]:
         """获取全部配置（合并环境变量覆盖）"""
@@ -225,17 +285,19 @@ class ConfigCenter:
         raw_providers = self.get_llm_providers(redacted=False)
         current = self.get_llm_runtime_provider_name()
         missing: list[str] = []
+        option_error = ""
         if not current:
             missing.append("provider")
         if current and current not in raw_providers:
             missing.append("providers." + current)
         if current and current in raw_providers:
             selected = raw_providers.get(current, {})
-            missing.extend(
-                LLMProviderConfig.from_mapping(current, selected).missing_fields()
-            )
+            parsed = LLMProviderConfig.from_mapping(current, selected)
+            missing.extend(parsed.missing_fields())
+            option_error = parsed.option_error
         return {
-            "ok": not self._load_error and not missing,
+            "ok": not self._load_error and not missing and not option_error,
+            "option_error": option_error,
             "stage": "config.llm",
             "config_path": str(self._config_path),
             "load_error": redact_sensitive(self._load_error),
@@ -243,7 +305,7 @@ class ConfigCenter:
             "missing": missing,
             "providers": providers,
             "hints": {
-                "provider": "Set llm.provider or SM_LLM_PROVIDER / supermedicine llm switch <provider>.",
+                "provider": "Set llm.provider or use supermedicine llm switch <provider>.",
                 "base_url": "Set providers.<provider>.base_url or pass --base-url during init/add.",
                 "api_key": "Set providers.<provider>.api_key, api_key_env, or a provider API key environment variable.",
                 "model": "Set providers.<provider>.model or pass --model during init/add.",
@@ -261,6 +323,19 @@ class ConfigCenter:
         """Return mandatory local-first RAG settings without an enable switch."""
         return self._merged_default_section("rag", DEFAULT_RAG_CONFIG)
 
+    def validated_rag_config(self) -> dict[str, Any]:
+        """Share numeric limits between status checks, indexing and retrieval."""
+        settings = self.get_rag_config()
+        for key in ("top_k", "max_context_chars", "chunk_size", "chunk_overlap"):
+            settings[key] = int(str(settings[key]))
+        minimum = float(str(settings["min_score"]))
+        if settings["top_k"] < 1 or settings["max_context_chars"] < 0 or not math.isfinite(minimum) or minimum < 0:
+            raise ValueError("Invalid RAG ranking limits")
+        if not 0 <= settings["chunk_overlap"] < settings["chunk_size"]:
+            raise ValueError("Invalid RAG chunk limits")
+        settings["min_score"] = minimum
+        return settings
+
     def get_agents_config(self) -> dict[str, Any]:
         """Return the optional agent executor settings; multi is opt-in."""
         config = self._merged_default_section("agents", DEFAULT_AGENTS_CONFIG)
@@ -268,8 +343,11 @@ class ConfigCenter:
         if mode not in {"single", "multi"}:
             raise ValueError("agents.mode must be 'single' or 'multi'")
         config["mode"] = mode
-        config["max_steps"] = max(1, int(config.get("max_steps", 4)))
-        config["max_retries"] = max(0, int(config.get("max_retries", 1)))
+        for name, lower in (("max_steps", 1), ("max_retries", 0)):
+            value = int(str(config[name]))
+            if value < lower:
+                raise ValueError(f"agents.{name} must be at least {lower}")
+            config[name] = value
         return config
 
     def get_experiment_guide_config(self) -> dict[str, Any]:
@@ -331,7 +409,7 @@ class ConfigCenter:
         config["authorized_external_roots"] = (
             [str(root) for root in roots] if isinstance(roots, list) else []
         )
-        config["full_mode_confirmed"] = bool(config.get("full_mode_confirmed"))
+        config["full_mode_confirmed"] = config.get("full_mode_confirmed") is True
         if config["mode"] != AccessMode.FULL.value:
             config["full_mode_confirmed"] = False
         return config
@@ -695,6 +773,9 @@ def _redact_llm_provider(config: Any) -> Any:
     if not isinstance(config, dict):
         return redact_sensitive(config)
     safe = redact_sensitive(dict(config))
+    # "token" is generally sensitive. Only a validated integer limit is public.
+    if type(config.get("max_tokens")) is int and config["max_tokens"] > 0:
+        safe["max_tokens"] = config["max_tokens"]
     headers = config.get("headers")
     if isinstance(headers, dict):
         safe["headers"] = sanitized_headers(headers)

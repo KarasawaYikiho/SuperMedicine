@@ -361,6 +361,19 @@ def test_permission_log_system_service_owns_log_write_and_list(tmp_path):
     )
 
 
+def test_log_receipt_does_not_read_back_launch_history(tmp_path, monkeypatch):
+    from core.services import PermissionLogSystemService
+    service = PermissionLogSystemService(tmp_path)
+
+    def unexpected_read(*args):
+        raise AssertionError("a receipt must not read the entire launch log")
+
+    monkeypatch.setattr(service.logs, "show", unexpected_read)
+    result = service.write_log("fixture", receipt_only=True)
+    assert result.ok and list(result.data) == ["file"]
+    assert result.data["file"].endswith(".log")
+
+
 def test_manual_log_session_filter_survives_new_launch_and_bounds_tail(tmp_path):
     from core.services import PermissionLogSystemService
 

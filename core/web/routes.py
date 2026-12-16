@@ -67,8 +67,10 @@ def register_status_routes(app: Any, runtime: WebRuntime) -> None:
         """Return the minimal readiness signal used by the desktop launcher."""
         return {"status": "ok"}
 
+    # Filesystem-heavy handlers run in the framework worker pool. Keep
+    # health and WebSocket delivery on the event loop during imports.
     @app.get("/api/v1/status")
-    async def get_status() -> Any:
+    def get_status() -> Any:
         """Return project status information."""
         return service_data(
             runtime.service("permission_log_system").application_status()
@@ -114,7 +116,7 @@ def register_workspace_paper_routes(app: Any, runtime: WebRuntime) -> None:
 
 
     @app.get("/api/v1/workspaces")
-    async def workspace_list() -> Any:
+    def workspace_list() -> Any:
         """List all workspaces."""
         return application_data(runtime.application.list_workspaces())
 
@@ -147,12 +149,12 @@ def register_workspace_paper_routes(app: Any, runtime: WebRuntime) -> None:
     # ---- Paper endpoints --------------------------------------------------
 
     @app.get("/api/v1/workspaces/{workspace_id}/papers")
-    async def paper_list(workspace_id: str) -> Any:
+    def paper_list(workspace_id: str) -> Any:
         """List papers in a workspace."""
         return service_data(runtime.service("paper_rag").list_papers(workspace_id))
 
     @app.post("/api/v1/workspaces/{workspace_id}/papers")
-    async def paper_create(
+    def paper_create(
         workspace_id: str, request: dict[str, Any]
     ) -> dict[str, Any]:
         """Import a paper into a workspace."""
@@ -192,7 +194,7 @@ def register_workspace_paper_routes(app: Any, runtime: WebRuntime) -> None:
         )
 
     @app.patch("/api/v1/workspaces/{workspace_id}/papers/{paper_id}")
-    async def paper_update(
+    def paper_update(
         workspace_id: str, paper_id: str, request: dict[str, Any]
     ) -> dict[str, Any]:
         """Edit paper metadata."""
@@ -202,7 +204,7 @@ def register_workspace_paper_routes(app: Any, runtime: WebRuntime) -> None:
         )
 
     @app.delete("/api/v1/workspaces/{workspace_id}/papers/{paper_id}")
-    async def paper_delete(
+    def paper_delete(
         workspace_id: str, paper_id: str, request: dict[str, Any]
     ) -> dict[str, Any]:
         """Delete a paper and its local RAG records after confirmation."""
@@ -215,7 +217,7 @@ def register_workspace_paper_routes(app: Any, runtime: WebRuntime) -> None:
         )
 
     @app.post("/api/v1/workspaces/{workspace_id}/papers/{paper_id}/enrich")
-    async def paper_enrich(
+    def paper_enrich(
         workspace_id: str, paper_id: str, request: dict[str, Any]
     ) -> dict[str, Any]:
         """Enrich a paper with LLM-extracted metadata."""
@@ -232,7 +234,7 @@ def register_experience_tool_routes(app: Any, runtime: WebRuntime) -> None:
     # ---- Experience endpoints ---------------------------------------------
 
     @app.get("/api/v1/workspaces/{workspace_id}/experiences")
-    async def experience_list(workspace_id: str) -> Any:
+    def experience_list(workspace_id: str) -> Any:
         """List experiences in a workspace."""
         return service_data(
             runtime.service("experience_evolution").list_experiences(workspace_id)
@@ -305,7 +307,7 @@ def register_experience_tool_routes(app: Any, runtime: WebRuntime) -> None:
         )
 
     @app.post("/api/v1/workspaces/{workspace_id}/experiences/export")
-    async def experience_export(
+    def experience_export(
         workspace_id: str, request: dict[str, Any]
     ) -> dict[str, Any]:
         """Export experiences to managed data storage and return JSON metadata."""
@@ -353,7 +355,7 @@ def register_experience_tool_routes(app: Any, runtime: WebRuntime) -> None:
     # ---- Tool endpoints ---------------------------------------------------
 
     @app.get("/api/v1/workspaces/{workspace_id}/tools")
-    async def tool_list(workspace_id: str, language: str | None = None) -> Any:
+    def tool_list(workspace_id: str, language: str | None = None) -> Any:
         """List tools in a workspace."""
         return service_data(
             runtime.service("experiment_tool").list_tools(
@@ -362,7 +364,7 @@ def register_experience_tool_routes(app: Any, runtime: WebRuntime) -> None:
         )
 
     @app.post("/api/v1/workspaces/{workspace_id}/tools")
-    async def tool_create(workspace_id: str, request: dict[str, Any]) -> dict[str, Any]:
+    def tool_create(workspace_id: str, request: dict[str, Any]) -> dict[str, Any]:
         """Add tools to a workspace."""
         return service_data(
             runtime.service("experiment_tool").import_tools(
@@ -392,7 +394,7 @@ def register_experience_tool_routes(app: Any, runtime: WebRuntime) -> None:
         )
 
     @app.post("/api/v1/workspaces/{workspace_id}/tools/{language}/{tool_id}/prepare")
-    async def tool_prepare(
+    def tool_prepare(
         workspace_id: str, language: str, tool_id: str, request: dict[str, Any]
     ) -> dict[str, Any]:
         """Validate and prepare a tool invocation."""
@@ -408,7 +410,7 @@ def register_experience_tool_routes(app: Any, runtime: WebRuntime) -> None:
         )
 
     @app.get("/api/v1/tools/scan")
-    async def tool_scan(language: str | None = None) -> Any:
+    def tool_scan(language: str | None = None) -> Any:
         """Scan for available tools."""
         return service_data(runtime.service("experiment_tool").scan_tools(language))
 
@@ -449,7 +451,7 @@ def register_llm_permission_routes(app: Any, runtime: WebRuntime) -> None:
     async def llm_provider_create(request: dict[str, Any]) -> dict[str, Any]:
         """Add or update one LLM provider."""
         provider = request.get("provider") or request.get("name") or ""
-        if not provider:
+        if not isinstance(provider, str) or not provider.strip():
             return web_error("No provider specified", 400)
         values = {
             key: request[key]
@@ -460,6 +462,9 @@ def register_llm_permission_routes(app: Any, runtime: WebRuntime) -> None:
                 "api_key_env",
                 "model",
                 "timeout",
+                "temperature",
+                "max_tokens",
+                "top_p",
                 "headers",
             )
             if request.get(key) is not None
@@ -486,7 +491,7 @@ def register_llm_permission_routes(app: Any, runtime: WebRuntime) -> None:
     async def llm_switch(request: dict[str, Any]) -> dict[str, Any]:
         """Switch the active LLM provider."""
         provider = request.get("provider", "")
-        if not provider:
+        if not isinstance(provider, str) or not provider.strip():
             return web_error("No provider specified", 400)
         return service_data(runtime.service("llm").switch_provider(provider))
 
@@ -565,17 +570,17 @@ def register_log_experiment_routes(app: Any, runtime: WebRuntime) -> None:
     # ---- Log endpoints ----------------------------------------------------
 
     @app.get("/api/v1/logs")
-    async def log_list(names_only: bool = False) -> Any:
+    def log_list(names_only: bool = False) -> Any:
         """List available logs."""
         return service_data(runtime.service("permission_log_system").list_logs(names_only=names_only))
 
     @app.get("/api/v1/logs/{name}")
-    async def log_get(name: str) -> dict[str, Any]:
+    def log_get(name: str) -> dict[str, Any]:
         """Show one log by name."""
         return service_data(runtime.service("permission_log_system").show_log(name))
 
     @app.post("/api/v1/logs")
-    async def log_create(request: dict[str, Any]) -> dict[str, Any]:
+    def log_create(request: dict[str, Any]) -> dict[str, Any]:
         """Write a log entry."""
         message = request.get("message", "")
         if not message:
@@ -663,7 +668,7 @@ def register_agent_evolution_routes(app: Any, runtime: WebRuntime) -> None:
     # ---- Dialog history endpoints ----------------------------------------
 
     @app.get("/api/v1/workspaces/{workspace_id}/dialog-history")
-    async def dialog_history_list(workspace_id: str) -> Any:
+    def dialog_history_list(workspace_id: str) -> Any:
         """List redacted dialog history summary events for a workspace."""
         return service_data(
             runtime.service("agent_harness").list_dialog_events(workspace_id)
@@ -672,7 +677,7 @@ def register_agent_evolution_routes(app: Any, runtime: WebRuntime) -> None:
     # ---- Self Evolution endpoints ----------------------------------------
 
     @app.get("/api/v1/self-evolution")
-    async def self_evolution_list() -> Any:
+    def self_evolution_list() -> Any:
         """List self evolution artifacts."""
         return service_data(
             runtime.service("experience_evolution").list_evolution_artifacts()
@@ -725,19 +730,19 @@ def register_diagnostic_routes(app: Any, runtime: WebRuntime) -> None:
         return datetime.now().astimezone().isoformat(timespec="milliseconds")
 
     @app.get("/api/v1/diagnose")
-    async def diagnose_all() -> Any:
+    def diagnose_all() -> Any:
         """Get all diagnostics."""
         return service_data(
             runtime.service("permission_log_system").system_diagnostics()
         )
 
     @app.get("/api/v1/diagnose/all")
-    async def diagnose_all_compat() -> Any:
+    def diagnose_all_compat() -> Any:
         """Compatibility alias for full diagnostics."""
-        return await diagnose_all()
+        return diagnose_all()
 
     @app.get("/api/v1/diagnose/config")
-    async def diagnose_config() -> Any:
+    def diagnose_config() -> Any:
         """Get config diagnostics."""
         result = runtime.service("permission_log_system").system_diagnostics()
         if not result.ok:
@@ -754,7 +759,7 @@ def register_diagnostic_routes(app: Any, runtime: WebRuntime) -> None:
         return data
 
     @app.get("/api/v1/diagnose/llm")
-    async def diagnose_llm() -> Any:
+    def diagnose_llm() -> Any:
         """Get LLM diagnostics."""
         result = runtime.service("permission_log_system").system_diagnostics()
         if not result.ok:
@@ -765,7 +770,7 @@ def register_diagnostic_routes(app: Any, runtime: WebRuntime) -> None:
         return data
 
     @app.get("/api/v1/diagnose/install")
-    async def diagnose_install() -> Any:
+    def diagnose_install() -> Any:
         """Get install diagnostics."""
         result = runtime.service("permission_log_system").system_diagnostics()
         if not result.ok:
@@ -919,19 +924,22 @@ def register_websocket_routes(app: Any, runtime: WebRuntime) -> None:
                 async def _stream_result() -> None:
                     loop = asyncio.get_running_loop()
 
-                    partial_line = ""
+                    partial_line: list[str] = []
 
                     def progress_callback(info: dict[str, Any]) -> None:
-                        nonlocal partial_line
                         kind = info.get("kind")
                         if kind == "assistant_delta":
                             # Never leak credentials split over provider chunks.
-                            partial_line += str(info.get("content") or info.get("message") or "")
-                            line, separator, tail = partial_line.rpartition("\n")
+                            chunk = str(info.get("content") or info.get("message") or "")
+                            line, separator, tail = chunk.rpartition("\n")
                             if not separator:
+                                partial_line.append(chunk)
                                 return
-                            partial_line = tail
-                            text = clean_text(line + separator)
+                            partial_line.append(line + separator)
+                            text = clean_text("".join(partial_line))
+                            partial_line.clear()
+                            if tail:
+                                partial_line.append(tail)
                         elif kind == "status":
                             text = clean_text(info.get("message"))
                         else:

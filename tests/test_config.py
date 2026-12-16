@@ -36,7 +36,36 @@ class TestConfigCenter:
         with pytest.raises(PermissionError):
             center.set_multi_agent_enabled(True)
         assert path.read_text(encoding="utf-8") == original
-        assert list(tmp_path.iterdir()) == [path]
+        # The stable lock must survive replacement; no partial YAML may remain.
+        assert set(tmp_path.iterdir()) == {path, tmp_path / ".config.yaml.lock"}
+
+    def test_saving_boolean_over_numeric_flag_is_not_a_noop(self, tmp_path):
+        path = tmp_path / "config.yaml"
+        path.write_text("options: {enabled: 1}", encoding="utf-8")
+        cc = ConfigCenter(path)
+        cc.set("options", {"enabled": True})
+        cc.save()
+        assert ConfigCenter(path).get("options")["enabled"] is True
+
+    def test_concurrent_sections_merge_but_conflicts_are_explicit(self, tmp_path):
+        from core.config_center import ConfigConflictError
+
+        path = tmp_path / "config.yaml"
+        a, b, c = (ConfigCenter(path) for _ in range(3))
+        a.set("rag", {"top_k": 3})
+        a.save()
+        b.set_multi_agent_enabled(True)
+        assert b.get_rag_config()["top_k"] == 3
+        c.set("rag", {"top_k": 4})
+        with pytest.raises(ConfigConflictError):
+            c.save()
+        current = ConfigCenter(path)
+        assert current.get_rag_config()["top_k"] == 3
+        assert current.get_multi_agent_config()["enabled"]
+        path.write_text("rag: [", encoding="utf-8")
+        with pytest.raises(ValueError, match="unreadable"):
+            b.set_multi_agent_enabled(False)
+        assert path.read_text(encoding="utf-8") == "rag: ["
 
     def test_sm_config_selects_default_path_without_overriding_explicit_instances(
         self, tmp_path, monkeypatch
@@ -342,6 +371,14 @@ class TestConfigCenter:
         assert redacted["headers"]["Authorization"] == "<redacted>"
         assert redacted["headers"]["X-Trace"] == "safe"
         assert secret not in str(redacted)
+
+    def test_public_provider_limit_only_accepts_a_positive_integer(self, tmp_path):
+        cc = ConfigCenter(tmp_path / "config.yaml")
+        for limit in (23, "not-a-public-limit", True, -2):
+            cc.set_llm_provider_config("sample", {"max_tokens": limit, "token": "private"})
+            safe = cc.get_llm_provider_config("sample", redacted=True)
+            assert safe["max_tokens"] == (23 if limit == 23 else "[REDACTED]")
+            assert safe["token"] == "[REDACTED]"
 
     def test_safe_all_redacts_query_params_authorization_and_passwd(
         self, tmp_path, monkeypatch

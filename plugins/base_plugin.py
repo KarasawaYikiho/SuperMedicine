@@ -9,7 +9,9 @@
 """
 
 from __future__ import annotations
+from copy import deepcopy
 from dataclasses import dataclass, field
+from functools import lru_cache
 import inspect
 import importlib
 import importlib.util
@@ -23,6 +25,13 @@ from permission.redaction import redact_sensitive
 
 
 PLUGIN_CONTRACT_VERSION = "2026-05-p0"
+
+
+@lru_cache(maxsize=128)
+def _parse_manifest(text: str) -> Any:
+    # Cache by actual content, not mtime. A same-size replacement or a
+    # removed file must be visible during the very next discovery.
+    return yaml.safe_load(text)
 
 
 def plugin_result(
@@ -85,7 +94,8 @@ class PluginMeta:
     @classmethod
     def from_manifest(cls, path: Path) -> PluginMeta:
         """Parse either plugin.yaml or tool.yaml through one canonical path."""
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        text = path.read_text(encoding="utf-8")
+        data = deepcopy(_parse_manifest(text)) if len(text) <= 65536 else yaml.safe_load(text)
         if not isinstance(data, dict) or not (data.get("name") or data.get("id")):
             raise ValueError(f"Invalid plugin manifest: {path}")
         return cls.from_dict(data)

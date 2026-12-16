@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Callable
 from uuid import uuid4
@@ -50,7 +51,11 @@ class Session:
     @property
     def age_seconds(self) -> float:
         """会话已存在时间（秒）"""
-        return (datetime.now(timezone.utc) - self.created_at).total_seconds()
+        created = self.created_at
+        if created.tzinfo is None:
+            # SQLite CURRENT_TIMESTAMP stores UTC without an offset.
+            created = created.replace(tzinfo=timezone.utc)
+        return (datetime.now(timezone.utc) - created).total_seconds()
 
 
 class SessionManager:
@@ -61,6 +66,10 @@ class SessionManager:
         ttl_seconds: float | None = None,
         db: Database | None = None,
     ):
+        if ttl_seconds is not None and (
+            isinstance(ttl_seconds, bool) or not math.isfinite(ttl_seconds) or ttl_seconds < 0
+        ):
+            raise ValueError("ttl_seconds must be finite and nonnegative")
         self._sessions: dict[str, Session] = {}
         self._ttl_seconds = ttl_seconds
         self._db = db
@@ -84,6 +93,7 @@ class SessionManager:
         self._sessions[sid] = s
 
         if self._session_repo is not None:
+            s.created_at = datetime.fromisoformat(db_session["created_at"])
             s.mark_clean()  # already persisted by SessionRepository.create()
 
         return s
@@ -117,6 +127,9 @@ class SessionManager:
     def persist(self, session: Session) -> None:
         """Persist a dirty session to the database (no-op when db=None)."""
         if self._session_repo is not None and session.is_dirty:
+            if self._ttl_seconds is not None and session.age_seconds > self._ttl_seconds:
+                self._sessions.pop(session.session_id, None)
+                raise ValueError("Cannot persist an expired session")
             self._session_repo.update(
                 {
                     "id": session.session_id,

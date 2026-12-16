@@ -98,13 +98,13 @@ class TrackedLLMClient(LLMClient):
         self, messages: list[dict[str, str]], **kwargs: Any
     ) -> Generator[dict[str, Any], None, None]:
         """代理底层 client 的流式 chat，流结束后记录 usage。"""
-        last_chunk: dict[str, Any] = {}
+        last_usage: dict[str, Any] = {}
         for chunk in self._wrapped.chat_stream(messages, **kwargs):
-            last_chunk = chunk
+            if chunk.get("usage"):
+                last_usage = chunk
             yield chunk
-        # 流结束后从最后一个 chunk 提取 usage
-        if last_chunk:
-            self._record_usage(last_chunk)
+        if last_usage:
+            self._record_usage(last_usage)
 
     def complete(self, prompt: str, **kwargs: Any) -> dict[str, Any]:
         response = self._wrapped.complete(prompt, **kwargs)
@@ -126,12 +126,13 @@ class TrackedLLMClient(LLMClient):
             return
 
         # Support both OpenAI-style and Anthropic-style usage dicts.
-        prompt_tokens = int(
-            usage.get("prompt_tokens") or usage.get("input_tokens") or 0
-        )
-        completion_tokens = int(
-            usage.get("completion_tokens") or usage.get("output_tokens") or 0
-        )
+        try:
+            prompt_tokens = int(str(usage.get("prompt_tokens", usage.get("input_tokens", 0))))
+            completion_tokens = int(str(usage.get("completion_tokens", usage.get("output_tokens", 0))))
+        except ValueError:
+            return
+        if prompt_tokens < 0 or completion_tokens < 0:
+            return
         if prompt_tokens == 0 and completion_tokens == 0:
             logger.debug(
                 "LLM usage contains zero tokens: provider=%s model=%s",
@@ -141,12 +142,16 @@ class TrackedLLMClient(LLMClient):
             return
 
         model = str(response.get("model") or "unknown")
-        self._tracker.record(
-            self._provider,
-            model,
-            prompt_tokens=prompt_tokens,
-            completion_tokens=completion_tokens,
-        )
+        try:
+            self._tracker.record(
+                self._provider,
+                model,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+            )
+        except OSError:
+            # Optional telemetry must not turn a completed, billed answer into a retry.
+            logger.warning("Could not persist token usage for provider=%s", self._provider)
 
 
 def _infer_api_format(provider: str, kwargs: dict[str, Any]) -> str:

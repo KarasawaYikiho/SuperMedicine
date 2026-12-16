@@ -379,8 +379,15 @@ def _execute_chat(value: str, target: Any) -> dict[str, Any]:
 def _add_provider(value: str, paths: RuntimePaths) -> dict[str, Any]:
     """Configure a new provider by environment reference, never by inline key."""
     fields = value.split()
-    if len(fields) == 4:
-        name, base_url, model, key_env = fields
+    if len(fields) >= 4:
+        name, base_url, model, key_env, *extra = fields
+        options: dict[str, Any] = {}
+        for field in extra:
+            key, _, option = field.partition("=")
+            if (key not in {"timeout", "temperature", "top_p", "max_tokens", "api_format"}
+                    or key in options or not option):
+                return ServiceResult.failure("invalid_provider_options", "请检查模型选项。").to_dict()
+            options[key] = option
         try:
             endpoint = urlsplit(base_url)
             valid = (
@@ -401,7 +408,9 @@ def _add_provider(value: str, paths: RuntimePaths) -> dict[str, Any]:
             if name.lower() in existing.data["providers"]:
                 return ServiceResult.failure("provider_exists", "提供方已存在。").to_dict()
             result = service.add_provider(
-                name, service.provider_values(base_url=base_url, model=model, api_key_env=key_env),
+                name, service.provider_values(
+                    base_url=base_url, model=model, api_key_env=key_env, **options
+                ),
                 set_current=True,
             )
             if result.ok:
@@ -609,7 +618,8 @@ def submit_value(route: str, value: str, project_root: str | Path | RuntimePaths
     if route == "chat":
         return _execute_chat(value, paths)
     if route == "log":
-        return _system(paths).write_log(value).to_dict()
+        # The bridge needs an acknowledgement, not the entire launch log.
+        return _system(paths).write_log(value, receipt_only=True).to_dict()
     return ServiceResult.failure(
         "unsupported_route_submission",
         f"OpenTUI input submission is not defined for route: {route}",

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import math
 import os
 from typing import Any, Mapping
 
@@ -10,6 +11,32 @@ from permission.redaction import redact_sensitive
 
 
 _SECRET_KEYS = ("api_key", "authorization", "x-api-key", "key", "token")
+
+
+def provider_options(values: Mapping[str, Any], api_format: str) -> dict[str, int | float]:
+    """Normalize limits before a provider is selected or contacted."""
+    if api_format not in {"openai", "openai_responses", "responses", "anthropic", "openrouter"}:
+        raise ValueError("Unsupported api_format")
+    result: dict[str, int | float] = {}
+    for name in ("timeout", "temperature", "top_p", "max_tokens"):
+        if name not in values:
+            continue
+        try:
+            raw = str(values[name])
+            value = int(raw) if name == "max_tokens" else float(raw)
+            valid = math.isfinite(value)
+        except (ValueError, OverflowError):
+            raise ValueError(f"Invalid provider option: {name}") from None
+        if name == "temperature":
+            valid = valid and 0 <= value <= (1 if api_format == "anthropic" else 2)
+        elif name == "top_p":
+            valid = valid and 0 < value <= 1
+        else:
+            valid = valid and value > 0
+        if not valid:
+            raise ValueError(f"Invalid provider option: {name}")
+        result[name] = value
+    return result
 
 
 def redact_secret(value: Any) -> str:
@@ -55,6 +82,8 @@ class LLMProviderConfig:
     model: str
     timeout: float = 60.0
     headers: dict[str, str] = field(default_factory=dict)
+    generation: dict[str, int | float] = field(default_factory=dict)
+    option_error: str = ""
 
     REQUIRED_FIELDS = ("base_url", "api_key", "model")
 
@@ -93,11 +122,13 @@ class LLMProviderConfig:
         if not api_key and api_key_env:
             api_key = os.environ.get(str(api_key_env), "")
 
-        timeout_value = raw.get("timeout", 60.0)
+        option_error = ""
         try:
-            timeout = float(timeout_value)
-        except (TypeError, ValueError):
-            timeout = 60.0
+            options = provider_options(raw, api_format)
+        except ValueError as exc:
+            options = {}
+            option_error = str(exc)
+        timeout = float(options.pop("timeout", 60.0))
 
         headers = raw.get("headers") or {}
         if not isinstance(headers, Mapping):
@@ -110,6 +141,8 @@ class LLMProviderConfig:
             api_key=str(api_key or ""),
             model=model,
             timeout=timeout,
+            generation=options,
+            option_error=option_error,
             headers={str(key): str(value) for key, value in headers.items()},
         )
 
@@ -123,6 +156,8 @@ class LLMProviderConfig:
 
     def validation_error(self) -> dict[str, Any] | None:
         """Return a structured validation error if required fields are missing."""
+        if self.option_error:
+            return self.error("invalid_provider_options", self.option_error)
         if not self.base_url:
             return self.error("missing_base_url", "LLM provider base_url is required")
         if not self.api_key:
@@ -153,6 +188,7 @@ class LLMProviderConfig:
             "api_key": redact_secret(self.api_key),
             "model": self.model,
             "timeout": self.timeout,
+            **self.generation,
             "headers": sanitized_headers(self.headers),
         }
 

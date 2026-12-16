@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+from io import BytesIO
 import shutil
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
+import pytest
 import yaml
 
 from core.config_center import ConfigCenter
@@ -448,6 +450,120 @@ class TestStreamingEndToEnd:
         assert records[0]["model"] == "fake-model"
         assert records[0]["prompt_tokens"] == 5
         assert records[0]["completion_tokens"] == 10
+
+
+def test_stream_multiline_sse_trailing_usage_and_generation_limits(monkeypatch):
+    client = OpenAIClient(api_key="fixture", base_url="https://model.test/v1", model="local",
+                          temperature=0, max_tokens=256, top_p=0.8)
+    tracker = Mock()
+    stream = (
+        b': keep-alive\n\ndata: {"choices":\ndata: [{"delta":{"content":"ok"}}]}\n\n'
+        b'data: {"choices":[{"finish_reason":"stop"}]}\n\n'
+        b'data: {"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":2}}\n\n'
+        b'data: [DONE]\n\n'
+    )
+    def send(req, timeout):
+        payload = json.loads(req.data)
+        assert payload["temperature"] == 0 and payload["top_p"] == 0.8
+        assert payload["max_tokens"] == 180
+        return BytesIO(stream)
+    monkeypatch.setattr("urllib.request.urlopen", send)
+    chunks = list(TrackedLLMClient(client, "demo", tracker).chat_stream(
+        [{"role": "user", "content": "hello"}], max_tokens=180
+    ))
+    assert chunks[0]["delta"] == "ok" and chunks[-1]["finish_reason"] == "stop"
+    tracker.record.assert_called_once_with("demo", "local", prompt_tokens=3, completion_tokens=2)
+
+
+@pytest.mark.parametrize(("api", "stream", "code"), [
+    ("openai", b'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n', "incomplete_response"),
+    ("openai", b'data: {"choices":[{"finish_reason":"length"}]}\n\n', "incomplete_response"),
+    ("openai", b'data: 123\n\n', "invalid_response"),
+    ("openai", b'data: broken\n\n', "invalid_response"),
+    ("openai", b'data: ' + b'x' * 260, "invalid_response"),
+    ("responses", b'data: {"type":"response.failed"}\n\n', "incomplete_response"),
+    ("anthropic", b'data: {"type":"message_start"}\n\n', "incomplete_response"),
+    ("anthropic", b'data: {"type":"error","error":{"message":"fixture"}}\n\n', "provider_error"),
+])
+def test_incomplete_or_invalid_stream_cannot_succeed(monkeypatch, api, stream, code):
+    client = create_llm_client("demo", api_format=api, api_key="fixture",
+                               base_url="https://model.test/v1", model="local")
+    monkeypatch.setattr(provider_base, "MAX_PROVIDER_RESPONSE_BYTES", 256)
+    monkeypatch.setattr("urllib.request.urlopen", lambda req, timeout: BytesIO(stream))
+    chunks = list(client.chat_stream([{"role": "user", "content": "hello"}]))
+    assert chunks[-1]["error"]["code"] == code
+    assert "fixture" not in str(chunks)
+
+
+def test_provider_edit_is_validated_before_mutation_and_reaches_responses_payload(tmp_path):
+    path = tmp_path / "config.yaml"
+    manager = LLMConfigManager(ConfigCenter(path))
+    params = {"base_url": "https://model.test/v1", "model": "local", "api_key": "fixture",
+              "api_format": "responses", "max_tokens": 120}
+    assert manager.add_provider("demo", params, set_current=True)["ok"]
+    before = path.read_bytes()
+    assert not manager.add_provider("demo", {"model": ""}, set_current=True)["ok"]
+    assert manager.get_current_provider()["model"] == "local" and path.read_bytes() == before
+    assert manager.add_provider("demo", {"temperature": 0})["ok"]
+    client = LLMConfigManager(ConfigCenter(path)).create_client()
+    with patch.object(ConfiguredLLMClient, "_post_json", return_value={"output_text": "ok"}) as post:
+        assert client.complete("test")["content"] == "ok"
+    payload = post.call_args.args[1]
+    assert payload["max_output_tokens"] == 120 and payload["temperature"] == 0
+
+
+@pytest.mark.parametrize("options", [
+    {"api_format": "invalid"}, {"temperature": True}, {"api_format": "anthropic", "temperature": 1.2},
+    {"max_tokens": 3.2}, {"api_format": "responses", "max_output_tokens": -1}, {"timeout": 0},
+])
+def test_one_off_invalid_options_fail_before_request(options):
+    client = OpenRouterClient(api_key="fixture")
+    messages = [{"role": "user", "content": "hello"}]
+    with patch("urllib.request.urlopen") as post:
+        assert client.chat(messages, **options)["error"]["code"] == "invalid_provider_options"
+        assert list(client.chat_stream(messages, **options))[0]["error"]["code"] == "invalid_provider_options"
+        post.assert_not_called()
+
+
+def test_request_timeout_is_scoped_and_response_errors_are_sanitized(monkeypatch):
+    client = OpenRouterClient(api_key="fixture", timeout=5)
+    calls = []
+
+    def respond(req, timeout):
+        calls.append(timeout)
+        return BytesIO(b'{"error":{"message":"fixture"}}')
+
+    monkeypatch.setattr("urllib.request.urlopen", respond)
+    for options in ({"timeout": 2}, {}):
+        answer = client.complete("hello", **options)
+        assert answer["error"]["code"] == "provider_error" and "fixture" not in str(answer)
+    assert calls == [2, 5]
+
+
+def test_partial_update_keeps_legacy_format_but_not_credentials_on_endpoint_change(tmp_path):
+    cc = _write_custom_config(tmp_path, {"demo": {
+        "format": "anthropic", "base_url": "https://model.test/v1", "api_key": "fixture",
+        "model": "demo", "headers": {"X-Account": "test"},
+    }})
+    manager = LLMConfigManager(cc, restore_on_startup=False)
+    assert manager.add_provider("demo", {"temperature": 0.5})["ok"]
+    assert cc.get_llm_provider_config("demo")["api_format"] == "anthropic"
+    assert manager.add_provider("demo", {"base_url": "https://other.test/v1"})["ok"]
+    updated = cc.get_llm_provider_config("demo")
+    assert "api_key" not in updated and "headers" not in updated
+
+
+def test_optional_usage_cannot_discard_an_answer():
+    wrapped = Mock()
+    tracker = Mock()
+    client = TrackedLLMClient(wrapped, "demo", tracker)
+    for count in ("not a count", -1, True):
+        wrapped.chat.return_value = {"content": "done", "usage": {"input_tokens": count}}
+        assert client.chat([])["content"] == "done"
+    tracker.record.assert_not_called()
+    tracker.record.side_effect = OSError("storage unavailable")
+    wrapped.chat.return_value = {"content": "done", "usage": {"input_tokens": 2}}
+    assert client.chat([])["content"] == "done"
 
 
 class TestUnifiedProviderConfig:

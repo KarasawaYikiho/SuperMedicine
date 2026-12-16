@@ -7,7 +7,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
-from core.config_center import ConfigCenter, resolve_config_path
+from core.config_center import ConfigCenter, ConfigConflictError, resolve_config_path
 from core.llm_manager import LLMConfigManager
 from core.logs.report import LogReportError, resolve_log_storage_locations
 from core.logs.session import (
@@ -140,31 +140,22 @@ class PermissionLogSystemService:
 
         def action() -> dict[str, Any]:
             from core import API_VERSION
-            from core.services.execution import LLMService
-
-            provider_result = LLMService(
-                self.project_root, config_path=self.config.config_path
-            ).show_provider()
-            provider = (
-                provider_result.data
-                if provider_result.ok and isinstance(provider_result.data, dict)
-                else {}
+            registry = PluginRegistry(
+                self.resource_root / "plugins", allow_package_fallback=False
             )
+            plugin_count = len(registry.discover())
             runtime = required_runtime_snapshot(
                 self.project_root,
                 config_path=self.config.config_path,
                 resource_root=self.resource_root,
+                config=self.config, registry=registry,
             )
             return {
                 "version": API_VERSION,
                 "project_dir": str(self.project_root),
                 "config_initialized": self.config.config_path.exists(),
-                "plugin_count": len(
-                    PluginRegistry(
-                        self.resource_root / "plugins", allow_package_fallback=False
-                    ).discover()
-                ),
-                "llm_provider": provider.get("provider", "未配置") if provider else "未配置",
+                "plugin_count": plugin_count,
+                "llm_provider": self.config.get_llm_runtime_provider_name() or "未配置",
                 "required_runtime": runtime,
                 "ok": bool(runtime["harness"]["healthy"])
                 and bool(runtime["rag"]["healthy"]),
@@ -186,6 +177,7 @@ class PermissionLogSystemService:
                 self.project_root,
                 config_path=self.config.config_path,
                 resource_root=self.resource_root,
+                config=self.config,
             )
             database_path = self.config.config_path.parent / "data.db"
             result: dict[str, Any] = {
@@ -307,7 +299,7 @@ class PermissionLogSystemService:
         return self._call("set_application_log_limit", action)
 
     def write_log(
-        self, message: str, *, session_id: str | None = None
+        self, message: str, *, session_id: str | None = None, receipt_only: bool = False
     ) -> ServiceResult[dict[str, Any]]:
         if not isinstance(message, str) or not message.strip():
             return ServiceResult.failure(
@@ -326,6 +318,7 @@ class PermissionLogSystemService:
                 severity="INFO",
                 surface=os.environ.get(ACTIVE_LOG_SURFACE_ENV) or "SERVICE",
                 module=module,
+                receipt_only=receipt_only,
             ),
         )
 
@@ -366,6 +359,9 @@ class PermissionLogSystemService:
     def _call(self, operation: str, action: Callable[[], Any]) -> ServiceResult[Any]:
         try:
             return ServiceResult.success(action(), meta=self._meta(operation))
+        except ConfigConflictError as exc:
+            self.config.reload()
+            return ServiceResult.failure("config_conflict", str(exc), meta=self._meta(operation))
         except FullAccessConfirmationRequired as exc:
             return ServiceResult.failure(
                 "full_access_confirmation_required",

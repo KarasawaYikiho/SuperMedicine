@@ -21,6 +21,7 @@ from core.path_safety import (
     resolve_project_root,
     validate_path_in_project_root,
 )
+from core.secure_files import atomic_write
 from core.time_utils import utc_now
 
 
@@ -178,9 +179,9 @@ class WorkspaceManager:
         else:
             metadata = WorkspaceMetadata(id=slug, created_at=now, updated_at=now)
 
-        metadata_file.write_text(
-            yaml.safe_dump(metadata.to_dict(), sort_keys=False, allow_unicode=True),
-            encoding="utf-8",
+        atomic_write(
+            metadata_file,
+            yaml.safe_dump(metadata.to_dict(), sort_keys=False, allow_unicode=True).encode("utf-8"),
         )
         return WorkspaceInfo(id=slug, path=workspace, metadata=metadata)
 
@@ -330,9 +331,9 @@ class WorkspaceManager:
             "recent_workspace_id": selected,
             "updated_at": utc_now(),
         }
-        state_path.write_text(
-            yaml.safe_dump(data, sort_keys=False, allow_unicode=True),
-            encoding="utf-8",
+        atomic_write(
+            state_path,
+            yaml.safe_dump(data, sort_keys=False, allow_unicode=True).encode("utf-8"),
         )
         return state_path
 

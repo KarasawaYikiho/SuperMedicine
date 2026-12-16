@@ -217,7 +217,8 @@
                 return text ? [prefix + "：" + text.slice(0, 500)] : [];
             }
             return Object.keys(value).flatMap(function (key) {
-                if (blockedKey.test(key)) return [];
+                const isLimit = key === "max_tokens" && Number.isSafeInteger(value[key]) && value[key] > 0;
+                if (blockedKey.test(key) && !isLimit) return [];
                 const label = labels[key] || key.replace(/_/g, " ");
                 return lines(value[key], prefix ? prefix + " / " + label : label, depth + 1);
             });
@@ -278,7 +279,7 @@
             }
             target = assistantStreamMessage;
         }
-        target.querySelector(".message-body").textContent += content;
+        target.querySelector(".message-body").append(document.createTextNode(content));
         messagesEl.scrollTop = messagesEl.scrollHeight;
     }
 
@@ -424,6 +425,8 @@
                 confirmation_mismatch: "确认信息与所选记录不符，请重新选择。",
                 full_access_confirmation_required: "请明确确认切换到完全访问模式。",
                 invalid_tool_candidate: "工具候选已变化或不可用，请重新扫描。",
+                invalid_provider_options: "请检查接口格式、超时和生成参数。",
+                config_conflict: "配置已由其他窗口修改，请刷新后重试。",
                 chat_unavailable: "对话服务暂时不可用，请检查模型配置后重试。",
                 internal_error: "系统暂时无法完成请求，请稍后重试。"
             };
@@ -1424,23 +1427,20 @@
         );
     }
 
+    let providerRevision = 0;
     async function loadLLMProviders() {
+        const revision = ++providerRevision;
         try {
             const data = await apiCall("GET", "/api/v1/llm/providers");
+            if (revision !== providerRevision) return;
             var providers = Array.isArray(data) ? data : (data.providers || []);
             renderLLMProviders(providers);
-
-            // 同步当前提供商信息
-            try {
-                const status = await apiCall("GET", "/api/v1/status");
-                document.getElementById("llm-current-info").innerHTML =
-                    '<div><span class="text-muted">提供商：</span> ' +
-                    escapeHtml(status.llm_provider || data.current_provider || "无") +
-                    "</div>";
-            } catch (e) {
-                document.getElementById("llm-current-info").innerHTML = '<span class="text-muted">无法加载当前提供商</span>';
-            }
+            const active = providers.find(p => p.current || p.active);
+            const name = data.current_provider || data.last_provider || (active && (active.provider || active.name));
+            document.getElementById("llm-current-info").textContent = "提供商：" + (name || "无");
         } catch (err) {
+            if (revision !== providerRevision) return;
+            document.getElementById("llm-current-info").textContent = "无法加载当前提供商";
             showToast("加载 LLM 提供商失败: " + err.message, "error");
         }
     }
@@ -1504,6 +1504,7 @@
             form.classList.toggle("hidden");
         });
         document.getElementById("btn-cancel-llm").addEventListener("click", function () {
+            document.getElementById("llm-api-key").value = "";
             form.classList.add("hidden");
         });
         document.getElementById("btn-save-llm").addEventListener("click", async function () {
@@ -1512,7 +1513,6 @@
                 showToast("提供商名称为必填项", "warning");
                 return;
             }
-            var timeoutRaw = document.getElementById("llm-timeout").value.trim();
             var body = {
                 provider: provider,
                 api_format: document.getElementById("llm-api-format").value.trim() || undefined,
@@ -1522,18 +1522,32 @@
                 api_key: document.getElementById("llm-api-key").value.trim() || undefined,
                 set_current: document.getElementById("llm-set-current").checked
             };
-            if (timeoutRaw) body.timeout = Number(timeoutRaw);
+            const numeric = {timeout: "llm-timeout", max_tokens: "llm-max-tokens", temperature: "llm-temperature", top_p: "llm-top-p"};
+            for (const [key, id] of Object.entries(numeric)) {
+                const raw = document.getElementById(id).value.trim();
+                if (!raw) continue;
+                const value = Number(raw);
+                if (!Number.isFinite(value) || (key === "max_tokens" && !Number.isSafeInteger(value))) {
+                    showToast("请检查参数 " + key + " 的格式。", "warning");
+                    document.getElementById(id).focus();
+                    return;
+                }
+                body[key] = value;
+            }
+            this.disabled = true;
             try {
                 await apiCall("POST", "/api/v1/llm/providers", body);
                 showToast("LLM 提供商已保存", "success");
                 form.classList.add("hidden");
-                ["llm-provider-name", "llm-api-format", "llm-base-url", "llm-model", "llm-api-key-env", "llm-api-key", "llm-timeout"].forEach(function (id) {
+                ["llm-provider-name", "llm-api-format", "llm-base-url", "llm-model", "llm-api-key-env", "llm-api-key", ...Object.values(numeric)].forEach(function (id) {
                     document.getElementById(id).value = "";
                 });
                 document.getElementById("llm-set-current").checked = false;
                 loadLLMProviders();
             } catch (err) {
                 showToast("保存 LLM 提供商失败: " + err.message, "error");
+            } finally {
+                this.disabled = false;
             }
         });
     }

@@ -1,9 +1,4 @@
-"""Experience learning storage foundation.
-
-This module provides additive JSONL storage primitives for user-confirmed
-experience summaries. It deliberately does not integrate with CLI, TUI, or RAG
-actions yet.
-"""
+"""Shared JSONL storage for user-confirmed experience summaries."""
 
 from __future__ import annotations
 
@@ -14,6 +9,7 @@ import tempfile
 import uuid
 from typing import Any, Literal
 
+from core.secure_files import atomic_write, exclusive_writer
 from core.time_utils import utc_now
 from core.workspace import WorkspaceManager
 
@@ -410,33 +406,35 @@ class ExperienceStore:
             if scope == "general"
             else self.workspace_confirmed_path(workspace_id)
         )
-        records = self._read_jsonl(path)
-        updated: ExperienceRecord | None = None
-        rewritten: list[ExperienceRecord] = []
-        for record in records:
-            if record.id == record_id:
-                updated = ExperienceRecord(
-                    id=record.id,
-                    scope=record.scope,
-                    workspace_id=record.workspace_id,
-                    title=title if title is not None else record.title,
-                    summary=summary if summary is not None else record.summary,
-                    tags=list(tags) if tags is not None else list(record.tags),
-                    created_at=record.created_at,
-                    updated_at=utc_now(),
-                    raw_conversation_stored=False,
-                    confirmed=True,
-                )
-                validate_confirmed_record(updated)
-                if updated.scope == "general":
-                    validate_general_experience_privacy(updated)
-                rewritten.append(updated)
-            else:
-                rewritten.append(record)
-        if updated is None:
-            raise ExperienceValidationError(f"Experience record not found: {record_id}")
-        self._write_jsonl(path, rewritten)
-        return updated
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with exclusive_writer(path.with_suffix(".lock")):
+            records = self._read_jsonl(path)
+            updated: ExperienceRecord | None = None
+            rewritten: list[ExperienceRecord] = []
+            for record in records:
+                if record.id == record_id:
+                    updated = ExperienceRecord(
+                        id=record.id,
+                        scope=record.scope,
+                        workspace_id=record.workspace_id,
+                        title=title if title is not None else record.title,
+                        summary=summary if summary is not None else record.summary,
+                        tags=list(tags) if tags is not None else list(record.tags),
+                        created_at=record.created_at,
+                        updated_at=utc_now(),
+                        raw_conversation_stored=False,
+                        confirmed=True,
+                    )
+                    validate_confirmed_record(updated)
+                    if updated.scope == "general":
+                        validate_general_experience_privacy(updated)
+                    rewritten.append(updated)
+                else:
+                    rewritten.append(record)
+            if updated is None:
+                raise ExperienceValidationError(f"Experience record not found: {record_id}")
+            self._write_jsonl(path, rewritten)
+            return updated
 
     def delete_experience(
         self, record_id: str, *, workspace_id: str, scope: ExperienceScope
@@ -449,18 +447,20 @@ class ExperienceStore:
             if scope == "general"
             else self.workspace_confirmed_path(workspace_id)
         )
-        records = self._read_jsonl(path)
-        deleted: ExperienceRecord | None = None
-        remaining: list[ExperienceRecord] = []
-        for record in records:
-            if record.id == record_id:
-                deleted = record
-            else:
-                remaining.append(record)
-        if deleted is None:
-            raise ExperienceValidationError(f"Experience record not found: {record_id}")
-        self._write_jsonl(path, remaining)
-        return deleted
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with exclusive_writer(path.with_suffix(".lock")):
+            records = self._read_jsonl(path)
+            deleted: ExperienceRecord | None = None
+            remaining: list[ExperienceRecord] = []
+            for record in records:
+                if record.id == record_id:
+                    deleted = record
+                else:
+                    remaining.append(record)
+            if deleted is None:
+                raise ExperienceValidationError(f"Experience record not found: {record_id}")
+            self._write_jsonl(path, remaining)
+            return deleted
 
     def export_experiences(
         self,
@@ -484,25 +484,22 @@ class ExperienceStore:
         if path is not None:
             output_path = Path(path)
             output_path.parent.mkdir(parents=True, exist_ok=True)
-            output_path.write_text(rendered, encoding="utf-8")
+            atomic_write(output_path, rendered.encode("utf-8"))
         return rendered
 
     def _append_jsonl(self, path: Path, record: ExperienceRecord) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8", newline="\n") as handle:
-            handle.write(
-                json.dumps(record.to_dict(), ensure_ascii=False, sort_keys=True)
-            )
-            handle.write("\n")
+        line = json.dumps(record.to_dict(), ensure_ascii=False, sort_keys=True) + "\n"
+        with exclusive_writer(path.with_suffix(".lock")):
+            with path.open("a", encoding="utf-8", newline="\n") as handle:
+                handle.write(line)
 
     def _write_jsonl(self, path: Path, records: list[ExperienceRecord]) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("w", encoding="utf-8", newline="\n") as handle:
-            for record in records:
-                handle.write(
-                    json.dumps(record.to_dict(), ensure_ascii=False, sort_keys=True)
-                )
-                handle.write("\n")
+        content = "".join(
+            json.dumps(record.to_dict(), ensure_ascii=False, sort_keys=True) + "\n"
+            for record in records
+        )
+        atomic_write(path, content.encode("utf-8"))
 
     def _read_jsonl(self, path: Path) -> list[ExperienceRecord]:
         if not path.is_file():

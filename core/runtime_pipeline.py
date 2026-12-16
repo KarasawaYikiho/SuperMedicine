@@ -89,10 +89,9 @@ class HarnessRuntime:
         success = status == "success"
         terminal_state = "completed" if success else "failed"
         duration_ms = (perf_counter() - run._started_at) * 1000
-        latest_step = self._checkpoints.get_latest_step(run.run_id) or 0
         self._checkpoints.save(
             run.run_id,
-            latest_step + 1,
+            self._checkpoints.next_step(run.run_id),
             terminal_state,
             agent_id=run.agent_id,
             status=status,
@@ -106,10 +105,13 @@ class HarnessRuntime:
             ),
             stage_history=[*run.stages, {"name": "finalize", "status": status}],
         )
-        self._performance_monitor.record(
-            run.agent_id, run.run_id, duration_ms, success=success
-        )
         verification = CheckpointVerifier(self._checkpoints.base_dir).verify(run.run_id)
+        verified = verification["structurally_complete"] and verification["final_state_success"] == success
+        self._performance_monitor.record(
+            run.agent_id, run.run_id, duration_ms, success=success and verified
+        )
+        if not verified:
+            raise RuntimeError("Harness terminal checkpoint verification failed")
         run._finalized = {
             "run_id": run.run_id,
             "finalized": True,

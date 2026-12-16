@@ -70,6 +70,29 @@ class CheckpointRepository:
         loaded = json.loads(status_file.read_text(encoding="utf-8"))
         return loaded if isinstance(loaded, dict) else None
 
+    def step_numbers(self, task_id: str) -> list[int]:
+        """Include incomplete steps so an append never overwrites their evidence."""
+        task_dir = self.base_dir / task_id
+        if not task_dir.is_dir():
+            return []
+        numbers = []
+        for path in task_dir.iterdir():
+            suffix = path.name.removeprefix("step-")
+            if path.name.startswith("step-") and suffix.isascii() and suffix.isdigit() and path.is_dir():
+                numbers.append(int(suffix))
+        return numbers
+
+    def latest(self, task_id: str) -> tuple[int, dict[str, Any]] | None:
+        """Read only as many snapshots as needed for recovery, not the full audit."""
+        for number in sorted(self.step_numbers(task_id), reverse=True):
+            try:
+                snapshot = self.read(task_id, number)
+            except (UnicodeError, json.JSONDecodeError):
+                continue
+            if snapshot is not None:
+                return number, snapshot
+        return None
+
     def scan(self, task_id: str) -> CheckpointScan:
         task_dir = self.base_dir / task_id
         if not task_dir.exists():
@@ -102,7 +125,7 @@ class CheckpointRepository:
                 continue
             try:
                 data = json.loads(status_file.read_text(encoding="utf-8"))
-            except json.JSONDecodeError as exc:
+            except (UnicodeError, json.JSONDecodeError) as exc:
                 warnings.append(
                     self._warning(status_file, "malformed_json", str(exc), step=step)
                 )
@@ -196,14 +219,15 @@ class CheckpointManager:
         return self.repository.read(task_id, step)
 
     def load_latest(self, task_id: str) -> dict[str, Any] | None:
-        latest = self.get_latest_step(task_id)
-        if latest is None:
-            return None
-        return self.load(task_id, latest)
+        latest = self.repository.latest(task_id)
+        return latest[1] if latest else None
 
     def get_latest_step(self, task_id: str) -> int | None:
-        steps = [int(item["step"]) for item in self.repository.scan(task_id).steps]
-        return max(steps) if steps else None
+        latest = self.repository.latest(task_id)
+        return latest[0] if latest else None
+
+    def next_step(self, task_id: str) -> int:
+        return max(self.repository.step_numbers(task_id), default=0) + 1
 
     def recovery_report(self, task_id: str) -> dict[str, Any]:
         checkpoint = self.load_latest(task_id)

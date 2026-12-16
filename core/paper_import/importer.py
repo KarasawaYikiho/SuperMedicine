@@ -179,22 +179,27 @@ class PaperImporter:
         # Keep curated metadata and never index a DOI/PMID duplicate's bytes
         # under the original paper's identity. Retry only from the stored copy.
         stored = self._original(workspace, existing)
+        verified: bytes | None = None
         if not stored.exists() and sha256 == existing.sha256:
             # Repair a lost archive only from a byte-identical input. A DOI/PMID
             # match alone is not proof of identity and must not overwrite a copy.
             atomic_write(stored, source_bytes)
-        try:
-            available = stored.is_file() and hashlib.sha256(stored.read_bytes()).hexdigest() == existing.sha256
-        except OSError:
-            available = False
-        if not available:
+            verified = source_bytes
+        else:
+            try:
+                archived = stored.read_bytes()
+                if hashlib.sha256(archived).hexdigest() == existing.sha256:
+                    verified = archived
+            except OSError:
+                pass
+        if verified is None:
             from core.services.rag import RAGService
 
             RAGService.remove_workspace_document(workspace.path, str(existing.id))
             status = "imported_with_index_error"
             warnings = ["rag_index_failed: original missing or changed; restore the original paper"]
         else:
-            status, warnings = self._index_paper(workspace, existing)
+            status, warnings = self._index_paper(workspace, existing, source_bytes=verified, refresh=True)
         self._log_duplicate_import(
             index_status=status,
             import_log_path=paths.log,
@@ -226,7 +231,6 @@ class PaperImporter:
         now: datetime,
         metadata: PaperMetadata | dict[str, Any] | None,
     ) -> PaperImportResult:
-        atomic_write(paths.stored, source_bytes)
         paper = PaperMetadata(
             id=sha256,
             sha256=sha256,
@@ -236,6 +240,7 @@ class PaperImporter:
             updated_at=now,
         )
         self._apply_editable_metadata(paper, metadata)
+        atomic_write(paths.stored, source_bytes)
         self._write_metadata(paths.metadata, paper)
         import_status, import_warnings = self._index_paper(
             workspace, paper, source_bytes=source_bytes
@@ -289,7 +294,7 @@ class PaperImporter:
         )
 
     def _index_paper(
-        self, workspace: WorkspaceInfo, paper: PaperMetadata, *, source_bytes: bytes | None = None
+        self, workspace: WorkspaceInfo, paper: PaperMetadata, *, source_bytes: bytes, refresh: bool = False
     ) -> tuple[str, list[str]]:
         """A copy can succeed without indexing; never report empty text as indexed."""
         from core.services.rag import RAGService
@@ -299,12 +304,8 @@ class PaperImporter:
         try:
             stored = self._original(workspace, paper)
             document_id = str(paper.id)
-            if source_bytes is None:
-                if self._refresh_citation(workspace, paper):
-                    return "imported", []
-                source_bytes = stored.read_bytes()
-                if hashlib.sha256(source_bytes).hexdigest() != paper.sha256:
-                    raise ValueError("Stored paper no longer matches the original")
+            if refresh and self._refresh_citation(workspace, paper):
+                return "imported", []
             page_texts = None
             warnings: list[str] = []
             if paper.format == ".pdf":
@@ -328,7 +329,7 @@ class PaperImporter:
             config = ConfigCenter(self.config_path)
             if config.load_error:
                 raise ValueError("Cannot read indexing settings")
-            settings = config.get_rag_config()
+            settings = config.validated_rag_config()
             RAGService.index_workspace_document(
                 workspace.path,
                 text=text,
@@ -338,8 +339,8 @@ class PaperImporter:
                 doi=paper.doi,
                 pmid=paper.pmid,
                 page_texts=page_texts,
-                chunk_size=int(str(settings["chunk_size"])),
-                chunk_overlap=int(str(settings["chunk_overlap"])),
+                chunk_size=settings["chunk_size"],
+                chunk_overlap=settings["chunk_overlap"],
             )
             return "imported", warnings
         except Exception:
@@ -419,10 +420,10 @@ class PaperImporter:
 
         workspace = self.workspace_manager.get_workspace(workspace_id)
         metadata_path = self._metadata_path_for_paper(workspace_id, paper_id)
-        if not metadata_path.is_file():
-            raise MissingPaperSourceError(f"Paper metadata not found: {paper_id}")
         lock = self._workspace_child(workspace, "papers", "imports", "import-log.lock")
         with exclusive_writer(lock):
+            if not metadata_path.is_file():
+                raise MissingPaperSourceError(f"Paper metadata not found: {paper_id}")
             metadata = self._load_metadata(metadata_path)
             if metadata.id != paper_id:
                 raise MissingPaperSourceError("Paper metadata ID does not match requested paper")
@@ -464,8 +465,15 @@ class PaperImporter:
     ) -> None:
         for field in _EDITABLE_METADATA_FIELDS:
             value = _metadata_value(metadata, field)
-            if value is not None:
-                setattr(paper_metadata, field, value)
+            if value is None:
+                continue
+            if field in {"authors", "tags"}:
+                if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+                    raise PaperMetadataError(f"{field} must be a list of strings")
+                value = list(value)
+            elif not isinstance(value, str):
+                raise PaperMetadataError(f"{field} must be a string")
+            setattr(paper_metadata, field, value)
 
     def _find_metadata_duplicate(
         self,

@@ -138,12 +138,16 @@ def test_tui_can_configure_provider_by_reference_and_toggle_agents(tmp_path, mon
     paths = RuntimePaths.resolve(project_root=tmp_path, config_path=tmp_path / "state/config.yaml")
     add = {
         "operation": "action", "route": "llm",
-        "value": "add:demo https://example.invalid/v1 sample FIXTURE_API_KEY",
+        "value": "add:demo https://example.invalid/v1 sample FIXTURE_API_KEY max_tokens=260 temperature=0",
     }
     assert bridge_request(add, paths)["ok"]
     assert bridge_request(add, paths)["error"]["code"] == "provider_exists"
     catalog = bridge_request({"operation": "catalog"}, paths)["data"]
     assert catalog["current_provider"] == "demo"
+    from core.config_center import ConfigCenter
+
+    saved = ConfigCenter(paths.config_path).get_llm_provider_config("demo")
+    assert saved["max_tokens"] == 260 and saved["temperature"] == 0
     assert "not-for-display" not in str(catalog)
     for mode in ("on", "off"):
         result = bridge_request(

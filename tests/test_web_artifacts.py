@@ -38,6 +38,33 @@ def test_web_flags_require_literal_booleans(client, url, body):
     assert response.json()["error"]["code"] == "invalid_boolean"
 
 
+@pytest.mark.parametrize(("key", "bad"), [
+    ("max_tokens", 1.5), ("max_tokens", False), ("temperature", 2.1),
+    ("top_p", 0), ("timeout", "nan"), ("timeout", -1), ("api_format", "unknown"),
+    ("model", []), ("base_url", False), ("headers", {"field": []}),
+])
+def test_web_provider_options_reject_invalid_edits(client, key, bad):
+    url = "/api/v1/llm/providers"
+    options = {"provider": "sample", "max_tokens": 200, "temperature": 0, "top_p": 0.85}
+    assert client.post(url, json=options).status_code == 200
+    invalid = client.post(url, json={"provider": "sample", key: bad})
+    assert invalid.status_code == 422 and invalid.json()["error"]["code"] == "invalid_provider_options"
+    current = client.get(url).json()["providers"][0]
+    assert all(current[name] == value for name, value in options.items())
+
+
+def test_web_config_conflict_advises_reload(client, monkeypatch):
+    from core.config_center import ConfigCenter, ConfigConflictError
+
+    def conflict(self):
+        raise ConfigConflictError("Reload and retry")
+
+    monkeypatch.setattr(ConfigCenter, "save", conflict)
+    response = client.post("/api/v1/llm/providers", json={"provider": "sample", "max_tokens": 100})
+    assert response.status_code == 409 and response.json()["error"]["code"] == "config_conflict"
+    assert not client.get("/api/v1/llm/providers").json()["providers"]
+
+
 def test_experience_delete_requires_explicit_matching_confirmation(client):
     assert client.post("/api/v1/workspaces", json={"id": "demo"}).status_code == 200
     url = "/api/v1/workspaces/demo/experiences"

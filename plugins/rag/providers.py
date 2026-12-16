@@ -195,8 +195,21 @@ class LocalRAGProvider(RAGProvider):
             self._load_index()
 
     def _load_index(self) -> list[dict[str, Any]]:
+        return self._read_index(self._index_file)
+
+    @staticmethod
+    def validate_existing_index(storage_dir: Path) -> None:
+        if storage_dir.exists() and not storage_dir.is_dir():
+            raise ValueError("Local RAG storage must be a directory")
+        index = storage_dir / "documents.json"
+        if index.resolve().parent != storage_dir.resolve():
+            raise ValueError("Local RAG index must remain inside its storage directory")
+        LocalRAGProvider._read_index(index)
+
+    @staticmethod
+    def _read_index(index: Path) -> list[dict[str, Any]]:
         try:
-            with self._index_file.open(encoding="utf-8") as handle:
+            with index.open(encoding="utf-8") as handle:
                 documents = json.load(handle)
         except FileNotFoundError:
             return []
