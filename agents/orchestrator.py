@@ -67,11 +67,11 @@ class StateMachine:
             raise ValueError(
                 f"Invalid transition: {self.state.value} -> {new_state.value}"
             )
-        # 从 RETRY 状态尝试再次 DISPATCH 时检查重试次数
-        if self.state == TaskState.RETRY and new_state == TaskState.DISPATCH:
+        # Reserve a retry before changing state. The initial dispatch is free,
+        # and an exhausted request must leave the failure checkpoint intact.
+        if new_state == TaskState.RETRY:
             if self.retry_count >= self._max_retries:
                 raise RuntimeError(f"Max retries ({self._max_retries}) exceeded")
-        if new_state == TaskState.RETRY:
             self.retry_count += 1
         old_state = self.state
         self.state = new_state
@@ -90,6 +90,8 @@ class StateMachine:
         )
 
     def can_resume(self) -> bool:
+        if self.state == TaskState.RETRY:
+            return True  # This dispatch has already reserved its slot.
         return (
             self.state != TaskState.COMPLETED and self.retry_count < self._max_retries
         )
@@ -112,6 +114,8 @@ class Orchestrator:
         checkpoint_manager: CheckpointManager | None = None,
         checkpoint_dir: Path | None = None,
         permission_check: Callable[[str, dict[str, Any]], bool] | None = None,
+        *,
+        max_retries: int = 3,
     ):
         self._agents: dict[str, BaseAgent] = {}
         self.checkpoint_manager = checkpoint_manager or CheckpointManager(
@@ -120,6 +124,7 @@ class Orchestrator:
         self._task_steps: dict[str, int] = {}
         self._task_states: dict[str, StateMachine] = {}
         self._permission_check = permission_check
+        self._max_retries = max_retries
 
     def register_agent(self, agent: BaseAgent) -> None:
         self._agents[agent.agent_id] = agent
@@ -181,7 +186,7 @@ class Orchestrator:
         state_key = f"{task_id}:{agent_id}"
         machine = self._task_states.get(state_key)
         if machine is None or machine.state == TaskState.COMPLETED:
-            machine = StateMachine(task_id=task_id)
+            machine = StateMachine(task_id=task_id, max_retries=self._max_retries)
         self._task_states[state_key] = machine
         if machine.state == TaskState.PLANNING:
             machine.transition(

@@ -98,6 +98,23 @@ class TestSessionTTL:
         assert len(active) == 1
         assert active[0].session_id == s2.session_id
 
+    def test_get_enforces_ttl_before_cleanup_and_after_database_reload(self, tmp_path):
+        from core.database import Database
+
+        from datetime import timedelta
+
+        with Database(tmp_path / "sessions.db") as db:
+            manager = SessionManager(ttl_seconds=60, db=db)
+            session = manager.create()
+            session.created_at -= timedelta(seconds=120)
+            db.execute(
+                "UPDATE sessions SET created_at = ? WHERE id = ?",
+                (session.created_at.isoformat(), session.session_id),
+            )
+            assert manager.get(session.session_id) is None
+            assert manager.get(session.session_id) is None
+            assert SessionManager(db=db).get(session.session_id) is not None
+
     def test_no_ttl_default(self):
         """验证默认无 TTL 不清理"""
         manager = SessionManager()

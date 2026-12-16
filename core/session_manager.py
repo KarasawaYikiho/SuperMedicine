@@ -92,6 +92,9 @@ class SessionManager:
         # 1) Check in-memory cache first
         session = self._sessions.get(session_id)
         if session is not None:
+            if self._ttl_seconds is not None and session.age_seconds > self._ttl_seconds:
+                self._sessions.pop(session_id, None)
+                return None
             return session
 
         # 2) Fall back to database
@@ -103,6 +106,8 @@ class SessionManager:
                 session._data = db_session.get("data", {})
                 if "created_at" in db_session:
                     session.created_at = datetime.fromisoformat(db_session["created_at"])
+                if self._ttl_seconds is not None and session.age_seconds > self._ttl_seconds:
+                    return None
                 session.mark_clean()
                 self._sessions[session.session_id] = session
                 return session

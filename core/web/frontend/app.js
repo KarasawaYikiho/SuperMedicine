@@ -60,6 +60,12 @@
     let socketReady = false;
     let searchRevision = 0;
     let paperRevision = 0;
+    let experienceRevision = 0;
+    let dialogRevision = 0;
+    let toolRevision = 0;
+    let scanRevision = 0;
+    let logListRevision = 0;
+    let logDetailRevision = 0;
     let latestDiagnostics = {};
     let webAuthToken = sessionStorage.getItem("supermedicine.webAuthToken") || "";
 
@@ -326,9 +332,14 @@
         if (currentWorkspaceId !== (normalized || null)) {
             searchRevision++;
             paperRevision++;
+            experienceRevision++;
+            dialogRevision++;
+            resetToolView();
             document.getElementById("paper-search-results").textContent = "";
             document.getElementById("paper-import-status").textContent = "";
             renderPapers([]);
+            renderExperiences([]);
+            renderDialogHistory([]);
         }
         currentWorkspaceId = normalized || null;
     }
@@ -410,6 +421,9 @@
                 paper_not_found: "找不到该论文，请刷新列表。",
                 tool_not_found: "找不到该工具，请重新扫描。",
                 confirmation_required: "该操作需要明确确认。",
+                confirmation_mismatch: "确认信息与所选记录不符，请重新选择。",
+                full_access_confirmation_required: "请明确确认切换到完全访问模式。",
+                invalid_tool_candidate: "工具候选已变化或不可用，请重新扫描。",
                 chat_unavailable: "对话服务暂时不可用，请检查模型配置后重试。",
                 internal_error: "系统暂时无法完成请求，请稍后重试。"
             };
@@ -458,7 +472,7 @@
                 fetchStatus();
                 break;
             case "chat":
-                loadChatWorkspaceSelector();
+                loadWorkspaceSelectors();
                 break;
             case "workspaces":
                 loadWorkspaces();
@@ -633,29 +647,9 @@
                 });
                 if (current) sel.value = current;
             });
-        } catch (err) {
-            // 选择器加载失败时保持静默
-        }
-    }
-
-    // ---- 对话工作区选择器 -------------------------------------------------
-
-    async function loadChatWorkspaceSelector() {
-        try {
-            const data = await apiCall("GET", "/api/v1/workspaces");
-            var workspaces = Array.isArray(data) ? data : [];
-            var current = selectedChatWorkspace() || currentWorkspaceId || "";
-            chatWsSelect.innerHTML = '<option value="">无工作区（全局）</option>';
-            workspaces.forEach(function (ws) {
-                var opt = document.createElement("option");
-                opt.value = ws.id || ws.name;
-                opt.textContent = ws.name || ws.id;
-                chatWsSelect.appendChild(opt);
-            });
-            if (current) chatWsSelect.value = current;
             syncWorkspaceSelectors(chatWsSelect.value);
         } catch (err) {
-            // 加载失败时保持静默
+            // 选择器加载失败时保持静默
         }
     }
 
@@ -924,6 +918,10 @@
             var title = document.getElementById("exp-title").value.trim();
             var summary = document.getElementById("exp-summary").value.trim();
             var tags = document.getElementById("exp-tags").value.trim();
+            if (!wsId) {
+                showToast("请先选择工作区", "warning");
+                return;
+            }
             if (!title || !summary) {
                 showToast("标题和摘要为必填项", "warning");
                 return;
@@ -932,6 +930,7 @@
                 var body = { scope: scope, title: title, summary: summary };
                 if (tags) body.tags = tags.split(",").map(function (t) { return t.trim(); });
                 await apiCall("POST", "/api/v1/workspaces/" + encodeURIComponent(wsId) + "/experiences", body);
+                if (wsId !== currentWorkspaceId) return;
                 showToast("经验保存成功", "success");
                 form.classList.add("hidden");
                 document.getElementById("exp-title").value = "";
@@ -948,17 +947,19 @@
         });
         document.getElementById("exp-ws-select").addEventListener("change", function () {
             handleWorkspaceSelection(this.value);
-            if (this.value) loadExperiences(this.value);
         });
     }
 
     async function loadExperiences(wsId) {
         if (!wsId) wsId = document.getElementById("exp-ws-select").value;
-        if (!wsId) return;
+        if (!wsId || wsId !== currentWorkspaceId) return;
+        const revision = ++experienceRevision;
         try {
             const data = await apiCall("GET", "/api/v1/workspaces/" + encodeURIComponent(wsId) + "/experiences");
+            if (revision !== experienceRevision) return;
             renderExperiences(Array.isArray(data) ? data : []);
         } catch (err) {
+            if (revision !== experienceRevision) return;
             showToast("加载经验失败: " + err.message, "error");
         }
     }
@@ -1016,9 +1017,10 @@
     }
 
     async function deleteExperience(wsId, expId, scope) {
-        if (!await requestConfirmation("确定要删除此经验吗？", "删除经验")) return;
+        if (!await requestConfirmation("确定要删除工作区 " + wsId + " 中的经验 " + expId + " 吗？", "删除经验")) return;
+        if (!wsId || wsId !== currentWorkspaceId) return;
         try {
-            await apiCall("DELETE", "/api/v1/workspaces/" + encodeURIComponent(wsId) + "/experiences/" + encodeURIComponent(expId), { scope: scope });
+            await apiCall("DELETE", "/api/v1/workspaces/" + encodeURIComponent(wsId) + "/experiences/" + encodeURIComponent(expId), { scope: scope, confirm: expId });
             showToast("经验已删除", "success");
             loadExperiences(wsId);
         } catch (err) {
@@ -1035,9 +1037,10 @@
         });
         document.getElementById("tool-ws-select").addEventListener("change", function () {
             handleWorkspaceSelection(this.value);
-            if (this.value) {
-                loadTools(this.value);
-            }
+        });
+        document.getElementById("tool-lang-select").addEventListener("change", function () {
+            resetToolView();
+            loadTools();
         });
         document.getElementById("btn-scan-tools").addEventListener("click", scanTools);
         document.getElementById("btn-add-tool").addEventListener("click", function () {
@@ -1046,24 +1049,36 @@
                 showToast("请先选择工作区", "warning");
                 return;
             }
-            document.getElementById("tool-scan-results").classList.toggle("hidden");
+            scanTools();
         });
         document.getElementById("btn-cancel-scan").addEventListener("click", function () {
+            scanRevision++;
             document.getElementById("tool-scan-results").classList.add("hidden");
         });
         document.getElementById("btn-add-scanned-tools").addEventListener("click", addScannedTools);
     }
 
+    function resetToolView() {
+        toolRevision++;
+        scanRevision++;
+        document.getElementById("tool-scan-results").classList.add("hidden");
+        document.getElementById("tool-scan-list").textContent = "";
+        renderTools([]);
+    }
+
     async function loadTools(wsId) {
         if (!wsId) wsId = document.getElementById("tool-ws-select").value;
-        if (!wsId) return;
+        if (!wsId || wsId !== currentWorkspaceId) return;
+        const revision = ++toolRevision;
         try {
             var lang = document.getElementById("tool-lang-select").value;
             var url = "/api/v1/workspaces/" + encodeURIComponent(wsId) + "/tools";
             if (lang) url += "?language=" + encodeURIComponent(lang);
             const data = await apiCall("GET", url);
+            if (revision !== toolRevision) return;
             renderTools(flattenToolGroups(data));
         } catch (err) {
+            if (revision !== toolRevision) return;
             showToast("加载工具失败: " + err.message, "error");
         }
     }
@@ -1126,13 +1141,16 @@
     }
 
     async function scanTools() {
+        const revision = ++scanRevision;
         try {
             var lang = document.getElementById("tool-lang-select").value;
             var url = "/api/v1/tools/scan";
             if (lang) url += "?language=" + encodeURIComponent(lang);
             const data = await apiCall("GET", url);
+            if (revision !== scanRevision) return;
             renderScanResults(flattenToolGroups(data));
         } catch (err) {
+            if (revision !== scanRevision) return;
             showToast("扫描工具失败: " + err.message, "error");
         }
     }
@@ -1145,10 +1163,12 @@
             return;
         }
         container.innerHTML = tools.map(function (t, i) {
-            var selection = t.index ? String(t.index) : ((t.language || "") + "/" + (t.id || ""));
-            var label = (t.name || "未知") + " [" + (t.language + "/" + t.id) + "]";
+            // Numeric positions change when the server rescans without a language filter.
+            var selection = t.language + "/" + t.id;
+            var ready = t.status === "ready" && t.language && t.id;
+            var label = (t.name || "未知") + " [" + selection + "]" + (ready ? "" : "（不可导入）");
             return '<div class="scan-item">' +
-                '<input type="checkbox" id="scan-' + i + '" value="' + escapeHtml(selection) + '">' +
+                '<input type="checkbox" id="scan-' + i + '" value="' + escapeAttribute(selection) + '"' + (ready ? "" : " disabled") + '>' +
                 '<label for="scan-' + i + '">' + escapeHtml(label) + ' #' + escapeHtml(t.index || "-") + '</label>' +
                 "</div>";
         }).join("");
@@ -1156,7 +1176,10 @@
 
     async function addScannedTools() {
         var wsId = document.getElementById("tool-ws-select").value;
-        if (!wsId) return;
+        if (!wsId) {
+            showToast("请先选择工作区", "warning");
+            return;
+        }
         var checkboxes = document.querySelectorAll("#tool-scan-list input[type=checkbox]:checked");
         var selections = Array.from(checkboxes).map(function (cb) { return cb.value; });
         if (!selections.length) {
@@ -1164,9 +1187,18 @@
             return;
         }
         try {
-            await apiCall("POST", "/api/v1/workspaces/" + encodeURIComponent(wsId) + "/tools", { selections: selections });
-            showToast("工具添加成功", "success");
-            document.getElementById("tool-scan-results").classList.add("hidden");
+            const revision = scanRevision;
+            const result = await apiCall("POST", "/api/v1/workspaces/" + encodeURIComponent(wsId) + "/tools", { selections: selections });
+            if (wsId !== currentWorkspaceId) return;
+            if (result.status === "imported") {
+                showToast("所选工具已在工作区中可用", "success");
+                if (revision === scanRevision) document.getElementById("tool-scan-results").classList.add("hidden");
+            } else if (result.status === "partial") {
+                showToast("部分工具未能导入，请检查并重新扫描。", "warning");
+            } else {
+                showToast("工具未导入，请重新扫描。", "error");
+                return;
+            }
             loadTools(wsId);
         } catch (err) {
             showToast("添加工具失败: " + err.message, "error");
@@ -1292,7 +1324,6 @@
         var wsSelect = document.getElementById("dialog-ws-select");
         if (wsSelect) wsSelect.addEventListener("change", function () {
             handleWorkspaceSelection(this.value);
-            if (this.value) loadDialogHistory(this.value);
         });
     }
 
@@ -1302,10 +1333,14 @@
             if (tbody) tbody.innerHTML = '<tr><td colspan="3" class="empty-state">选择工作区以查看对话历史</td></tr>';
             return;
         }
+        if (wsId !== currentWorkspaceId) return;
+        const revision = ++dialogRevision;
         try {
             var data = await apiCall("GET", "/api/v1/workspaces/" + encodeURIComponent(wsId) + "/dialog-history");
+            if (revision !== dialogRevision) return;
             renderDialogHistory(Array.isArray(data) ? data : []);
         } catch (err) {
+            if (revision !== dialogRevision) return;
             showToast("加载对话历史失败: " + err.message, "error");
         }
     }
@@ -1622,12 +1657,29 @@
 
     // ---- 日志查看器 -------------------------------------------------------
 
-    async function loadLogs() {
+    async function loadLogContent(name) {
+        const revision = ++logDetailRevision;
+        const pane = document.getElementById("log-content");
+        pane.textContent = name ? "正在加载日志…" : "";
+        if (!name) return;
         try {
-            const data = await apiCall("GET", "/api/v1/logs");
+            const data = await apiCall("GET", "/api/v1/logs/" + encodeURIComponent(name));
+            if (revision !== logDetailRevision) return;
+            pane.textContent = typeof data === "string" ? data : (data.content || "");
+        } catch (err) {
+            if (revision === logDetailRevision) pane.textContent = "加载日志出错: " + err.message;
+        }
+    }
+
+    async function loadLogs(written) {
+        const revision = ++logListRevision;
+        const selection = logDetailRevision;
+        try {
+            const data = await apiCall("GET", "/api/v1/logs?names_only=true");
+            if (revision !== logListRevision) return;
             var logs = Array.isArray(data) ? data : [];
             var sel = document.getElementById("log-select");
-            var current = sel.value;
+            const current = sel.value;
             sel.innerHTML = '<option value="">选择日志</option>';
             logs.forEach(function (l) {
                 var opt = document.createElement("option");
@@ -1635,25 +1687,26 @@
                 opt.textContent = l.file || l.name || l.id || l;
                 sel.appendChild(opt);
             });
-            if (current) sel.value = current;
+            const showWritten = written && written.file && selection === logDetailRevision;
+            sel.value = showWritten ? written.file : current;
+            if (!sel.value) sel.value = "";
+            if (showWritten && sel.value && typeof written.content === "string") {
+                logDetailRevision++;
+                document.getElementById("log-content").textContent = written.content;
+            } else if (selection === logDetailRevision || sel.value !== current) {
+                await loadLogContent(sel.value);
+            }
         } catch (err) {
+            if (revision !== logListRevision) return;
             showToast("加载日志失败: " + err.message, "error");
         }
     }
 
     function setupLogForm() {
-        document.getElementById("log-select").addEventListener("change", async function () {
-            var name = this.value;
-            if (!name) return;
-            try {
-                const data = await apiCall("GET", "/api/v1/logs/" + encodeURIComponent(name));
-                document.getElementById("log-content").textContent =
-                    typeof data === "string" ? data : (data.content || JSON.stringify(data, null, 2));
-            } catch (err) {
-                document.getElementById("log-content").textContent = "加载日志出错: " + err.message;
-            }
+        document.getElementById("log-select").addEventListener("change", function () {
+            loadLogContent(this.value);
         });
-        document.getElementById("btn-refresh-logs").addEventListener("click", loadLogs);
+        document.getElementById("btn-refresh-logs").addEventListener("click", () => loadLogs());
         document.getElementById("btn-write-log").addEventListener("click", function () {
             document.getElementById("log-write-form").classList.toggle("hidden");
         });
@@ -1666,14 +1719,21 @@
                 showToast("消息为必填项", "warning");
                 return;
             }
+            const selection = logDetailRevision;
+            this.disabled = true;
             try {
-                var body = { message: message };
-                await apiCall("POST", "/api/v1/logs", body);
+                const written = await apiCall("POST", "/api/v1/logs", { message: message });
                 showToast("日志条目已写入", "success");
-                document.getElementById("log-write-form").classList.add("hidden");
-                document.getElementById("log-message").value = "";
+                const input = document.getElementById("log-message");
+                if (input.value.trim() === message) {
+                    document.getElementById("log-write-form").classList.add("hidden");
+                    input.value = "";
+                }
+                await loadLogs(selection === logDetailRevision ? written : null);
             } catch (err) {
                 showToast("写入日志失败: " + err.message, "error");
+            } finally {
+                this.disabled = false;
             }
         });
     }

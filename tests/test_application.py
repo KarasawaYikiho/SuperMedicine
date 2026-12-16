@@ -97,6 +97,28 @@ def test_web_kernel_reads_plugins_from_resource_root(tmp_path, monkeypatch) -> N
     assert captured["project_root"] == project_root
 
 
+def test_chat_selection_does_not_overwrite_newer_settings(tmp_path, monkeypatch):
+    from core.config_center import ConfigCenter
+    from core.web.runtime import WebRuntime
+
+    path = tmp_path / ".supermedicine" / "config.yaml"
+
+    class CachedKernel:
+        _config = ConfigCenter(path)
+
+        def execute_task(self, *args, **kwargs):
+            self._config.reload()
+            return {"output": self._config.get_multi_agent_config()["enabled"]}
+
+    newer = ConfigCenter(path)
+    newer.set_runtime_state_value("last_workspace_id", "previous")
+    newer.set_multi_agent_enabled(True)
+    runtime = WebRuntime({}, project_root=tmp_path)
+    monkeypatch.setattr(runtime, "get_kernel", lambda: CachedKernel())
+    assert runtime.execute_chat_message("question")["output"] is True
+    assert ConfigCenter(path).get_runtime_state()["last_workspace_id"] == ""
+
+
 def test_chat_success_survives_recommendation_queue_failure(
     tmp_path, monkeypatch, caplog
 ) -> None:

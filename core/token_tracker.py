@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import Literal
 
 from core.time_utils import utc_now
 
@@ -26,8 +28,6 @@ class TokenTracker:
 
     def __init__(self, path: Path) -> None:
         self._path = path
-        self._records: list[TokenRecord] = []
-        self._load()
 
     def record(
         self,
@@ -46,64 +46,53 @@ class TokenTracker:
             completion_tokens=completion_tokens,
             total_tokens=prompt_tokens + completion_tokens,
         )
-        self._records.append(rec)
         self._append_to_file(rec)
 
     def summary(self) -> dict[str, int]:
-        """Return aggregated totals."""
-        total_prompt = sum(r.prompt_tokens for r in self._records)
-        total_completion = sum(r.completion_tokens for r in self._records)
-        return {
-            "total_prompt_tokens": total_prompt,
-            "total_completion_tokens": total_completion,
-            "total_tokens": total_prompt + total_completion,
-            "request_count": len(self._records),
-        }
+        """Aggregate on demand; creating an LLM client never reads history."""
+        return self._aggregate(None)[""]
 
     def summary_by_provider(self) -> dict[str, dict[str, int]]:
         """Return usage grouped by provider."""
-        groups: dict[str, list[TokenRecord]] = {}
-        for r in self._records:
-            groups.setdefault(r.provider, []).append(r)
-        return {
-            provider: {
-                "total_prompt_tokens": sum(rec.prompt_tokens for rec in recs),
-                "total_completion_tokens": sum(rec.completion_tokens for rec in recs),
-                "total_tokens": sum(rec.total_tokens for rec in recs),
-                "request_count": len(recs),
-            }
-            for provider, recs in groups.items()
-        }
+        return self._aggregate("provider")
 
     def summary_by_model(self) -> dict[str, dict[str, int]]:
         """Return usage grouped by model."""
-        groups: dict[str, list[TokenRecord]] = {}
-        for r in self._records:
-            groups.setdefault(r.model, []).append(r)
+        return self._aggregate("model")
+
+    @staticmethod
+    def _empty_totals() -> dict[str, int]:
         return {
-            model: {
-                "total_prompt_tokens": sum(rec.prompt_tokens for rec in recs),
-                "total_completion_tokens": sum(rec.completion_tokens for rec in recs),
-                "total_tokens": sum(rec.total_tokens for rec in recs),
-                "request_count": len(recs),
-            }
-            for model, recs in groups.items()
+            "total_prompt_tokens": 0,
+            "total_completion_tokens": 0,
+            "total_tokens": 0,
+            "request_count": 0,
         }
 
-    # ------------------------------------------------------------------
-    # Internal helpers
-    # ------------------------------------------------------------------
+    def _aggregate(
+        self, field: Literal["provider", "model"] | None
+    ) -> dict[str, dict[str, int]]:
+        groups = {"": self._empty_totals()} if field is None else {}
+        for record in self._iter_records():
+            key = getattr(record, field) if field else ""
+            if key not in groups:
+                groups[key] = self._empty_totals()
+            totals = groups[key]
+            totals["total_prompt_tokens"] += record.prompt_tokens
+            totals["total_completion_tokens"] += record.completion_tokens
+            totals["total_tokens"] += record.prompt_tokens + record.completion_tokens
+            totals["request_count"] += 1
+        return groups
 
-    def _load(self) -> None:
-        """Read existing records from the JSONL file."""
-        if not self._path.exists():
+    def _iter_records(self) -> Iterator[TokenRecord]:
+        try:
+            stream = self._path.open(encoding="utf-8")
+        except FileNotFoundError:
             return
-        for line in self._path.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            data = json.loads(line)
-            self._records.append(TokenRecord(**data))
+        with stream:
+            for line in stream:
+                if line.strip():
+                    yield TokenRecord(**json.loads(line))
 
     def _append_to_file(self, record: TokenRecord) -> None:
         """Append a single record to the JSONL file."""

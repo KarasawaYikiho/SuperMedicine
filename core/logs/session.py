@@ -7,6 +7,8 @@ import logging
 import os
 import re
 import threading
+from collections import deque
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -143,6 +145,12 @@ class ApplicationLogSession:
             os.environ.pop(ACTIVE_LOG_SURFACE_ENV, None)
 
 
+def session_module(session_id: str) -> str:
+    if not isinstance(session_id, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,88}", session_id):
+        raise ApplicationLogError("Invalid log session identifier")
+    return f"session.{session_id}"
+
+
 class ApplicationLogManager:
     """Create, append, inspect, and prune readable launch logs."""
 
@@ -257,20 +265,32 @@ class ApplicationLogManager:
             session.stop(reason="normal")
         return self.show(active.name)
 
-    def list(self) -> builtins.list[dict[str, Any]]:
-        if not self.log_dir.is_dir():
-            return []
-        reports: builtins.list[dict[str, Any]] = []
-        for path in sorted(
-            self.log_dir.glob("supermedicine-*.log"),
-            key=lambda item: item.stat().st_mtime,
+    def _paths(self) -> builtins.list[Path]:
+        def order(path: Path) -> tuple[int, str, int]:
+            # Coarse file timestamps can tie within a burst of one-shot launches.
+            base, _, number = path.stem.rpartition("-")
+            if number.isdigit() and len(base) >= len("supermedicine-00000000-000000"):
+                return path.stat().st_mtime_ns, base, int(number)
+            return path.stat().st_mtime_ns, path.stem, 1
+
+        return sorted(
+            (self._safe_path(path.name) for path in self.log_dir.glob("supermedicine-*.log")
+             if _SAFE_LOG_FILE.fullmatch(path.name) and path.is_file()),
+            key=order,
             reverse=True,
-        ):
-            if not _SAFE_LOG_FILE.fullmatch(path.name):
-                continue
-            entries = self._entries(path)
+        )
+
+    def list(self, *, names_only: bool = False) -> builtins.list[dict[str, Any]]:
+        if names_only:
+            return [{"file": path.name} for path in self._paths()]
+        reports: builtins.list[dict[str, Any]] = []
+        active = self._active_path()
+        for path in self._paths():
+            count = 0
+            latest: dict[str, Any] = {}
+            for count, latest in enumerate(self._iter_entries(path), start=1):
+                pass
             stat = path.stat()
-            latest = entries[-1] if entries else {}
             reports.append(
                 {
                     "file": path.name,
@@ -284,9 +304,9 @@ class ApplicationLogManager:
                     "message": latest.get("message", ""),
                     "severity": latest.get("severity", "INFO"),
                     "surface": latest.get("surface", ""),
-                    "entry_count": len(entries),
+                    "entry_count": count,
                     "size_bytes": stat.st_size,
-                    "active": path == self._active_path(),
+                    "active": path == active,
                 }
             )
         return reports
@@ -296,7 +316,7 @@ class ApplicationLogManager:
         if not path.is_file():
             raise ApplicationLogError(f"log not found: {file_name}")
         content = path.read_text(encoding="utf-8", errors="replace")
-        entries = self._entries(path)
+        entries = list(self._parse_entries(content.splitlines()))
         return {
             "file": path.name,
             "path": redact_path_for_display(str(path)),
@@ -306,8 +326,20 @@ class ApplicationLogManager:
             "size_bytes": path.stat().st_size,
         }
 
-    def storage_info(self, *, file_name: str | None = None) -> dict[str, Any]:
+    def storage_info(
+        self, *, file_name: str | None = None, session_id: str | None = None
+    ) -> dict[str, Any]:
         current = self._safe_path(file_name) if file_name else self._active_path()
+        if session_id is not None:
+            if file_name:
+                raise ApplicationLogError("Choose either file_name or session_id")
+            module = session_module(session_id)
+            current = next(
+                (path for path in self._paths() if any(self._iter_entries(path, module))), None
+            )
+        return self._storage_info(current)
+
+    def _storage_info(self, current: Path | None) -> dict[str, Any]:
         return {
             "log_dir": redact_path_for_display(str(self.log_dir)),
             "current_file": (
@@ -321,14 +353,13 @@ class ApplicationLogManager:
         }
 
     def list_entries(
-        self, *, file_name: str | None = None
+        self, *, file_name: str | None = None, session_id: str | None = None
     ) -> builtins.list[dict[str, Any]]:
-        if file_name:
-            return self._entries(self._safe_path(file_name))
-        entries: builtins.list[dict[str, Any]] = []
-        for item in reversed(self.list()):
-            entries.extend(self._entries(self._safe_path(str(item["file"]))))
-        return entries
+        if file_name and session_id is not None:
+            raise ApplicationLogError("Choose either file_name or session_id")
+        module = session_module(session_id) if session_id is not None else None
+        paths = [self._safe_path(file_name)] if file_name else reversed(self._paths())
+        return [entry for path in paths for entry in self._iter_entries(path, module)]
 
     def statistics_for_entries(
         self, entries: builtins.list[dict[str, Any]]
@@ -350,34 +381,44 @@ class ApplicationLogManager:
         self,
         *,
         file_name: str | None = None,
+        session_id: str | None = None,
         max_entries: int = 50,
         max_lines: int | None = None,
         **_: Any,
     ) -> dict[str, Any]:
+        if file_name and session_id is not None:
+            raise ApplicationLogError("Choose either file_name or session_id")
+        module = session_module(session_id) if session_id is not None else None
         selected = file_name
-        if selected is None:
-            active = self._active_path()
-            if active is not None:
-                selected = active.name
-            else:
-                logs = self.list()
-                selected = str(logs[0]["file"]) if logs else None
-        entries = self.list_entries(file_name=selected) if selected else []
-        tail = entries[-self._positive_int(max_entries, "max_entries") :]
+        if module:
+            paths = list(reversed(self._paths()))
+        else:
+            current = self._safe_path(file_name) if file_name else self._active_path()
+            current = current or next(iter(self._paths()), None)
+            paths = [current] if current else []
+            selected = current.name if current else None
+        recent: deque[dict[str, Any]] = deque(maxlen=self._positive_int(max_entries, "max_entries"))
+        count = 0
+        for path in paths:
+            for entry in self._iter_entries(path, module):
+                selected = path.name
+                count += 1
+                recent.append(entry)
+        tail = list(recent)
         lines = [str(entry.get("display", "")) for entry in tail]
         if max_lines is not None:
             lines = lines[-self._positive_int(max_lines, "max_lines") :]
         return {
             "mode": "follow_snapshot",
             "file": selected,
-            "entry_count": len(entries),
+            "entry_count": count,
             "displayed_entry_count": len(tail),
             "max_entries": max_entries,
             "max_lines": max_lines,
             "entries": tail,
             "lines": lines,
             "displayed_line_count": len(lines),
-            "storage": self.storage_info(file_name=selected) if selected else self.storage_info(),
+            "storage": self._storage_info(self._safe_path(selected) if selected else None),
         }
 
     def total_bytes(self) -> int:
@@ -448,21 +489,22 @@ class ApplicationLogManager:
             raise ApplicationLogError("unsafe application log path")
         return path
 
-    def _entries(self, path: Path) -> builtins.list[dict[str, Any]]:
-        if not path.is_file():
-            return []
-        entries: builtins.list[dict[str, Any]] = []
-        for index, line in enumerate(
-            path.read_text(encoding="utf-8", errors="replace").splitlines(), start=1
-        ):
+    def _iter_entries(self, path: Path, module: str | None = None) -> Iterator[dict[str, Any]]:
+        if path.is_file():
+            with path.open(encoding="utf-8", errors="replace") as handle:
+                yield from self._parse_entries(handle, module)
+
+    @staticmethod
+    def _parse_entries(lines: Iterable[str], module: str | None = None) -> Iterator[dict[str, Any]]:
+        for index, raw in enumerate(lines, start=1):
+            line = raw.rstrip("\r\n")
             match = _LOG_LINE.fullmatch(line)
-            if match is None:
+            if match is None or (module and match["module"] != module):
                 continue
-            entry = match.groupdict()
+            entry: dict[str, Any] = match.groupdict()
             entry["line"] = index
             entry["display"] = line
-            entries.append(entry)
-        return entries
+            yield entry
 
     @staticmethod
     def _positive_int(value: Any, name: str) -> int:
@@ -528,7 +570,7 @@ class ApplicationEventLogAdapter:
             module
             or category
             or source
-            or (f"session.{normalize_suffix(session_id)}" if session_id else "event")
+            or (session_module(session_id) if session_id else "event")
         )
         return self.manager.append(
             message,

@@ -115,6 +115,16 @@ def paper_show(cli, workspace_id: str, paper_id: str) -> dict:
     return result
 
 
+def paper_delete(cli, workspace_id: str, paper_id: str, confirm: str) -> dict:
+    """Remove the workspace copy and its evidence through the shared service."""
+    service = cli.service(PaperRAGService)
+    result = service.require_data(
+        service.delete_paper(workspace_id, paper_id, confirm=confirm)
+    )
+    _log_json(result)
+    return result
+
+
 def paper_edit(cli, workspace_id: str, paper_id: str, metadata: dict) -> dict:
     """Edit metadata for one imported paper from an explicit workspace."""
     service = cli.service(PaperRAGService)

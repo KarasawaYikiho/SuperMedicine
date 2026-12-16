@@ -12,7 +12,7 @@ import yaml
 
 from permission.redaction import redact_sensitive
 from core.llm_providers.config import LLMProviderConfig, sanitized_headers
-from core.secure_files import secure_config_permissions
+from core.secure_files import atomic_write, secure_config_permissions
 from permission.access_mode import AccessMode, AccessModePolicy, normalize_access_mode
 
 
@@ -112,33 +112,11 @@ class ConfigCenter:
         self._config_path = config_path
         self._config: dict[str, Any] = {}
         self._load_error: str = ""
-        if config_path.exists():
-            try:
-                with open(config_path, "r", encoding="utf-8") as f:
-                    loaded = yaml.safe_load(f) or {}
-                if isinstance(loaded, dict):
-                    self._config = loaded
-                else:
-                    self._load_error = f"config root must be a mapping: {config_path}"
-                    logger.error(
-                        "Config load failed: stage=parse path=%s error=%s",
-                        config_path,
-                        self._load_error,
-                    )
-            except yaml.YAMLError as exc:
-                self._load_error = f"invalid YAML in config file {config_path}: {exc}"
-                logger.error(
-                    "Config load failed: stage=parse path=%s error=%s",
-                    config_path,
-                    redact_sensitive(str(exc)),
-                )
-            except OSError as exc:
-                self._load_error = f"cannot read config file {config_path}: {exc}"
-                logger.error(
-                    "Config load failed: stage=read path=%s error=%s",
-                    config_path,
-                    redact_sensitive(str(exc)),
-                )
+        self.reload()
+
+    @property
+    def load_error(self) -> bool:
+        return bool(self._load_error)
 
     @property
     def config_path(self) -> Path:
@@ -160,10 +138,11 @@ class ConfigCenter:
 
     def save(self) -> None:
         """将内存中的配置持久化到 YAML 文件（不包含 SM_* 环境变量覆盖值）"""
+        if self._load_error:
+            raise ValueError("Cannot overwrite unreadable configuration; repair and reload it first")
+        content = yaml.safe_dump(self._config, allow_unicode=True, default_flow_style=False)
         self._config_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(self._config_path, "w", encoding="utf-8") as f:
-            yaml.dump(self._config, f, allow_unicode=True, default_flow_style=False)
-            f.flush()
+        atomic_write(self._config_path.resolve(), content.encode("utf-8"))
         secure_config_permissions(self._config_path)
 
     def reload(self) -> None:
@@ -176,7 +155,9 @@ class ConfigCenter:
         if self._config_path.exists():
             try:
                 with open(self._config_path, "r", encoding="utf-8") as f:
-                    loaded = yaml.safe_load(f) or {}
+                    loaded = yaml.safe_load(f)
+                if loaded is None:
+                    loaded = {}
                 if isinstance(loaded, dict):
                     self._config = loaded
                 else:
@@ -188,7 +169,7 @@ class ConfigCenter:
                         self._config_path,
                         self._load_error,
                     )
-            except yaml.YAMLError as exc:
+            except (yaml.YAMLError, UnicodeError) as exc:
                 self._load_error = (
                     f"invalid YAML in config file {self._config_path}: {exc}"
                 )
@@ -359,18 +340,20 @@ class ConfigCenter:
         """Return the optional multi-agent pipeline configuration."""
         config = self._config.get("multi_agent")
         if isinstance(config, dict) and "enabled" in config:
-            return {"enabled": bool(config.get("enabled"))}
+            return {"enabled": config["enabled"] is True}
         return {"enabled": self.get_agents_config()["mode"] == "multi"}
 
     def set_multi_agent_enabled(
         self, enabled: bool, *, save: bool = True
     ) -> dict[str, bool]:
         """Enable or disable the full role pipeline with explicit persisted state."""
+        if not isinstance(enabled, bool):
+            raise ValueError("multi_agent.enabled must be a boolean")
         config = self._config.setdefault("multi_agent", {})
         if not isinstance(config, dict):
             config = {}
             self._config["multi_agent"] = config
-        config["enabled"] = bool(enabled)
+        config["enabled"] = enabled
         if save:
             self.save()
         return self.get_multi_agent_config()

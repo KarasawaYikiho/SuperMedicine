@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from core.config_center import ConfigCenter, resolve_config_path
 from core.paper_import.contracts import (
     MissingPaperSourceError,
     SUPPORTED_PAPER_EXTENSIONS,
@@ -85,13 +86,15 @@ class PaperImporter:
     """Import local paper files by copying bytes into an existing workspace."""
 
     def __init__(
-        self, project_root: str | Path | WorkspaceManager | None = None
+        self, project_root: str | Path | WorkspaceManager | None = None,
+        *, config_path: str | Path | None = None,
     ) -> None:
         if isinstance(project_root, WorkspaceManager):
             self.workspace_manager = project_root
         else:
             self.workspace_manager = WorkspaceManager(project_root)
         self.project_root = self.workspace_manager.project_root
+        self.config_path = Path(config_path) if config_path else resolve_config_path(self.project_root)
 
     def import_file(
         self,
@@ -322,6 +325,10 @@ class PaperImporter:
                 text = source_bytes.decode("utf-8-sig")
                 if not text.strip():
                     return "imported_with_index_error", ["rag_index_failed: document contains no text"]
+            config = ConfigCenter(self.config_path)
+            if config.load_error:
+                raise ValueError("Cannot read indexing settings")
+            settings = config.get_rag_config()
             RAGService.index_workspace_document(
                 workspace.path,
                 text=text,
@@ -331,6 +338,8 @@ class PaperImporter:
                 doi=paper.doi,
                 pmid=paper.pmid,
                 page_texts=page_texts,
+                chunk_size=int(str(settings["chunk_size"])),
+                chunk_overlap=int(str(settings["chunk_overlap"])),
             )
             return "imported", warnings
         except Exception:

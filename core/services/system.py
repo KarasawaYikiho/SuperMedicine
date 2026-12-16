@@ -14,6 +14,7 @@ from core.logs.session import (
     ACTIVE_LOG_SURFACE_ENV,
     ApplicationLogError,
     ApplicationLogManager,
+    session_module,
 )
 from core.plugin_registry import PluginRegistry
 from core.runtime_capabilities import required_runtime_snapshot
@@ -308,25 +309,28 @@ class PermissionLogSystemService:
     def write_log(
         self, message: str, *, session_id: str | None = None
     ) -> ServiceResult[dict[str, Any]]:
-        del session_id
-        if not str(message).strip():
+        if not isinstance(message, str) or not message.strip():
             return ServiceResult.failure(
-                "system_error",
+                "message_required",
                 "log message must not be empty",
                 meta=self._meta("write_log"),
             )
+        try:
+            module = session_module(session_id) if session_id is not None else "manual"
+        except ApplicationLogError as exc:
+            return ServiceResult.failure("invalid_log_session", str(exc), meta=self._meta("write_log"))
         return self._call(
             "write_log",
             lambda: self.logs.append(
                 message,
                 severity="INFO",
                 surface=os.environ.get(ACTIVE_LOG_SURFACE_ENV) or "SERVICE",
-                module="manual",
+                module=module,
             ),
         )
 
-    def list_logs(self) -> ServiceResult[list[dict[str, Any]]]:
-        return self._call("list_logs", self.logs.list)
+    def list_logs(self, *, names_only: bool = False) -> ServiceResult[list[dict[str, Any]]]:
+        return self._call("list_logs", lambda: self.logs.list(names_only=names_only))
 
     def show_log(self, file_name: str) -> ServiceResult[dict[str, Any]]:
         return self._call("show_log", lambda: self.logs.show(file_name))
@@ -334,19 +338,17 @@ class PermissionLogSystemService:
     def log_storage(
         self, *, file_name: str | None = None, session_id: str | None = None
     ) -> ServiceResult[dict[str, Any]]:
-        del session_id
         return self._call(
             "log_storage",
-            lambda: self.logs.storage_info(file_name=file_name),
+            lambda: self.logs.storage_info(file_name=file_name, session_id=session_id),
         )
 
     def list_log_entries(
         self, *, file_name: str | None = None, session_id: str | None = None
     ) -> ServiceResult[list[dict[str, Any]]]:
-        del session_id
         return self._call(
             "list_log_entries",
-            lambda: self.logs.list_entries(file_name=file_name),
+            lambda: self.logs.list_entries(file_name=file_name, session_id=session_id),
         )
 
     def log_statistics(

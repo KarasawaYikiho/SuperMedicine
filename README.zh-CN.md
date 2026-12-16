@@ -83,7 +83,7 @@ npm run opentui:smoke
 supermedicine --help
 supermedicine init --provider openai --base-url https://api.openai.com/v1 \
   --api-key "$OPENAI_API_KEY" --model gpt-4o-mini
-supermedicine workspace create demo
+supermedicine workspace init --workspace demo
 supermedicine run "总结证据" --workspace demo
 supermedicine tui
 supermedicine web

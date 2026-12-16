@@ -104,7 +104,7 @@ def _execute_query(
     ).lower()
 
     if provider_name in {"local", "local-tfidf"}:
-        local_provider = LocalRAGProvider(_storage_dir(params))
+        local_provider = LocalRAGProvider(_storage_dir(params), validate_on_open=False)
         documents = params.get("documents")
         _seed_local_documents(local_provider, documents)
         return local_provider.query(
@@ -185,21 +185,25 @@ def _seed_local_documents(provider: LocalRAGProvider, documents: Any) -> None:
         return
     if not isinstance(documents, list):
         raise ValueError("documents must be a list")
+    batch: list[tuple[str, dict[str, Any]]] = []
     for document in documents:
         if isinstance(document, str):
-            provider.add_document(document, {})
+            if not document.strip():
+                raise ValueError("document text must be a non-empty string")
+            batch.append((document, {}))
             continue
         if not isinstance(document, dict):
             raise ValueError("documents entries must be strings or dictionaries")
         text = document.get("text") or document.get("snippet")
-        if not isinstance(text, str) or not text:
+        if not isinstance(text, str) or not text.strip():
             raise ValueError("document text must be a non-empty string")
         metadata = {
             key: value
             for key, value in document.items()
             if key not in {"text", "snippet"}
         }
-        provider.add_document(text, metadata)
+        batch.append((text, metadata))
+    provider.add_documents(batch)
 
 
 def _provider_config(params: dict[str, Any]) -> RAGProviderConfig:

@@ -5,6 +5,27 @@ import pytest
 from cli_entry import CLI
 
 
+def test_cli_paper_delete_requires_id_and_preserves_source(tmp_path, monkeypatch):
+    from cli.parser import main
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SM_PROJECT_ROOT", str(tmp_path))
+    source = tmp_path / "source.txt"
+    source.write_text("Example manuscript for indexing.", encoding="utf-8")
+    cli = CLI()
+    cli.workspace_init("demo")
+    paper_id = cli.paper_import("demo", source)["metadata"]["id"]
+    args = ["paper", "delete", paper_id, "--workspace", "demo"]
+    for extra in ([], ["--confirm", "another"]):
+        with pytest.raises(SystemExit) as rejected:
+            main(args + extra)
+        assert rejected.value.code == 2
+        assert cli.paper_show("demo", paper_id)["id"] == paper_id
+    main(args + ["--confirm", paper_id])
+    assert cli.paper_list("demo") == []
+    assert source.exists()
+
+
 def test_cli_facade_keeps_forwarded_commands_out_of_class_dict(monkeypatch):
     from cli.commands import research
 

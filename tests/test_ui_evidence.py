@@ -99,6 +99,61 @@ def test_online_candidate_import_is_scoped_and_indexed(tmp_path, monkeypatch):
     assert calls == [("crossref", "10.0000/test")]
 
 
+def test_tool_scan_and_import_preserve_bundle_and_workspace_identity(tmp_path):
+    bundle = tmp_path / "bundle"
+    for name, entry in (("first", "main.py"), ("r_second", "runner.R")):
+        source = bundle / "plugins" / "tools" / name
+        source.mkdir(parents=True)
+        (source / entry).write_text("# fixture", encoding="utf-8")
+    paths = RuntimePaths.resolve(
+        project_root=tmp_path / "user", source_root=bundle,
+        config_path=tmp_path / "external" / "config.yaml",
+    )
+    create = {"operation": "submit", "route": "workspace", "value": "one"}
+    assert bridge_request(create, paths)["ok"]
+    assert paths.config_path.is_file()
+    assert not (paths.project_root / ".supermedicine/config.yaml").exists()
+    assert bridge_request({"operation": "state"}, paths)["data"]["last_workspace_id"] == "one"
+    assert bridge_request({"operation": "submit", "route": "log", "value": "test"}, paths)["ok"]
+    assert list((paths.data_root / "logs").glob("*.log"))
+    response = bridge_request({"operation": "action", "route": "tool", "value": "r"}, paths)
+    assert response["ok"] and len(response["data"]) == 1
+    tool = response["data"][0]
+    assert tool["language"] == "r" and "source_path" not in tool
+    activate = {
+        "operation": "activate", "route": "tool",
+        "record": {"workspace_id": response["meta"]["workspace_id"], **tool},
+    }
+    imported = bridge_request(activate, paths)["data"]["imported"]
+    assert [item["tool"]["language"] for item in imported] == ["r"]
+    pages = bridge_request({"operation": "catalog"}, paths)["data"]["pages"]
+    assert "r_second" in pages["tool"][0]["label"]
+    assert bridge_request({**create, "value": "two"}, paths)["ok"]
+    assert bridge_request(activate, paths)["error"]["code"] == "workspace_changed"
+    assert not bridge_request({"operation": "catalog"}, paths)["data"]["pages"]["tool"]
+
+
+def test_tui_can_configure_provider_by_reference_and_toggle_agents(tmp_path, monkeypatch):
+    monkeypatch.setenv("FIXTURE_API_KEY", "not-for-display")
+    paths = RuntimePaths.resolve(project_root=tmp_path, config_path=tmp_path / "state/config.yaml")
+    add = {
+        "operation": "action", "route": "llm",
+        "value": "add:demo https://example.invalid/v1 sample FIXTURE_API_KEY",
+    }
+    assert bridge_request(add, paths)["ok"]
+    assert bridge_request(add, paths)["error"]["code"] == "provider_exists"
+    catalog = bridge_request({"operation": "catalog"}, paths)["data"]
+    assert catalog["current_provider"] == "demo"
+    assert "not-for-display" not in str(catalog)
+    for mode in ("on", "off"):
+        result = bridge_request(
+            {"operation": "action", "route": "permission", "value": f"multi:{mode}"}, paths
+        )
+        assert result["data"]["enabled"] is (mode == "on")
+        assert bridge_request({"operation": "multi-agent"}, paths)["data"] == result["data"]
+    assert paths.config_path.exists() and not (tmp_path / ".supermedicine/config.yaml").exists()
+
+
 def test_interaction_matrix_executes_bun_and_python_bridge(tmp_path, monkeypatch):
     root = Path(__file__).resolve().parents[1]
     if not shutil.which("bun") or not (root / "node_modules" / "@opentui" / "core").is_dir():

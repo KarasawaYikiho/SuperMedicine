@@ -205,6 +205,7 @@ class Kernel:
         orch = Orchestrator(
             checkpoint_manager=self._checkpoint_manager,
             permission_check=permission_check,
+            max_retries=self._config.get_agents_config()["max_retries"],
         )
         orch.register_agent(AlphaAgent())
         orch.register_agent(BetaAgent())
@@ -228,6 +229,13 @@ class Kernel:
         is forwarded to gamma for content generation.  If beta rejects the
         result the chain stops early and returns the review.
         """
+        # A partial pipeline must never silently omit review or synthesis.
+        if self._config.get_agents_config()["max_steps"] < 4:
+            raise RuntimeInvariantError(
+                "agent_step_budget_exceeded",
+                "Multi-agent execution requires at least four steps.",
+                {"required_steps": 4},
+            )
         orch = self._create_agent_orchestrator()
         task_dict: dict[str, Any] = {"task": task, "task_id": task_id}
 
@@ -831,6 +839,8 @@ class Kernel:
         plugin_rag_context = None
         if selected_plugin == "rag-interface":
             params = self._rag_service.local_plugin_params(params, workspace_path)
+            if selected_action == "rag.query" and "top_k" not in params:
+                params["top_k"] = self._config.get_rag_config()["top_k"]
             if scope and selected_action == "rag.query":
                 provider = str(params.get("provider") or params.get("provider_type") or "local")
                 if provider.lower() not in {"local", "local-tfidf"}:

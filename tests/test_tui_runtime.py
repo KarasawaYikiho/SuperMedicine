@@ -314,7 +314,7 @@ def test_opentui_submit_uses_real_workspace_chat_and_log_services(
     refreshed = catalog_snapshot(tmp_path)["data"]["pages"]
     assert any("已提交用户请求" in record["label"] for record in refreshed["chat"])
     assert all("summarize trial" not in record["label"] for record in refreshed["chat"])
-    assert refreshed["log"]
+    assert log["data"]["file"] in {record["label"] for record in refreshed["log"]}
     assert all("status" not in record for record in refreshed["log"])
 
 

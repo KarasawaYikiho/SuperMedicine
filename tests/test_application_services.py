@@ -361,6 +361,20 @@ def test_permission_log_system_service_owns_log_write_and_list(tmp_path):
     )
 
 
+def test_manual_log_session_filter_survives_new_launch_and_bounds_tail(tmp_path):
+    from core.services import PermissionLogSystemService
+
+    service = PermissionLogSystemService(tmp_path)
+    for message, session in (("first", "trial_A"), ("second", "trial_A"), ("other", "trial-a")):
+        assert service.write_log(message, session_id=session).ok
+    snapshot = service.follow_log_snapshot(session_id="trial_A", max_entries=1).data
+    assert snapshot["entry_count"] == 2
+    assert [item["message"] for item in snapshot["entries"]] == ["second"]
+    assert service.log_storage(session_id="trial_A").data["current_file"].endswith(snapshot["file"])
+    assert service.list_log_entries(session_id="unknown").data == []
+    assert service.follow_log_snapshot(session_id="unknown").data["file"] is None
+
+
 def test_service_log_write_keeps_the_active_interface_surface(tmp_path):
     from core.logs.session import ApplicationLogManager
     from core.services import PermissionLogSystemService

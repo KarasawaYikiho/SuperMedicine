@@ -13,6 +13,7 @@ from typing import Any
 
 from fastapi import WebSocket
 
+from core.web.errors import APIError
 from core.web.presentation import clean_text, public_chat_result
 from core.web.runtime import (
     WebRuntime,
@@ -21,6 +22,14 @@ from core.web.runtime import (
     service_data,
     web_error,
 )
+
+
+def _request_flag(request: dict[str, Any], key: str, *, default: bool = False) -> bool:
+    """Only literal JSON booleans can opt in to an operation."""
+    value = request.get(key, default)
+    if not isinstance(value, bool):
+        raise APIError(400, "invalid_boolean", f"{key} must be a boolean")
+    return value
 
 
 def application_data(result: Any) -> Any:
@@ -155,8 +164,8 @@ def register_workspace_paper_routes(app: Any, runtime: WebRuntime) -> None:
                 workspace_id,
                 source_path,
                 metadata=request.get("metadata"),
-                enrich=request.get("enrich", False),
-                confirm_enrich=request.get("confirm_enrich", False),
+                enrich=_request_flag(request, "enrich"),
+                confirm_enrich=_request_flag(request, "confirm_enrich"),
             )
         )
 
@@ -201,7 +210,7 @@ def register_workspace_paper_routes(app: Any, runtime: WebRuntime) -> None:
             runtime.service("paper_rag").delete_paper(
                 workspace_id,
                 paper_id,
-                confirm=str(request.get("confirm") or ""),
+                confirm=request.get("confirm", ""),
             )
         )
 
@@ -214,7 +223,7 @@ def register_workspace_paper_routes(app: Any, runtime: WebRuntime) -> None:
             runtime.service("paper_rag").enrich_metadata(
                 workspace_id,
                 paper_id,
-                confirm=bool(request.get("confirm_enrich", False)),
+                confirm=_request_flag(request, "confirm_enrich"),
             )
         )
 
@@ -246,7 +255,7 @@ def register_experience_tool_routes(app: Any, runtime: WebRuntime) -> None:
                 title,
                 summary,
                 tags=request.get("tags"),
-                confirm=request.get("confirm", True),
+                confirm=_request_flag(request, "confirm", default=True),
             )
         )
 
@@ -315,7 +324,7 @@ def register_experience_tool_routes(app: Any, runtime: WebRuntime) -> None:
         result = runtime.service("experience_evolution").export_experiences(
             workspace_id,
             export_format,
-            include_general=bool(request.get("include_general", False)),
+            include_general=_request_flag(request, "include_general"),
             path=output_path,
         )
         if not result.ok:
@@ -337,7 +346,7 @@ def register_experience_tool_routes(app: Any, runtime: WebRuntime) -> None:
             return web_error("scope is required", 400)
         return service_data(
             runtime.service("experience_evolution").delete_experience(
-                experience_id, workspace_id, scope, confirm=experience_id
+                experience_id, workspace_id, scope, confirm=request.get("confirm", "")
             )
         )
 
@@ -360,7 +369,7 @@ def register_experience_tool_routes(app: Any, runtime: WebRuntime) -> None:
                 workspace_id,
                 request.get("selections"),
                 language=request.get("language"),
-                overwrite=request.get("overwrite", False),
+                overwrite=_request_flag(request, "overwrite"),
             )
         )
 
@@ -392,7 +401,7 @@ def register_experience_tool_routes(app: Any, runtime: WebRuntime) -> None:
                 workspace_id,
                 language,
                 tool_id,
-                dry_run=bool(request.get("dry_run", False)),
+                dry_run=_request_flag(request, "dry_run"),
                 input_path=request.get("input_path"),
                 output_path=request.get("output_path"),
             )
@@ -459,7 +468,7 @@ def register_llm_permission_routes(app: Any, runtime: WebRuntime) -> None:
             runtime.service("llm").add_provider(
                 provider,
                 values,
-                set_current=bool(request.get("set_current", False)),
+                set_current=_request_flag(request, "set_current"),
             )
         )
 
@@ -498,7 +507,7 @@ def register_llm_permission_routes(app: Any, runtime: WebRuntime) -> None:
             return web_error("No mode specified", 400)
         return service_data(
             runtime.service("permission_log_system").set_permission_mode(
-                mode, explicit_confirmation=bool(request.get("confirm_full", False))
+                mode, explicit_confirmation=_request_flag(request, "confirm_full")
             )
         )
 
@@ -556,9 +565,9 @@ def register_log_experiment_routes(app: Any, runtime: WebRuntime) -> None:
     # ---- Log endpoints ----------------------------------------------------
 
     @app.get("/api/v1/logs")
-    async def log_list() -> Any:
+    async def log_list(names_only: bool = False) -> Any:
         """List available logs."""
-        return service_data(runtime.service("permission_log_system").list_logs())
+        return service_data(runtime.service("permission_log_system").list_logs(names_only=names_only))
 
     @app.get("/api/v1/logs/{name}")
     async def log_get(name: str) -> dict[str, Any]:
@@ -609,7 +618,7 @@ def register_log_experiment_routes(app: Any, runtime: WebRuntime) -> None:
                 instruction=request.get("instruction"),
                 config=request.get("config"),
                 filename=request.get("filename"),
-                overwrite=bool(request.get("overwrite", False)),
+                overwrite=_request_flag(request, "overwrite"),
             )
         )
 
@@ -645,7 +654,7 @@ def register_log_experiment_routes(app: Any, runtime: WebRuntime) -> None:
                 path,
                 step_id,
                 input_json,
-                calculate=bool(request.get("calculate", False)),
+                calculate=_request_flag(request, "calculate"),
             )
         )
 

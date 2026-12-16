@@ -25,7 +25,9 @@ const FORM_ROUTES = Object.freeze({
   workspace: ["工作区名称", "输入工作区名称"],
   paper: ["论文：本地路径 / search:关键词 / search:crossref:关键词", "路径、检索词或 pubmed:ID / crossref:DOI"],
   experience: ["经验摘要", "输入可复用的研究经验"],
-  llm: ["模型提供方", "输入提供方名称"],
+  tool: ["工具：留空扫描全部，或输入 python / r", "init 初始化目录，add:语言/工具ID 直接导入"],
+  llm: ["模型提供方：名称切换，add:名称 地址 模型 密钥环境变量名", "仅填写环境变量名，请勿输入密钥"],
+  permission: ["Multi-Agent：multi:on 开启，multi:off 关闭", "留空刷新权限状态"],
   experiment: ["实验协议", "输入协议名称"],
   log: ["日志内容", "输入脱敏日志内容"],
 })
@@ -35,12 +37,12 @@ const ACTION_LABELS = Object.freeze({
   workspace: "创建工作区",
   paper: "检索 / 导入论文",
   experience: "添加经验",
-  tool: "初始化工具目录",
+  tool: "扫描 / 管理工具",
   dialog: "刷新历史",
-  llm: "切换模型",
+  llm: "配置 / 切换模型",
   experiment: "开始实验",
   log: "写入日志",
-  permission: "读取权限策略",
+  permission: "刷新权限 / 应用多 Agent 设置",
   "self-evolution": "刷新预览",
   diagnose: "开始诊断",
 })
@@ -190,11 +192,12 @@ export function createPage(renderer, route, resources) {
   }
 
   field?.on("enter", submit)
-  if (route.id === "paper") {
+  const hasCandidates = route.id === "paper" || route.id === "tool"
+  if (hasCandidates) {
     addButton()
     if (resources.candidates?.length) {
       addRecords(resources.candidates, "candidate")
-      page.add(createText(renderer, { content: "本地论文", fg: THEME.accent }))
+      page.add(createText(renderer, { content: route.id === "paper" ? "本地论文" : "工作区工具", fg: THEME.accent }))
     }
   }
   const records = Array.isArray(resources.pageFixtures?.[route.id])
@@ -204,6 +207,6 @@ export function createPage(renderer, route, resources) {
   if (route.id !== "chat" && records.length === 0) {
     addEmptyState(renderer, page, route, resources.pageNotices?.[route.id] || "")
   }
-  if (route.id !== "chat" && route.id !== "paper") addButton()
+  if (route.id !== "chat" && !hasCandidates) addButton()
   return page
 }

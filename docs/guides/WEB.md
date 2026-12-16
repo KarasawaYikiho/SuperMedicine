@@ -36,6 +36,30 @@ supermedicine web --reload
 
 源码环境可先运行 `supermedicine web`，再通过浏览器验证同一套界面和 API。
 
+## 工作区与自动化
+
+工具扫描支持 Python 和 R。选定工作区后扫描并勾选要导入的工具。
+自动化调用建议使用 `language/id`（如 `python/heatmap`），因为按语言
+筛选后列表序号会变化。导入不会执行脚本。
+
+API 中的布尔字段（如 `confirm_full`、`confirm_enrich`、`overwrite`）
+只接受 JSON 的 `true` 或 `false`，不能传字符串。删除经验时，DELETE
+请求体需要同时提供 `scope` 和与地址中经验 ID 完全一致的 `confirm`。
+
+日志选择器可请求 `GET /api/v1/logs?names_only=true`，只列文件名，不扫描正文。
+不传该参数时仍返回完整摘要。写入日志时可用 `session_id` 关联会话，限 1–88
+个英文字母、数字、下划线、点或短横线，区分大小写。CLI 的 `log location`
+与 `log follow` 可用同一个 `--session-id` 跨启动查找。
+
+## OpenTUI 对应操作
+
+- 在模型页输入已配置的提供方名称即可切换。首次添加可输入
+  `add:名称 地址 模型 密钥环境变量名`。启动前先设置环境变量，切勿在输入框中
+  粘贴密钥。已有同名提供方不会被覆盖。
+- 在工具页留空或输入 `python`、`r` 后按 Enter 扫描，用 Tab 选择、Enter 导入；
+  `init` 仅初始化目录，`add:python/heatmap` 按标识导入。
+- 在权限页输入 `multi:on` 或 `multi:off` 切换多 Agent；留空只刷新状态。
+
 ## 远程访问
 
 监听非回环地址时必须提供令牌文件。文件内容应为一行随机长令牌：

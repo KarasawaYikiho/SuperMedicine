@@ -90,6 +90,45 @@ test("search shows selectable remote candidates and refreshes the visible local 
   }
 })
 
+test("filtered tool scans import the selected language/id, not its transient row number", async () => {
+  const { renderer, mockInput, renderOnce, captureCharFrame } = await createTestRenderer({ width: 105, height: 30 })
+  const requests = []
+  const workflow = createUiWorkflow(async payload => {
+    requests.push(payload)
+    if (payload.operation === "action") return {
+      ok: true, meta: { workspace_id: "study" },
+      data: [
+        { language: "r", id: "bad", status: "invalid" },
+        { language: "r", id: "selected", name: "R Tool", status: "ready", index: 1 },
+      ],
+    }
+    if (payload.operation === "activate") return { ok: true, data: { status: "imported", imported: [{ status: "imported" }] } }
+    return { ok: true, data: { pages: { tool: [{ label: "已安装工具" }] } } }
+  })
+  try {
+    mountShell(renderer, workflow).activateRoute("tool")
+    await renderOnce()
+    await mockInput.typeText("r")
+    mockInput.pressEnter()
+    await Bun.sleep(0)
+    await renderOnce()
+    expect(captureCharFrame()).toContain("r/selected")
+    expect(captureCharFrame()).not.toContain("r/bad")
+    mockInput.pressTab()
+    mockInput.pressEnter()
+    await Bun.sleep(0)
+    await renderOnce()
+    expect(requests).toEqual([
+      { operation: "action", route: "tool", value: "r" },
+      { operation: "activate", route: "tool", record: { workspace_id: "study", language: "r", id: "selected" } },
+      { operation: "catalog" },
+    ])
+    expect(captureCharFrame()).toContain("已安装工具")
+  } finally {
+    renderer.destroy()
+  }
+})
+
 test("a page without a service cannot claim a successful refresh", async () => {
   const { renderer, mockInput, renderOnce, captureCharFrame } = await createTestRenderer({ width: 100, height: 30 })
   try {

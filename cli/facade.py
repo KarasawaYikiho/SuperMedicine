@@ -70,6 +70,7 @@ _FORWARDED_COMMAND_GROUPS = {
         "paper_import_online",
         "paper_list",
         "paper_show",
+        "paper_delete",
         "paper_edit",
         "paper_enrich",
         "experience_suggest",

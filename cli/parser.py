@@ -626,7 +626,7 @@ def _add_llm_commands(subparsers):
 
 
 def _add_paper_commands(subparsers):
-    # Paper 命令（全部要求显式 --workspace；不会读取 TUI 最近状态）
+    # 除公共检索外，论文操作要求显式 --workspace，不复用 TUI 最近状态。
     paper_parser = subparsers.add_parser("paper", help="管理工作区论文导入与元数据")
     paper_subparsers = paper_parser.add_subparsers(dest="paper_command")
 
@@ -686,6 +686,13 @@ def _add_paper_commands(subparsers):
     paper_show_parser.add_argument(
         "--workspace", required=True, type=str, help="工作区 ID"
     )
+
+    paper_delete_parser = paper_subparsers.add_parser(
+        "delete", help="删除工作区内的论文副本、元数据和本地检索记录"
+    )
+    paper_delete_parser.add_argument("paper_id", help="论文 ID")
+    paper_delete_parser.add_argument("--workspace", required=True, help="工作区 ID")
+    paper_delete_parser.add_argument("--confirm", required=True, help="再次输入完整论文 ID")
 
     paper_edit_parser = paper_subparsers.add_parser("edit", help="编辑论文元数据")
     paper_edit_parser.add_argument("paper_id", type=str, help="论文 ID")
@@ -1178,6 +1185,7 @@ def _dispatch_paper_command(args, cli, parsers) -> bool:
             ),
             "list": lambda: cli.paper_list(args.workspace),
             "show": lambda: cli.paper_show(args.workspace, args.paper_id),
+            "delete": lambda: cli.paper_delete(args.workspace, args.paper_id, args.confirm),
             "edit": lambda: cli.paper_edit(
                 args.workspace, args.paper_id, _paper_metadata_options(args)
             ),

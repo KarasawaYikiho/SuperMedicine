@@ -95,7 +95,7 @@ The JavaScript runtime defaults to Bun. Advanced diagnosis may set
 supermedicine --help
 supermedicine init --provider openai --base-url https://api.openai.com/v1 \
   --api-key "$OPENAI_API_KEY" --model gpt-4o-mini
-supermedicine workspace create demo
+supermedicine workspace init --workspace demo
 supermedicine run "Summarize the evidence" --workspace demo
 supermedicine tui
 supermedicine web

@@ -459,13 +459,22 @@ class WorkspaceToolService:
                 "Select one or more tools from the scanned candidate list; tool ID entry is not required."
             )
         by_index = {str(item["index"]): item for item in candidates}
-        by_slug = {f"{item['language']}/{item['id']}": item for item in candidates}
-        by_slug.update({str(item["id"]): item for item in candidates})
+        by_slug: dict[str, list[dict[str, Any]]] = {}
+        for candidate in candidates:
+            for slug in (str(candidate["id"]), f"{candidate['language']}/{candidate['id']}"):
+                by_slug.setdefault(slug, []).append(candidate)
         selected: list[dict[str, Any]] = []
         seen: set[tuple[str, str]] = set()
         for selection in selections:
             key = str(selection).strip()
-            item = by_index.get(key) or by_slug.get(key)
+            item = by_index.get(key)
+            if item is None:
+                matches = by_slug.get(key, [])
+                if len(matches) > 1:
+                    raise ToolCandidateError(
+                        "Ambiguous tool selection; use a unique language/id or scan index"
+                    )
+                item = matches[0] if matches else None
             if item is None:
                 raise ToolCandidateError(f"Unknown scanned tool selection: {selection}")
             identity = (str(item["language"]), str(item["id"]))

@@ -23,6 +23,58 @@ def client(tmp_path):
     return TestClient(app)
 
 
+@pytest.mark.parametrize(
+    "url, body",
+    [
+        ("/permissions/mode", {"mode": "full", "confirm_full": "false"}),
+        ("/workspaces/demo/papers/doc/enrich", {"confirm_enrich": 1}),
+        ("/workspaces/demo/tools", {"overwrite": "false"}),
+        ("/llm/providers", {"provider": "demo", "set_current": None}),
+    ],
+)
+def test_web_flags_require_literal_booleans(client, url, body):
+    response = client.post("/api/v1" + url, json=body)
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "invalid_boolean"
+
+
+def test_experience_delete_requires_explicit_matching_confirmation(client):
+    assert client.post("/api/v1/workspaces", json={"id": "demo"}).status_code == 200
+    url = "/api/v1/workspaces/demo/experiences"
+    item = client.post(
+        url, json={"scope": "workspace", "title": "Sample", "summary": "Local test"}
+    ).json()
+    target = f"{url}/{item['id']}"
+    for extra in ({}, {"confirm": "other"}):
+        rejected = client.request("DELETE", target, json={"scope": "workspace", **extra})
+        assert rejected.status_code == 400
+        assert rejected.json()["error"]["code"] == "confirmation_mismatch"
+    assert client.get(target).status_code == 200
+    deleted = client.request(
+        "DELETE", target, json={"scope": "workspace", "confirm": item["id"]}
+    )
+    assert deleted.json()["status"] == "deleted"
+    assert client.get(url).json() == []
+
+
+def test_log_picker_skips_history_and_invalid_writes_leave_no_file(client, monkeypatch):
+    from core.logs.session import ApplicationLogManager
+
+    url = "/api/v1/logs"
+    for body in ({"message": " "}, {"message": [1]}, {"message": "ok", "session_id": "bad id"}):
+        assert client.post(url, json=body).status_code == 400
+    written = client.post(url, json={"message": "first"}).json()
+    listing = client.get(url).json()
+    assert len(listing) == 1 and listing[0]["entry_count"] > 0
+    assert "first" in client.get(url + "/" + written["file"]).json()["content"]
+
+    def unexpected_read(*args):
+        pytest.fail("the picker must not parse log history")
+
+    monkeypatch.setattr(ApplicationLogManager, "_iter_entries", unexpected_read)
+    assert client.get(url, params={"names_only": True}).json() == [{"file": written["file"]}]
+
+
 def test_self_evolution_list(client):
     """Test GET /api/v1/self-evolution returns a list."""
     response = client.get("/api/v1/self-evolution")

@@ -111,7 +111,8 @@ def create_app(*, auth_token: str | None = None, shutdown_callback: Any = None, 
                 project_root, config_path=resolved_paths.config_path
             ),
             "permission_log_system": lambda project_root: PermissionLogSystemService(
-                project_root, config_path=resolved_paths.config_path
+                project_root, config_path=resolved_paths.config_path,
+                resource_root=resolved_paths.resource_root,
             ),
             "workspace": lambda project_root: WorkspaceService(
                 project_root, config_path=resolved_paths.config_path

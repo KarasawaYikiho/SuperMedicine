@@ -7,7 +7,9 @@ import re
 import sys
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
+from core.runtime_paths import RuntimePaths
 from core.services import (
     AgentHarnessService,
     ExperienceEvolutionService,
@@ -45,11 +47,11 @@ _DISPLAY_KEYS = {
     "workspace": ("name", "id"),
     "paper": ("title", "name", "id"),
     "experience": ("title", "name", "id"),
-    "tool": ("name", "title", "id"),
+    "tool": ("name", "language", "id"),
     "dialog": ("summary", "event", "title"),
-    "llm": ("provider", "model", "current"),
+    "llm": ("provider", "current", "model"),
     "experiment": ("name", "title", "id", "status"),
-    "log": ("title", "name", "status", "id"),
+    "log": ("file", "title", "name", "id"),
     "permission": ("mode_label", "mode", "enabled", "status"),
     "self-evolution": ("title", "name", "id", "status"),
     "diagnose": ("title", "name", "status", "message"),
@@ -75,8 +77,8 @@ def _configure_utf8_stdio() -> None:
             reconfigure(encoding="utf-8")
 
 
-def multi_agent_operation(action: str, project_root: str | Path) -> dict[str, Any]:
-    service = PermissionLogSystemService(project_root)
+def multi_agent_operation(action: str, project_root: str | Path | RuntimePaths) -> dict[str, Any]:
+    service = _system(_paths(project_root))
     if action == "status":
         result = service.multi_agent_status()
     elif action == "enable":
@@ -146,11 +148,25 @@ def _presentation_entry(route: str, record: Any) -> dict[str, Any]:
         entry["activation"] = {
             "provider": _safe_label(record["provider"], "")
         }
+        if record.get("current") and record.get("model"):
+            entry["label"] += " · " + _safe_label(record["model"], "")
+    elif route == "permission" and "enabled" in record and "mode" not in record:
+        entry["label"] = "Multi-Agent · " + entry["label"]
     return entry
 
 
 def _present(route: str, records: list[Any]) -> list[dict[str, Any]]:
     return [_presentation_entry(route, record) for record in records]
+
+
+def _tool_records(result: ServiceResult[Any]) -> list[dict[str, Any]]:
+    if not result.ok or not isinstance(result.data, dict):
+        return []
+    return [
+        tool
+        for group in result.data.values() if isinstance(group, list)
+        for tool in group if isinstance(tool, dict)
+    ]
 
 
 def _settings_records(result: ServiceResult[Any]) -> list[dict[str, str]]:
@@ -172,15 +188,17 @@ def _settings_records(result: ServiceResult[Any]) -> list[dict[str, str]]:
 
 def catalog_snapshot(project_root: Any) -> dict[str, Any]:
     """Return all OpenTUI page records from shared application services."""
-    root, resource_root = _path_pair(project_root)
-    system = PermissionLogSystemService(root)
+    paths = _paths(project_root)
+    root = paths.project_root
+    system = _system(paths)
+    evolution = ExperienceEvolutionService(root, config_path=paths.config_path)
     runtime = system.runtime_state()
     runtime_data = runtime.data if runtime.ok and isinstance(runtime.data, dict) else {}
     workspace_id = str(runtime_data.get("last_workspace_id") or "")
 
-    workspaces = WorkspaceService(root).list()
-    llm = LLMService(root).list_providers()
-    experiments = ExperimentToolService(root, resource_root=resource_root)
+    workspaces = WorkspaceService(root, config_path=paths.config_path).list()
+    llm = LLMService(root, config_path=paths.config_path).list_providers()
+    experiments = _tools(paths)
     capabilities = system.plugin_capabilities()
     capability_data = (
         capabilities.data
@@ -196,12 +214,12 @@ def catalog_snapshot(project_root: Any) -> dict[str, Any]:
         else missing_workspace
     )
     papers = (
-        PaperRAGService(root).list_papers(workspace_id)
+        PaperRAGService(root, config_path=paths.config_path).list_papers(workspace_id)
         if workspace_id
         else missing_workspace
     )
     experiences = (
-        ExperienceEvolutionService(root).list_experiences(
+        evolution.list_experiences(
             workspace_id, include_general=True
         )
         if workspace_id
@@ -209,11 +227,11 @@ def catalog_snapshot(project_root: Any) -> dict[str, Any]:
     )
     tools = experiments.list_tools(workspace_id) if workspace_id else missing_workspace
     experiment_records = experiments.list_experiments()
-    log_records = system.list_logs()
+    log_records = system.list_logs(names_only=True)
     permission_status = system.permission_status()
     multi_agent_status = system.multi_agent_status()
     settings = system.settings()
-    evolution_records = ExperienceEvolutionService(root).list_evolution_artifacts()
+    evolution_records = evolution.list_evolution_artifacts()
     diagnostics = system.config_diagnostics()
     pages = {
         "settings": _present("settings", _settings_records(settings)),
@@ -226,7 +244,7 @@ def catalog_snapshot(project_root: Any) -> dict[str, Any]:
         "workspace": _present("workspace", _records(workspaces)),
         "paper": _present("paper", _records(papers)),
         "experience": _present("experience", _records(experiences)),
-        "tool": _present("tool", _records(tools)),
+        "tool": _present("tool", _tool_records(tools)),
         "dialog": _present("dialog", _records(dialog)),
         "llm": _present("llm", _llm_records(llm)),
         "experiment": _present("experiment", _records(experiment_records)),
@@ -289,27 +307,37 @@ def _llm_records(result: ServiceResult[Any]) -> list[dict[str, Any]]:
     ]
 
 
-def _runtime_workspace(project_root: str | Path) -> str:
-    state = PermissionLogSystemService(project_root).runtime_state()
+def _paths(target: RuntimePaths | str | Path) -> RuntimePaths:
+    if isinstance(target, RuntimePaths):
+        return target
+    return RuntimePaths.resolve(project_root=target)
+
+
+def _system(paths: RuntimePaths) -> PermissionLogSystemService:
+    return PermissionLogSystemService(
+        paths.project_root, config_path=paths.config_path, resource_root=paths.resource_root
+    )
+
+
+def _tools(paths: RuntimePaths) -> ExperimentToolService:
+    return ExperimentToolService(
+        paths.project_root, config_path=paths.config_path, resource_root=paths.resource_root
+    )
+
+
+def _runtime_workspace(paths: RuntimePaths) -> str:
+    state = _system(paths).runtime_state()
     if not state.ok or not isinstance(state.data, dict):
         return ""
     return str(state.data.get("last_workspace_id") or "")
 
 
-def _path_pair(target: Any) -> tuple[Path, Path]:
-    """Accept RuntimePaths from the real bridge and Path in focused tests."""
-    project = Path(getattr(target, "project_root", target)).resolve()
-    resource = Path(getattr(target, "resource_root", project)).resolve()
-    return project, resource
-
-
 def _execute_chat(value: str, target: Any) -> dict[str, Any]:
     """Run TUI chat through the same Kernel runtime as Web."""
     from core.application import ApplicationFacade
-    from core.runtime_paths import RuntimePaths
     from core.web.runtime import WebRuntime
 
-    project_root, resource_root = _path_pair(target)
+    paths = _paths(target)
     runtime = WebRuntime(
         {
             "agent_harness": AgentHarnessService,
@@ -318,18 +346,15 @@ def _execute_chat(value: str, target: Any) -> dict[str, Any]:
             "llm": LLMService,
             "paper_rag": PaperRAGService,
             "permission_log_system": PermissionLogSystemService,
-            "workspace": WorkspaceService,
+            "workspace": lambda root: WorkspaceService(root, config_path=paths.config_path),
         },
-        project_root=project_root,
-        resource_root=resource_root,
-        application=ApplicationFacade(
-            target if isinstance(target, RuntimePaths)
-            else RuntimePaths.resolve(project_root=project_root)
-        ),
+        project_root=paths.project_root,
+        resource_root=paths.resource_root,
+        application=ApplicationFacade(paths),
     )
     try:
         result = runtime.execute_chat_message(
-            value, workspace_id=_runtime_workspace(project_root) or None
+            value, workspace_id=_runtime_workspace(paths) or None
         )
         view = public_chat_result(result)
         meta = {"service": "opentui", "operation": "chat"}
@@ -351,14 +376,51 @@ def _execute_chat(value: str, target: Any) -> dict[str, Any]:
         runtime.close()
 
 
+def _add_provider(value: str, paths: RuntimePaths) -> dict[str, Any]:
+    """Configure a new provider by environment reference, never by inline key."""
+    fields = value.split()
+    if len(fields) == 4:
+        name, base_url, model, key_env = fields
+        try:
+            endpoint = urlsplit(base_url)
+            valid = (
+                re.fullmatch(r"[A-Za-z0-9_-]+", name)
+                and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key_env)
+                and endpoint.scheme in ("https", "http")
+                and endpoint.hostname
+                and endpoint.username is None
+                and not endpoint.query and not endpoint.fragment
+            )
+        except ValueError:
+            valid = False
+        if valid:
+            service = LLMService(paths.project_root, config_path=paths.config_path)
+            existing = service.list_providers()
+            if not existing.ok or not existing.data:
+                return existing.to_dict()
+            if name.lower() in existing.data["providers"]:
+                return ServiceResult.failure("provider_exists", "提供方已存在。").to_dict()
+            result = service.add_provider(
+                name, service.provider_values(base_url=base_url, model=model, api_key_env=key_env),
+                set_current=True,
+            )
+            if result.ok:
+                return ServiceResult.success({"provider": name.lower()}).to_dict()
+            return ServiceResult.failure(
+                result.error.code if result.error else "llm_configuration_error",
+                "请检查模型与密钥环境变量。",
+            ).to_dict()
+    return ServiceResult.failure("invalid_provider_input", "请检查提供方参数。").to_dict()
+
+
 def perform_action(route: str, value: str, target: Any) -> dict[str, Any]:
     """Execute the primary business action exposed by each TUI page."""
-    project_root, resource_root = _path_pair(target)
-    workspace_id = _runtime_workspace(project_root)
+    paths = _paths(target)
+    workspace_id = _runtime_workspace(paths) if route in {"paper", "experience", "tool", "dialog"} else ""
     if route == "dashboard":
-        return PermissionLogSystemService(project_root).application_status().to_dict()
+        return _system(paths).application_status().to_dict()
     if route == "settings":
-        service = PermissionLogSystemService(project_root)
+        service = _system(paths)
         if not value.strip():
             return service.settings().to_dict()
         try:
@@ -371,7 +433,7 @@ def perform_action(route: str, value: str, target: Any) -> dict[str, Any]:
             ).to_dict()
         return service.set_application_log_limit(max_total_bytes).to_dict()
     if route == "workspace":
-        return submit_value(route, value, project_root)
+        return submit_value(route, value, paths)
     if route == "paper":
         if not workspace_id:
             return ServiceResult.failure(
@@ -379,6 +441,7 @@ def perform_action(route: str, value: str, target: Any) -> dict[str, Any]:
                 "请先选择工作区。",
                 meta={"service": "opentui", "route": route},
             ).to_dict()
+        papers = PaperRAGService(paths.project_root, config_path=paths.config_path)
         if value.lower().startswith("search:"):
             query = value.split(":", 1)[1].strip()
             source = "pubmed"
@@ -389,21 +452,21 @@ def perform_action(route: str, value: str, target: Any) -> dict[str, Any]:
                 return ServiceResult.failure(
                     "paper_query_required", "请输入论文检索词。"
                 ).to_dict()
-            result = PaperRAGService(project_root).search_online(query, source=source)
+            result = papers.search_online(query, source=source)
             response = result.to_dict()
             response["meta"]["workspace_id"] = workspace_id
             return response
         for source in ("pubmed", "crossref"):
             prefix = source + ":"
             if value.lower().startswith(prefix):
-                return PaperRAGService(project_root).import_online(
+                return papers.import_online(
                     workspace_id, source, value[len(prefix) :].strip()
                 ).to_dict()
         if not value:
-            return PaperRAGService(project_root).list_papers(
+            return papers.list_papers(
                 workspace_id
             ).to_dict()
-        return PaperRAGService(project_root).import_paper(
+        return papers.import_paper(
             workspace_id, value
         ).to_dict()
     if route == "experience":
@@ -413,7 +476,7 @@ def perform_action(route: str, value: str, target: Any) -> dict[str, Any]:
                 "请先选择工作区并输入经验摘要。",
                 meta={"service": "opentui", "route": route},
             ).to_dict()
-        return ExperienceEvolutionService(project_root).add_experience(
+        return ExperienceEvolutionService(paths.project_root, config_path=paths.config_path).add_experience(
             workspace_id,
             "workspace",
             value[:60],
@@ -427,17 +490,31 @@ def perform_action(route: str, value: str, target: Any) -> dict[str, Any]:
                 "请先选择工作区。",
                 meta={"service": "opentui", "route": route},
             ).to_dict()
-        tools = ExperimentToolService(project_root, resource_root=resource_root)
+        tools = _tools(paths)
+        if value == "init":
+            return tools.initialize_tools(workspace_id).to_dict()
         if value.startswith("add:"):
             selections = [
                 item.strip()
                 for item in value.removeprefix("add:").split(",")
                 if item.strip()
             ]
+            if not selections:
+                return ServiceResult.failure("invalid_tool_candidate", "请选择工具。").to_dict()
             return tools.import_tools(workspace_id, selections).to_dict()
-        return tools.scan_tools(value.strip() or None).to_dict()
+        scanned = tools.scan_tools(value.strip() or None)
+        response = scanned.to_dict()
+        response["meta"]["workspace_id"] = workspace_id
+        if scanned.ok:
+            response["data"] = [
+                {key: item[key] for key in ("name", "language", "id", "status")}
+                for item in _tool_records(scanned)
+            ]
+        return response
     if route == "llm":
-        return activate_record("llm", {"provider": value}, project_root)
+        if value.startswith("add:"):
+            return _add_provider(value.removeprefix("add:"), paths)
+        return activate_record("llm", {"provider": value}, paths)
     if route == "experiment":
         if not value:
             return ServiceResult.failure(
@@ -445,19 +522,23 @@ def perform_action(route: str, value: str, target: Any) -> dict[str, Any]:
                 "请输入实验协议。",
                 meta={"service": "opentui", "route": route},
             ).to_dict()
-        return ExperimentToolService(project_root).start_experiment(value).to_dict()
+        return _tools(paths).start_experiment(value).to_dict()
     if route == "log":
-        return submit_value(route, value, project_root)
+        return submit_value(route, value, paths)
     if route == "permission":
-        return PermissionLogSystemService(project_root).permission_status().to_dict()
+        if value in ("multi:on", "multi:off"):
+            return multi_agent_operation("enable" if value == "multi:on" else "disable", paths)
+        if value:
+            return ServiceResult.failure("invalid_agent_mode", "请检查多 Agent 设置。").to_dict()
+        return _system(paths).permission_status().to_dict()
     if route == "self-evolution":
-        return ExperienceEvolutionService(project_root).list_evolution_artifacts().to_dict()
+        return ExperienceEvolutionService(paths.project_root, config_path=paths.config_path).list_evolution_artifacts().to_dict()
     if route == "diagnose":
-        return PermissionLogSystemService(project_root).system_diagnostics().to_dict()
+        return _system(paths).system_diagnostics().to_dict()
     if route == "dialog":
         if not workspace_id:
             return ServiceResult.success([], meta={"service": "opentui"}).to_dict()
-        return AgentHarnessService(project_root).list_dialog_events(workspace_id).to_dict()
+        return AgentHarnessService(paths.project_root).list_dialog_events(workspace_id).to_dict()
     return ServiceResult.failure(
         "unsupported_route_action",
         "此页面没有可执行操作。",
@@ -466,11 +547,23 @@ def perform_action(route: str, value: str, target: Any) -> dict[str, Any]:
 
 
 def activate_record(
-    route: str, record: dict[str, Any], project_root: str | Path
+    route: str, record: dict[str, Any], project_root: str | Path | RuntimePaths,
 ) -> dict[str, Any]:
     """Activate a selected OpenTUI record through its application service."""
+    paths = _paths(project_root)
+    if route == "tool":
+        selected = _runtime_workspace(paths)
+        if not selected or selected != record.get("workspace_id"):
+            return ServiceResult.failure(
+                "workspace_changed", "工作区已变更，请重新扫描。"
+            ).to_dict()
+        language, tool_id = record.get("language"), record.get("id")
+        if language not in ("python", "r") or not isinstance(tool_id, str) or not tool_id:
+            return ServiceResult.failure("invalid_tool_candidate", "请选择工具。").to_dict()
+        tools = _tools(paths)
+        return tools.import_tools(selected, [f"{language}/{tool_id}"]).to_dict()
     if route == "paper":
-        selected = _runtime_workspace(project_root)
+        selected = _runtime_workspace(paths)
         if not selected or selected != record.get("workspace_id"):
             return ServiceResult.failure(
                 "workspace_changed", "工作区已变更，请重新检索。"
@@ -481,45 +574,42 @@ def activate_record(
             return ServiceResult.failure(
                 "invalid_paper_request", "请选择有效论文。"
             ).to_dict()
-        return PaperRAGService(project_root).import_online(
+        return PaperRAGService(paths.project_root, config_path=paths.config_path).import_online(
             selected, source, external_id.strip()
         ).to_dict()
     if route == "workspace":
         workspace_id = str(record.get("id") or "")
-        shown = WorkspaceService(project_root).show(workspace_id)
+        shown = WorkspaceService(paths.project_root, config_path=paths.config_path).show(workspace_id)
         if not shown.ok:
             return shown.to_dict()
-        saved = PermissionLogSystemService(project_root).set_runtime_state_value(
+        saved = _system(paths).set_runtime_state_value(
             "last_workspace_id", workspace_id
         )
         return saved.to_dict()
     if route == "llm":
         provider = str(record.get("provider") or "")
-        switched = LLMService(project_root).switch_provider(provider)
-        if switched.ok:
-            saved = LLMService(project_root).save_exit_state(provider)
-            if not saved.ok:
-                return saved.to_dict()
-        return switched.to_dict()
+        # switch_provider persists both current and last provider in one save.
+        return LLMService(paths.project_root, config_path=paths.config_path).switch_provider(provider).to_dict()
     return ServiceResult.success(
         record, meta={"service": "opentui", "operation": "activate", "route": route}
     ).to_dict()
 
 
-def submit_value(route: str, value: str, project_root: str | Path) -> dict[str, Any]:
+def submit_value(route: str, value: str, project_root: str | Path | RuntimePaths) -> dict[str, Any]:
     """Submit the OpenTUI input bar to a route-specific application service."""
+    paths = _paths(project_root)
     if route == "workspace":
-        created = WorkspaceService(project_root).create(value, fail_if_exists=True)
+        created = WorkspaceService(paths.project_root, config_path=paths.config_path).create(value, fail_if_exists=True)
         if not created.ok:
             return created.to_dict()
-        saved = PermissionLogSystemService(project_root).set_runtime_state_value(
+        saved = _system(paths).set_runtime_state_value(
             "last_workspace_id", value
         )
         return (created if saved.ok else saved).to_dict()
     if route == "chat":
-        return _execute_chat(value, project_root)
+        return _execute_chat(value, paths)
     if route == "log":
-        return PermissionLogSystemService(project_root).write_log(value).to_dict()
+        return _system(paths).write_log(value).to_dict()
     return ServiceResult.failure(
         "unsupported_route_submission",
         f"OpenTUI input submission is not defined for route: {route}",
@@ -528,16 +618,16 @@ def submit_value(route: str, value: str, project_root: str | Path) -> dict[str, 
 
 
 def bridge_request(request: dict[str, Any], target: Any) -> dict[str, Any]:
-    project_root, _ = _path_pair(target)
+    paths = _paths(target)
     operation = str(request.get("operation") or "")
     if operation == "catalog":
-        return catalog_snapshot(target)
+        return catalog_snapshot(paths)
     if operation == "multi-agent":
         return multi_agent_operation(
-            str(request.get("action") or "status"), project_root
+            str(request.get("action") or "status"), paths
         )
     if operation == "state":
-        system = PermissionLogSystemService(project_root)
+        system = _system(paths)
         if request.get("action") == "set":
             return system.set_runtime_state_value(
                 str(request.get("key") or ""), request.get("value")
@@ -551,20 +641,20 @@ def bridge_request(request: dict[str, Any], target: Any) -> dict[str, Any]:
                 "OpenTUI activation record must be an object",
                 meta={"service": "opentui", "operation": operation},
             ).to_dict()
-        return activate_record(str(request.get("route") or ""), record, project_root)
+        return activate_record(
+            str(request.get("route") or ""), record, paths,
+        )
     if operation == "submit":
-        if str(request.get("route") or "") == "chat":
-            return _execute_chat(str(request.get("value") or ""), target)
         return submit_value(
             str(request.get("route") or ""),
             str(request.get("value") or ""),
-            project_root,
+            paths,
         )
     if operation == "action":
         return perform_action(
             str(request.get("route") or ""),
             str(request.get("value") or "").strip(),
-            target,
+            paths,
         )
     return ServiceResult.failure(
         "unsupported_bridge_operation",

@@ -9,6 +9,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from hashlib import sha256
+from heapq import nlargest
 from pathlib import Path
 from typing import Any
 
@@ -176,7 +177,7 @@ class LocalRAGProvider(RAGProvider):
     provider_name = "local-bm25"
     _SAFE_CONTEXT_KEY = re.compile(r"^[A-Za-z0-9_.-]+$")
 
-    def __init__(self, storage_dir: Path):
+    def __init__(self, storage_dir: Path, *, validate_on_open: bool = True):
         self._storage_dir = Path(storage_dir)
         self._storage_dir.mkdir(parents=True, exist_ok=True)
         self._context_dir = self._storage_dir / "context"
@@ -188,7 +189,10 @@ class LocalRAGProvider(RAGProvider):
             self._context_dir, self._index_file, self._lock_file
         )):
             raise ValueError("Local RAG storage must remain within its index directory")
-        self._load_index()  # Eager validation for the mandatory runtime startup check.
+        # Startup probes validate eagerly. Immediate queries and locked updates
+        # validate their own fresh snapshot and need not parse the index twice.
+        if validate_on_open:
+            self._load_index()
 
     def _load_index(self) -> list[dict[str, Any]]:
         try:
@@ -232,26 +236,35 @@ class LocalRAGProvider(RAGProvider):
 
     def add_document(self, text: str, metadata: dict[str, Any] | None = None) -> None:
         """Deduplicate within a source without losing other sources of the same text."""
-        values = metadata or {}
-        document_id = str(
-            values.get("document_id") or values.get("id") or sha256(text.encode()).hexdigest()
-        )
+        self.add_documents([(text, metadata or {})])
+
+    def add_documents(self, batch: list[tuple[str, dict[str, Any]]]) -> None:
+        """Commit one validated batch as a single snapshot under the writer lock."""
+        if not batch:
+            return
         with exclusive_writer(self._lock_file):
             documents = self._load_index()
-            siblings = [
-                doc for doc in documents
-                if doc.get("metadata", {}).get("document_id") == document_id
-            ]
-            if any(
-                doc["text"] == text and (
-                    "chunk_id" not in values
-                    or doc["metadata"].get("chunk_id") == values["chunk_id"]
+            counts: Counter[str] = Counter()
+            seen: dict[tuple[str, str], set[str]] = {}
+            for doc in documents:
+                metadata = doc.get("metadata", {})
+                source = str(metadata.get("document_id", ""))
+                counts[source] += 1
+                seen.setdefault((source, doc["text"]), set()).add(str(metadata.get("chunk_id")))
+            original_size = len(documents)
+            for text, values in batch:
+                source = str(
+                    values.get("document_id") or values.get("id") or sha256(text.encode()).hexdigest()
                 )
-                for doc in siblings
-            ):
-                return
-            documents.append(self._record(document_id, len(siblings), text, values))
-            atomic_json_write(self._index_file, documents)
+                chunks = seen.setdefault((source, text), set())
+                if chunks and ("chunk_id" not in values or str(values["chunk_id"]) in chunks):
+                    continue
+                record = self._record(source, counts[source], text, values)
+                documents.append(record)
+                chunks.add(str(record["metadata"]["chunk_id"]))
+                counts[source] += 1
+            if len(documents) != original_size:
+                atomic_json_write(self._index_file, documents)
 
     def refresh_citation(
         self, document_id: str, *, title: str, doi: str | None, pmid: str | None
@@ -316,6 +329,8 @@ class LocalRAGProvider(RAGProvider):
         self, query: str, top_k: int = 5, scope: str = "literature"
     ) -> dict[str, Any]:
         """查询"""
+        if type(top_k) is not int or top_k < 1:
+            raise ValueError("top_k must be a positive integer")
         documents = self._load_index()
         if not documents:
             return make_rag_result(
@@ -342,15 +357,14 @@ class LocalRAGProvider(RAGProvider):
             for term, count in frequencies.items()
         }
         average_length = total_length / len(documents)
-        scores = [
+        # Stable ties follow document order. Do not allocate a score tuple or
+        # token histogram for documents that cannot contribute a hit.
+        scores = (
             (self._bm25_score(weights, doc["tokens"], average_length), doc)
             for doc in documents
-        ]
-
-        # 按相似度排序
-        scores.sort(key=lambda x: x[0], reverse=True)
-
-        top_results = [item for item in scores if item[0] > 0][:top_k]
+            if not query_terms.isdisjoint(doc["tokens"])
+        )
+        top_results = nlargest(top_k, scores, key=lambda item: item[0]) if weights else []
 
         items = []
         for score, doc in top_results:

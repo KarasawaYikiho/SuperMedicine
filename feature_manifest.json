@@ -291,6 +291,12 @@
       "expected_result": "Preserves declared cli entrypoint."
     },
     {
+      "feature_id": "cli:import-online",
+      "category": "cli",
+      "entrypoint": "cli:paper import-online",
+      "expected_result": "Imports a selected public paper into the named workspace and reports indexing status."
+    },
+    {
       "feature_id": "cli:init",
       "category": "cli",
       "entrypoint": "cli:init",
@@ -319,6 +325,12 @@
       "category": "cli",
       "entrypoint": "cli:log",
       "expected_result": "Preserves declared cli entrypoint."
+    },
+    {
+      "feature_id": "cli:log-limit",
+      "category": "cli",
+      "entrypoint": "cli:settings log-limit",
+      "expected_result": "Persists a validated application log size limit."
     },
     {
       "feature_id": "cli:mode",
@@ -385,6 +397,12 @@
       "category": "cli",
       "entrypoint": "cli:scan",
       "expected_result": "Preserves declared cli entrypoint."
+    },
+    {
+      "feature_id": "cli:search",
+      "category": "cli",
+      "entrypoint": "cli:paper search",
+      "expected_result": "Searches a selected public metadata provider without importing records."
     },
     {
       "feature_id": "cli:self-evolve",

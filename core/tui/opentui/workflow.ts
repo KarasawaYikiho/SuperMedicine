@@ -18,6 +18,30 @@ export function importNotice(data) {
     (warnings ? ` 导入提示：${warnings} 条。` : "")
 }
 
+function toolCandidates(response) {
+  if (!Array.isArray(response.data) || !response.meta?.workspace_id) throw invalidResponse()
+  const candidates = response.data.filter(item => item?.status === "ready").map(item => {
+    const { language, id } = item
+    if (!["python", "r"].includes(language) || typeof id !== "string" || !id) throw invalidResponse()
+    return {
+      label: safeUiText(`${language}/${id} · ${safeUiText(item.name, id)}`),
+      activation: { workspace_id: response.meta.workspace_id, language, id },
+    }
+  })
+  return {
+    candidates,
+    message: candidates.length ? `可导入工具：${candidates.length} 个，Tab 选择后按 Enter 导入。` : "未找到可导入的工具。",
+  }
+}
+
+function toolNotice(data) {
+  if (data?.status === "partial") return "仅部分工具已导入，请重新扫描。"
+  if (data?.status !== "imported" || !data.imported?.length) {
+    throw new BridgeError("invalid_tool_candidate", "工具未导入。")
+  }
+  return data.imported.every(item => item.status === "exists") ? "工具已存在。" : "工具已导入。"
+}
+
 function searchCandidates(response) {
   if (!Array.isArray(response.data) || !response.meta?.workspace_id) throw invalidResponse()
   const candidates = response.data.map((item) => {
@@ -78,6 +102,7 @@ export function createUiWorkflow(callUi) {
     pageFixtures, pageNotices, context, refreshCatalog,
     async onActivate(route, record) {
       const { data } = await request({ operation: "activate", route, record })
+      if (route === "tool") return afterAction(route, toolNotice(data))
       return afterAction(route, route === "paper" ? importNotice(data) : "已更新。")
     },
     async onSubmit(route, value, signal?) {
@@ -89,6 +114,11 @@ export function createUiWorkflow(callUi) {
     async onAction(route, input) {
       const value = input.trim()
       const response = await request({ operation: "action", route, value })
+      if (route === "tool") {
+        if (value === "init") return afterAction(route, "工具目录已初始化。")
+        if (value.startsWith("add:")) return afterAction(route, toolNotice(response.data))
+        return toolCandidates(response)
+      }
       if (route === "paper" && /^search:/i.test(value)) return searchCandidates(response)
       const message = route === "paper" && value ? importNotice(response.data) : "操作完成。"
       return afterAction(route, message)

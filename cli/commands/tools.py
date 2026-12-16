@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import time
 from pathlib import Path
 from typing import Any
@@ -247,7 +248,7 @@ def log_follow(
         refresh_interval = float(interval)
     except (TypeError, ValueError) as exc:
         raise ValueError("--interval must be a non-negative number") from exc
-    if refresh_interval < 0:
+    if not math.isfinite(refresh_interval) or refresh_interval < 0:
         raise ValueError("--interval must be a non-negative number")
     if once:
         iterations = 1

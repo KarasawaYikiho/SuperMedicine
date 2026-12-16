@@ -464,7 +464,7 @@ class TestOrchestrator:
         assert len(latest["stage_history"]) >= 4
 
     def test_failure_checkpoint_is_recoverable_and_dispatch_can_resume(self, tmp_path):
-        orch = Orchestrator(checkpoint_manager=CheckpointManager(tmp_path))
+        orch = Orchestrator(checkpoint_manager=CheckpointManager(tmp_path), max_retries=1)
         orch.register_agent(FailingAgent("a", "r"))
         with pytest.raises(RuntimeError):
             orch.dispatch("a", {"task_id": "task-fail", "token": "secret"})
@@ -532,15 +532,23 @@ class TestStateMachine:
         sm.transition(TaskState.RETRY)
         assert sm.retry_count == 1
 
-    def test_max_retries_exceeded(self):
-        sm = StateMachine(task_id="t", max_retries=3)
-        for _ in range(3):
-            sm.transition(TaskState.DISPATCH)
+    @pytest.mark.parametrize("budget", [0, 1, 3])
+    def test_max_retries_exceeded(self, budget):
+        sm = StateMachine(task_id="t", max_retries=budget)
+        sm.transition(TaskState.DISPATCH)
+        for _ in range(budget):
             sm.transition(TaskState.RUNNING)
             sm.transition(TaskState.VERIFYING)
             sm.transition(TaskState.RETRY)
-        with pytest.raises(RuntimeError):
+            assert sm.can_resume()
             sm.transition(TaskState.DISPATCH)
+        sm.transition(TaskState.RUNNING)
+        sm.transition(TaskState.FAILED)
+        assert not sm.can_resume()
+        with pytest.raises(RuntimeError, match="Max retries"):
+            sm.transition(TaskState.RETRY)
+        assert sm.state == TaskState.FAILED
+        assert sm.retry_count == budget
 
     def test_history_has_explicit_status_and_timestamp(self):
         sm = StateMachine(task_id="t")

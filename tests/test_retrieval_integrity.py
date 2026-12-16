@@ -152,6 +152,52 @@ def test_ocr_empty_and_non_indexed_text_are_not_reported_as_indexed(tmp_path):
     assert importer.import_file(workspace.id, bib).status == "not_indexed"
 
 
+def test_import_honors_explicit_chunk_config_and_rejects_nonadvancing_stride(tmp_path):
+    path = tmp_path / "external.yaml"
+    path.write_text("rag: {chunk_size: 8, chunk_overlap: 2}", encoding="utf-8")
+    workspace = WorkspaceManager(tmp_path).initialize_workspace("chunks")
+    service = PaperRAGService(tmp_path, config_path=path)
+    source = tmp_path / "sample.txt"
+    source.write_text("abcdefghijklmnop", encoding="utf-8")
+    assert service.import_paper("chunks", source).data["index_status"] == "imported"
+    index = workspace.path / ".supermedicine/rag/local/documents.json"
+    before = index.read_bytes()
+    assert [item["text"] for item in json.loads(before)] == ["abcdefgh", "ghijklmn", "mnop"]
+    path.write_text("rag: {chunk_size: 8, chunk_overlap: 8}", encoding="utf-8")
+    source.write_text("new document", encoding="utf-8")
+    failed = service.import_paper("chunks", source)
+    assert failed.data["index_status"] == "imported_with_index_error"
+    assert index.read_bytes() == before
+
+
+def test_batch_seed_is_atomic_and_preserves_first_equal_score_hits(tmp_path, monkeypatch):
+    from plugins.rag import providers
+
+    writer = Mock(wraps=providers.atomic_json_write)
+    monkeypatch.setattr(providers, "atomic_json_write", writer)
+    provider = LocalRAGProvider(tmp_path)
+    docs = [{"text": "quasar", "id": str(i)} for i in range(12)]
+    with pytest.raises(ValueError):
+        rag_plugin._seed_local_documents(provider, [*docs, None])
+    assert not writer.called
+    rag_plugin._seed_local_documents(provider, docs + docs)
+    assert writer.call_count == 1
+    assert [hit["id"] for hit in provider.query("quasar", 2)["items"]] == ["0", "1"]
+    assert len(provider.query("quasar", 100)["items"]) == len(docs)
+
+
+def test_invalid_ranking_and_agent_budget_stop_before_generation(kernel):
+    kernel.config.set("rag", {"top_k": -1})
+    kernel.config.save()
+    result = kernel.execute_task("quasar")
+    assert result["error"]["code"] == "rag_config_invalid"
+    kernel.config.set("rag", {"top_k": 3})
+    kernel.config.set("agents", {"max_steps": 3})
+    kernel.config.save()
+    result = kernel.execute_task("quasar", use_agent_chain=True)
+    assert result["error"]["code"] == "agent_step_budget_exceeded"
+
+
 @pytest.fixture
 def kernel(tmp_path):
     config = tmp_path / "config.yaml"
@@ -384,7 +430,7 @@ def test_explicit_workspace_does_not_mix_in_previous_tool_context(kernel, tmp_pa
 
 @pytest.mark.parametrize("code", [5, 32, 33])
 def test_windows_replace_retries_brief_reader_contention(tmp_path, monkeypatch, code):
-    from plugins.rag import storage
+    import time
 
     provider = LocalRAGProvider(tmp_path)
     provider.add_document("first document")
@@ -400,7 +446,7 @@ def test_windows_replace_retries_brief_reader_contention(tmp_path, monkeypatch, 
         return real_replace(path, destination)
 
     monkeypatch.setattr(Path, "replace", busy)
-    monkeypatch.setattr(storage.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(time, "sleep", lambda seconds: None)
     provider.add_document("second document")
     assert len(attempts) == 3 and len(set(attempts)) == 1
     assert len(provider.query("document")["items"]) == 2
@@ -408,7 +454,7 @@ def test_windows_replace_retries_brief_reader_contention(tmp_path, monkeypatch, 
 
 @pytest.mark.parametrize("code", [5, 123])
 def test_replace_denial_is_bounded_and_preserves_previous_index(tmp_path, monkeypatch, code):
-    from plugins.rag import storage
+    import time
 
     provider = LocalRAGProvider(tmp_path)
     provider.add_document("first document")
@@ -417,7 +463,7 @@ def test_replace_denial_is_bounded_and_preserves_previous_index(tmp_path, monkey
     error.winerror = code
     replace = Mock(side_effect=error)
     monkeypatch.setattr(Path, "replace", replace)
-    monkeypatch.setattr(storage.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(time, "sleep", lambda seconds: None)
     with pytest.raises(PermissionError):
         provider.add_document("second document")
     assert replace.call_count == (13 if code == 5 else 1)

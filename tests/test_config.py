@@ -12,6 +12,32 @@ from permission.access_mode import AccessDecisionStatus, FullAccessConfirmationR
 
 
 class TestConfigCenter:
+    @pytest.mark.parametrize("invalid", [b"broken: [", b"[]", b"\xff"])
+    def test_unreadable_configuration_cannot_be_overwritten(self, tmp_path, invalid):
+        path = tmp_path / "config.yaml"
+        path.write_bytes(invalid)
+        center = ConfigCenter(path)
+        assert center.load_error
+        with pytest.raises(ValueError, match="unreadable"):
+            center.save()
+        assert path.read_bytes() == invalid
+
+    def test_failed_replace_keeps_config_and_does_not_enable_agents(self, tmp_path, monkeypatch):
+        path = tmp_path / "config.yaml"
+        original = 'multi_agent: {enabled: "false"}\n'
+        path.write_text(original, encoding="utf-8")
+        center = ConfigCenter(path)
+        assert not center.get_multi_agent_config()["enabled"]
+
+        def denied(*args):
+            raise PermissionError("in use")
+
+        monkeypatch.setattr(type(path), "replace", denied)
+        with pytest.raises(PermissionError):
+            center.set_multi_agent_enabled(True)
+        assert path.read_text(encoding="utf-8") == original
+        assert list(tmp_path.iterdir()) == [path]
+
     def test_sm_config_selects_default_path_without_overriding_explicit_instances(
         self, tmp_path, monkeypatch
     ):

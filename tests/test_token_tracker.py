@@ -8,6 +8,28 @@ from core.token_tracker import TokenTracker
 
 
 class TestTokenTracker:
+    def test_writers_do_not_read_history_and_summaries_include_other_clients(
+        self, tmp_path, monkeypatch
+    ):
+        path = tmp_path / "usage.jsonl"
+        reader = TokenTracker(path)
+        reader.record("p", "a", prompt_tokens=2, completion_tokens=3)
+        assert reader.summary()["total_tokens"] == 5
+        original_open = Path.open
+
+        def append_only(file, mode="r", *args, **kwargs):
+            if file == path:
+                assert mode == "a"
+            return original_open(file, mode, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "open", append_only)
+            TokenTracker(path).record("p", "b", prompt_tokens=6, completion_tokens=7)
+
+        assert reader.summary()["total_tokens"] == 18
+        assert reader.summary_by_provider()["p"]["request_count"] == 2
+        assert reader.summary_by_model()["b"]["total_tokens"] == 13
+
     def test_token_tracker_records_usage(self, tmp_path: Path) -> None:
         """Record two entries and verify summary totals."""
         tracker = TokenTracker(tmp_path / "usage.jsonl")

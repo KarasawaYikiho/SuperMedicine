@@ -7,6 +7,7 @@ import logging
 from threading import Lock
 from typing import Any, Callable, Iterable
 
+from core.config_center import ConfigCenter
 from core.services import ServiceResult
 from permission.redaction import redact_sensitive
 
@@ -57,7 +58,10 @@ def service_data(result: ServiceResult[Any]) -> Any:
     }.get(code, code)
     status_code = {
         "invalid_workspace_id": 400,
+        "invalid_log_session": 400,
+        "message_required": 400,
         "confirmation_mismatch": 400,
+        "full_access_confirmation_required": 400,
         "workspace_exists": 409,
         "workspace_not_found": 404,
         "permission_denied": 403,
@@ -243,11 +247,17 @@ class WebRuntime:
         if workspace_context is not None:
             workspace_id = str(workspace_context["id"])
             params = {"_workspace": workspace_context}
-            kernel._config.set_runtime_state_value(
-                "last_workspace_id", workspace_id, save=True
-            )
-        else:
-            kernel._config.set_runtime_state_value("last_workspace_id", "", save=True)
+        # The cached Kernel reloads *inside* execute_task. Writing its old
+        # snapshot here would undo provider and permission edits from other routes.
+        config_path = (
+            self.application.paths.config_path if self.application is not None
+            else self.data_root / "config.yaml"
+        )
+        config = ConfigCenter(config_path)
+        if config.load_error:
+            raise RuntimeError("Cannot read chat configuration")
+        if config.get_runtime_state()["last_workspace_id"] != (workspace_id or ""):
+            config.set_runtime_state_value("last_workspace_id", workspace_id or "", save=True)
         result = kernel.execute_task(
             message,
             params=params,

@@ -319,13 +319,9 @@ class PaperRAGService:
         online_client: OnlinePaperClient | None = None,
         config_path: str | Path | None = None,
     ) -> None:
-        self.importer = PaperImporter(project_root)
+        self.importer = PaperImporter(project_root, config_path=config_path)
         self.project_root = self.importer.project_root
-        self.config_path = (
-            Path(config_path)
-            if config_path
-            else resolve_config_path(self.project_root)
-        )
+        self.config_path = self.importer.config_path
         self.online_client = online_client or OnlinePaperClient()
 
     def search_online(

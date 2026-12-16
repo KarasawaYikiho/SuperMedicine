@@ -58,13 +58,27 @@ recent TUI workspace for CLI operations.
 ```bash
 supermedicine paper import ./paper.pdf --workspace demo --title "Paper Title"
 supermedicine paper search "systematic review" --source pubmed
-supermedicine paper import-online pubmed 12345678 --workspace demo
+supermedicine paper import-online 12345678 --source pubmed --workspace demo
 supermedicine paper list --workspace demo
 ```
 
 Paper import preserves the source and copies it into the workspace. A copied
 paper is not automatically searchable: review its index status and warnings.
 A PDF with no extractable text needs OCR before it can contribute evidence.
+
+To remove a workspace copy, its metadata and local retrieval records, use
+`supermedicine paper delete PAPER_ID --workspace demo --confirm PAPER_ID`.
+Replace both occurrences with the same full ID from the paper list. The
+original file outside the workspace is not deleted.
+
+For custom indexing, set `rag.chunk_size` (default 1200 characters) and
+`rag.chunk_overlap` (default 150) before importing. Overlap must be at least
+zero and smaller than the chunk size. At query time, `rag.top_k` limits the
+combined number of sources (default 6), and `rag.max_context_chars` limits
+their combined snippet length (default 12000). Local results take priority.
+Multi-agent mode requires `agents.max_steps` of at least 4. The initial
+dispatch does not consume a retry; `agents.max_retries` limits explicit
+retries of failed dispatches, not automatic repeats.
 
 For a grounded answer, select the same workspace in GUI or OpenTUI, then ask
 for a summary with source titles and page numbers. Open the cited pages to

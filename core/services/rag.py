@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
 
-from core.config_center import ConfigCenter
+from core.config_center import DEFAULT_RAG_CONFIG, ConfigCenter
 from core.path_safety import validate_path_in_project_root
 from core.runtime_capabilities import RuntimeInvariantError
 from permission.engine import PermissionEngine
@@ -114,7 +115,7 @@ class RAGService:
         workspace_path: Path, document_id: str, *, title: str, doi: str | None, pmid: str | None
     ) -> bool:
         return LocalRAGProvider(
-            RAGService._workspace_index(workspace_path)
+            RAGService._workspace_index(workspace_path), validate_on_open=False
         ).refresh_citation(document_id, title=title, doi=doi, pmid=pmid)
 
     @staticmethod
@@ -137,15 +138,25 @@ class RAGService:
     ) -> RAGContext:
         settings = self._config.get_rag_config()
         try:
-            provider = LocalRAGProvider(self._storage_dir(workspace_path))
-            response = provider.query(query, top_k=int(settings["top_k"]))
+            top_k = int(str(settings["top_k"]))
+            minimum = float(settings["min_score"])
+            remaining = int(str(settings["max_context_chars"]))
+            if top_k < 1 or remaining < 0 or not math.isfinite(minimum) or minimum < 0:
+                raise ValueError("Invalid RAG ranking limits")
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise RuntimeInvariantError(
+                "rag_config_invalid", "Invalid retrieval limits; generation was blocked.",
+                {"reason": type(exc).__name__},
+            ) from exc
+        try:
+            provider = LocalRAGProvider(self._storage_dir(workspace_path), validate_on_open=False)
+            response = provider.query(query, top_k=top_k)
         except (json.JSONDecodeError, OSError, TypeError, ValueError) as exc:
             raise RuntimeInvariantError(
                 "rag_index_corrupt",
                 "Local RAG index is unavailable; generation was blocked.",
                 {"reason": type(exc).__name__},
             ) from exc
-        minimum = float(settings["min_score"])
         candidates = [
             item
             for item in response.get("items", [])
@@ -157,7 +168,7 @@ class RAGService:
             external = PubmedRAGProvider(
                 permission_engine=self._permission_engine,
                 agent_id=self._agent_id if agent_id is None else agent_id,
-            ).query(query, top_k=int(settings["top_k"]))
+            ).query(query, top_k=top_k)
             external_items = external.get("items", [])
             if external.get("status") == "success" and isinstance(external_items, list):
                 candidates.extend(
@@ -170,9 +181,11 @@ class RAGService:
                 raw_errors = external.get("errors", [])
                 if isinstance(raw_errors, list):
                     errors.extend(item for item in raw_errors if isinstance(item, dict))
-        deduplicated: list[dict[str, Any]] = []
         seen: set[tuple[str, str, str]] = set()
+        bounded_sources: list[dict[str, Any]] = []
         for candidate in candidates:
+            if remaining <= 0 or len(bounded_sources) >= top_k:
+                break
             identity = (
                 str(candidate.get("source", "")),
                 str(candidate.get("id", "")),
@@ -180,17 +193,11 @@ class RAGService:
             )
             if identity in seen:
                 continue
-            seen.add(identity)
-            deduplicated.append(candidate)
-        remaining = max(0, int(settings["max_context_chars"]))
-        bounded_sources: list[dict[str, Any]] = []
-        for candidate in deduplicated:
-            if remaining <= 0:
-                break
             source = dict(candidate)
             snippet = str(source.get("snippet") or "")[:remaining]
             if not snippet.strip():
                 continue
+            seen.add(identity)
             source["snippet"] = snippet
             remaining -= len(snippet)
             bounded_sources.append(source)
@@ -210,17 +217,19 @@ class RAGService:
         doi: str | None = None,
         pmid: str | None = None,
         page_texts: list[tuple[int, str]] | None = None,
+        chunk_size: int = DEFAULT_RAG_CONFIG["chunk_size"],
+        chunk_overlap: int = DEFAULT_RAG_CONFIG["chunk_overlap"],
     ) -> None:
         """Replace an extracted document with traceable, bounded chunks."""
+        if not 0 <= chunk_overlap < chunk_size:
+            raise ValueError("rag.chunk_overlap must be nonnegative and smaller than chunk_size")
         provider = LocalRAGProvider(
-            RAGService._workspace_index(workspace_path)
+            RAGService._workspace_index(workspace_path), validate_on_open=False
         )
         chunks: list[tuple[str, dict[str, Any]]] = []
         inputs: list[tuple[int | None, str]] = (
             list(page_texts) if page_texts else [(None, text)]
         )
-        chunk_size = 1200
-        overlap = 150
         for page, page_text in inputs:
             cleaned = page_text.strip()
             if not cleaned:
@@ -247,7 +256,7 @@ class RAGService:
                 )
                 if start + chunk_size >= len(cleaned):
                     break
-                start += chunk_size - overlap
+                start += chunk_size - chunk_overlap
         if not chunks:
             raise ValueError("Cannot index a document without extractable text")
         for _, metadata in chunks:
@@ -258,5 +267,5 @@ class RAGService:
     def remove_workspace_document(workspace_path: Path, document_id: str) -> int:
         """Remove all RAG chunks associated with one imported paper."""
         return LocalRAGProvider(
-            RAGService._workspace_index(workspace_path)
+            RAGService._workspace_index(workspace_path), validate_on_open=False
         ).remove_document(document_id)
