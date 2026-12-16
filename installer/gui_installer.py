@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import sys
 import threading
 from pathlib import Path
@@ -50,9 +51,14 @@ from installer.component_installer import (  # noqa: E402
     ComponentDef,
     ComponentError,
     InstallService,
+    checked_target,
     manifest_for_root,
 )
-from installer.entrypoint import install_selected_payload  # noqa: E402
+from installer.entrypoint import (  # noqa: E402
+    INSTALL_RECORD_NAME,
+    INSTALL_RECORD_RELATIVE,
+    install_selected_payload,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -91,7 +97,10 @@ def _service_for_manifest(manifest: Path) -> InstallService:
 
 
 def _default_install_path() -> str:
-    """Return a sensible default install directory."""
+    """Never default a frozen install to the directory of the extracted ZIP."""
+    if getattr(sys, "frozen", False):
+        base = os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local"
+        return str(Path(base) / "SuperMedicine")
     return str(Path.cwd())
 
 
@@ -110,6 +119,8 @@ class _InstallerGUI:
         self._root.title(_WINDOW_TITLE)
         self._root.geometry(_DEFAULT_WINDOW_SIZE)
         self._root.minsize(_MIN_WINDOW_WIDTH, _MIN_WINDOW_HEIGHT)
+        self._root.protocol("WM_DELETE_WINDOW", self._on_cancel)
+        self._controls: list[ttk.Widget] = []
 
         # State
         self._components: dict[str, ComponentDef] = {}
@@ -153,6 +164,7 @@ class _InstallerGUI:
             path_frame, text="浏览...", command=self._browse_install_path
         )
         browse_btn.pack(side=tk.RIGHT)
+        self._controls.extend((path_entry, browse_btn))
 
         # --- Component selection section ---
         comp_frame = ttk.LabelFrame(root, text="安装组件", padding=_PADDING)
@@ -179,6 +191,8 @@ class _InstallerGUI:
                 # Disable required components so they cannot be unchecked
                 if comp.required:
                     cb.state(["disabled"])
+                else:
+                    self._controls.append(cb)
 
         # --- Action buttons ---
         btn_frame = ttk.Frame(root, padding=_PADDING)
@@ -191,6 +205,9 @@ class _InstallerGUI:
 
         cancel_btn = ttk.Button(btn_frame, text="取消", command=self._on_cancel)
         cancel_btn.pack(side=tk.LEFT)
+        self._controls.extend((self._install_btn, cancel_btn))
+        if self._install_service is None:
+            self._install_btn.state(["disabled"])
 
         # --- Progress section ---
         progress_frame = ttk.LabelFrame(root, text="安装进度", padding=_PADDING)
@@ -233,8 +250,8 @@ class _InstallerGUI:
     def _set_ui_state(self, installing: bool) -> None:
         """Enable/disable interactive widgets during installation."""
         self._installing = installing
-        state = "disabled" if installing else "normal"
-        self._install_btn.configure(state=state)
+        for control in self._controls:
+            control.state(["disabled" if installing else "!disabled"])
 
     def _append_result(self, text: str) -> None:
         self._result_text.configure(state=tk.NORMAL)
@@ -289,7 +306,7 @@ class _InstallerGUI:
         thread = threading.Thread(
             target=self._run_installation,
             args=(selected, install_path),
-            daemon=True,
+            daemon=False,
         )
         thread.start()
 
@@ -339,9 +356,17 @@ class _InstallerGUI:
         self._append_result(summary)
 
         if status == "copied":
+            launch = (
+                "打开安装目录中的 SuperMedicineGUI.exe 启动。"
+                if "SuperMedicineGUI.exe" in result.get("payload_files", [])
+                else "在安装目录中运行 dist\\SuperMedicine.exe status 检查状态。"
+                if "dist/SuperMedicine.exe" in result.get("payload_files", [])
+                else "请在安装目录中运行 python cli_entry.py status 检查状态。"
+            )
+            self._append_result(launch)
             messagebox.showinfo(
                 "安装成功",
-                f"安装完成！共安装 {file_count} 个文件到:\n{target_dir}",
+                f"已安装 {file_count} 个文件到:\n{target_dir}\n\n{launch}",
                 parent=self._root,
             )
         elif status == "skipped":
@@ -361,22 +386,19 @@ class _InstallerGUI:
         """Handle installation failure on the main thread."""
         self._set_ui_state(installing=False)
         self._status_var.set("安装失败")
-        self._append_result(f"错误: {exc}")
-        messagebox.showerror(
-            "安装失败", f"安装过程中发生错误:\n{exc}", parent=self._root
+        message = (
+            "文件被占用或不可写。请先关闭正在运行的程序，并检查目录权限。"
+            if isinstance(exc, PermissionError)
+            else "请使用完整安装包，选择空目录或本程序以前的安装目录，检查可用空间后重试。"
         )
+        self._append_result(message)
+        messagebox.showerror("安装失败", message, parent=self._root)
 
     def _on_cancel(self) -> None:
         if self._installing:
-            if messagebox.askyesno(
-                "确认取消",
-                "安装正在进行中，确定要取消吗？",
-                parent=self._root,
-            ):
-                # Cannot safely abort mid-copy; just close the window.
-                self._root.destroy()
-        else:
-            self._root.destroy()
+            self._status_var.set("正在写入文件，请等待安装结束后再关闭。")
+            return
+        self._root.destroy()
 
 
 # ---------------------------------------------------------------------------
@@ -451,6 +473,37 @@ def installer_self_test() -> dict[str, Any]:
     }
 
 
+def _remove_installed_components(target: Path, *, confirmed: bool) -> int:
+    """Remove only recorded program components, never global settings or data."""
+    from uninstall_entry import uninstall
+
+    root = target.resolve()
+    record_path = checked_target(root, INSTALL_RECORD_RELATIVE)
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    if (
+        not isinstance(record, dict)
+        or record.get("name") != INSTALL_RECORD_NAME
+        or record.get("install_dir") != str(root)
+        or not isinstance(record.get("installed_components"), list)
+        or not record.get("payload_files")
+        or not checked_target(root, Path("install.json")).is_file()
+    ):
+        return 1
+    selected = [name for name in ("cli", "web", "tui", "gui") if name in record["installed_components"]]
+    preview = uninstall(root, components=selected, dry_run=True)
+    if not preview["planned"]:
+        return 1
+    if not confirmed:
+        if not _tkinter_available or not messagebox.askyesno(
+            "卸载 SuperMedicine",
+            f"从 {root} 移除 {len(preview['planned'])} 个程序文件？\n工作区和配置将保留。",
+            default="no",
+        ):
+            return 2
+    result = uninstall(root, components=selected, yes=True)
+    return 0 if result["status"] == "removed" and result["removed"] else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI entry-point for ``python -m installer.gui_installer``."""
     logging.basicConfig(level=logging.INFO, format="%(message)s")
@@ -460,8 +513,26 @@ def main(argv: list[str] | None = None) -> int:
         report = installer_self_test()
         print(json.dumps(report, ensure_ascii=False))
         return 0 if report["ok"] else 1
+    install = len(args) == 2 and args[0] == "--install-dir"
+    remove = len(args) >= 2 and args[0] == "--uninstall-dir" and args[2:] in ([], ["--yes"])
+    if (install or remove) and args[1].strip():
+        destination = Path(args[1])
+        if not destination.is_absolute() or destination == destination.parent:
+            return 2
+        try:
+            if remove:
+                return _remove_installed_components(destination, confirmed=len(args) == 3)
+            manifest = _find_install_json()
+            if manifest is None:
+                return 1
+            service = _service_for_manifest(manifest)
+            result = install_selected_payload(service, service.default_selection(), destination)
+        except (OSError, KeyError, ValueError):
+            logger.error("安装失败，请检查安装包、目录权限及已有文件。")
+            return 1
+        return 0 if result["status"] == "copied" else 1
     if args:
-        print("usage: gui_installer.py [--self-test]", file=sys.stderr)
+        print("usage: gui_installer.py [--self-test | --install-dir PATH | --uninstall-dir PATH [--yes]]", file=sys.stderr)
         return 2
 
     if not _tkinter_available:

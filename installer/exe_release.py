@@ -12,6 +12,7 @@ import logging
 import os
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -440,7 +441,14 @@ def release_exe_to_desktop(
         desktop.mkdir(parents=True, exist_ok=True)
         if not desktop.is_dir():
             raise ExeReleaseError(f"Desktop path is not a directory: {desktop}")
-        shutil.copy2(source, target)
+        with tempfile.TemporaryDirectory(dir=desktop, prefix=".sm-release-") as stage:
+            staged = Path(stage) / filename
+            shutil.copy2(source, staged)
+            target = _safe_target_path(desktop, filename)
+            if not overwrite and target.exists():
+                result.update({"status": "skipped", "reason": "target-exists"})
+                return result
+            os.replace(staged, target)
     except Exception as exc:
         logger.error(
             "Exe release failed: source=%s target=%s error=%s", source, target, exc

@@ -95,6 +95,92 @@ def test_bad_paper_metadata_cannot_leave_an_orphan_copy(tmp_path):
     assert importer.list_papers(workspace.id) == []
 
 
+def test_search_snapshot_is_revalidated_and_parallel_queries_are_independent(tmp_path):
+    import os
+
+    provider = LocalRAGProvider(tmp_path)
+    provider.add_documents([("blue " * 3, {"id": "a"}), ("pink " * 3, {"id": "b"})])
+    index = tmp_path / "documents.json"
+    original = index.stat()
+    terms = ["blue", "pink"] * 20
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = pool.map(lambda term: provider.query(term)["items"][0]["id"], terms)
+        assert list(results) == ["a", "b"] * 20
+    index.write_bytes(index.read_bytes().replace(b"blue", b"gold"))
+    os.utime(index, ns=(original.st_atime_ns, original.st_mtime_ns))
+    assert provider.query("blue")["items"] == []
+    assert provider.query("gold")["items"][0]["id"] == "a"
+    index.write_bytes(b"{}")
+    with pytest.raises(ValueError, match="Malformed"):
+        provider.query("gold")
+    index.unlink()
+    assert provider.query("gold")["items"] == []
+
+
+def test_native_bm25_preserves_weights_stable_ties_and_legacy_terms(tmp_path):
+    import math
+
+    docs = [
+        {"id": str(i), "text": text, "tokens": text.split()}
+        for i, text in enumerate(["same. term", "same. term", "term term term", "other"])
+    ]
+    (tmp_path / "documents.json").write_text(json.dumps(docs), encoding="utf-8")
+    provider = LocalRAGProvider(tmp_path)
+    long_query = " ".join(f"unique{i}" for i in range(1200)) + " same same term"
+    hits = provider.query(long_query, top_k=10**25)["items"]
+    assert provider.query(long_query, top_k=10**25)["items"] == hits
+    assert [hit["id"] for hit in hits] == ["0", "1", "2"]
+    assert hits[0]["score"] == round(math.log(2) + math.log(1 + 1.5 / 3.5), 4)
+    assert hits[2]["score"] == round(math.log(1 + 1.5 / 3.5) * 7.5 / (3 + 1.5 * 1.375), 4)
+
+
+def test_search_does_not_expose_cached_documents(tmp_path):
+    provider = LocalRAGProvider(tmp_path)
+    provider.add_document("test document", {"labels": ["original"]})
+    for _ in range(3):
+        item = provider.query("document")["items"][0]
+        assert item["metadata"]["labels"] == ["original"]
+        item["metadata"]["labels"].clear()
+
+
+def test_repeat_import_applies_changed_chunk_settings(tmp_path):
+    config = tmp_path / "settings.yaml"
+    config.write_text("rag: {chunk_size: 6, chunk_overlap: 2}", encoding="utf-8")
+    manager = WorkspaceManager(tmp_path)
+    workspace = manager.initialize_workspace("settings")
+    importer = PaperImporter(manager, config_path=config)
+    file = tmp_path / "note.txt"
+    file.write_text("abcdefghijkl", encoding="utf-8")
+    assert importer.import_file(workspace.id, file).status == "imported"
+    config.write_text("rag: {chunk_size: 4, chunk_overlap: 0}", encoding="utf-8")
+    assert importer.import_file(workspace.id, file).duplicate
+    index = workspace.path / ".supermedicine/rag/local/documents.json"
+    assert [item["text"] for item in json.loads(index.read_bytes())] == ["abcd", "efgh", "ijkl"]
+
+
+def test_external_limits_fallback_and_local_only_are_enforced(tmp_path, monkeypatch):
+    from core.config_center import ConfigCenter
+    from core.runtime_capabilities import RuntimeInvariantError
+    from plugins.rag.pubmed_provider import PubmedRAGProvider
+
+    path = tmp_path / "config.yaml"
+    config = ConfigCenter(path)
+    config.set("rag", {"provider": "hybrid", "timeout_seconds": 7, "external_fallback": "error"})
+    seen = []
+
+    def fail(provider, query, top_k):
+        seen.append(provider.connect()["metadata"]["resource"]["timeout_seconds"])
+        return {"status": "error", "errors": [{"code": "unavailable"}]}
+
+    monkeypatch.setattr(PubmedRAGProvider, "query", fail)
+    rag = RAGService(config, path)
+    assert rag.retrieve("q", local_only=True).status == "empty"
+    with pytest.raises(RuntimeInvariantError) as exc:
+        rag.retrieve("q")
+    assert exc.value.code == "rag_external_unavailable"
+    assert seen == [7]
+
+
 def test_reimport_repairs_failed_index_from_original_without_replacing_curated_metadata(
     tmp_path, monkeypatch
 ):
@@ -141,6 +227,29 @@ def test_duplicate_imports_are_serialized_with_one_copy_and_one_index(tmp_path):
     assert len(list((workspace.path / "papers" / "originals").iterdir())) == 1
     reader = LocalRAGProvider(workspace.path / ".supermedicine" / "rag" / "local")
     assert len(reader.query("quasar")["items"]) == 1
+
+
+def test_concurrent_first_use_never_writes_through_another_writer_lock(tmp_path):
+    from threading import Barrier
+    from time import sleep
+
+    from core.secure_files import exclusive_writer
+
+    barrier = Barrier(8)
+    lock = tmp_path / "new.lock"
+    active = []
+
+    def enter(index):
+        barrier.wait(timeout=10)
+        with exclusive_writer(lock):
+            active.append(index)
+            sleep(0.003)
+            assert active == [index]
+            active.pop()
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(enter, range(8)))
+    assert lock.read_bytes() == b""
 
 
 def test_ocr_empty_and_non_indexed_text_are_not_reported_as_indexed(tmp_path):

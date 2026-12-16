@@ -18,7 +18,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="SuperMedicine Python heatmap tool")
     parser.add_argument("--input", default=None, help="CSV/TSV data matrix path")
     parser.add_argument("--output", default=None, help="Output PNG image path")
-    parser.add_argument("--tool-kind", default="heatmap")
+    parser.add_argument("--tool-kind", choices=["heatmap"], default="heatmap")
     parser.add_argument("--check-deps", action="store_true")
     args = parser.parse_args()
 
@@ -41,11 +41,7 @@ def main() -> int:
         return 2
 
     try:
-        import matplotlib
-        matplotlib.use("Agg")
-        import matplotlib.pyplot as plt
         import pandas as pd
-        import seaborn as sns  # type: ignore[import-untyped]
 
         if args.input:
             input_path = Path(args.input)
@@ -68,23 +64,36 @@ def main() -> int:
         if numeric_df.empty:
             raise ValueError("no numeric columns found for heatmap")
 
-        fig, ax = plt.subplots(figsize=(8, 6))
-        sns.heatmap(numeric_df, annot=True, fmt=".2f", cmap="YlOrRd", ax=ax)
-        ax.set_title("Heatmap")
+        if args.input and args.output and Path(args.input).resolve() == Path(args.output).resolve():
+            raise ValueError("output would replace the input")
+        if numeric_df.isna().all().all() or numeric_df.isin([float("inf"), float("-inf")]).any().any():
+            raise ValueError("heatmap requires finite numeric values")
 
+        result: dict[str, object]
         if args.output:
+            import matplotlib
+            matplotlib.use("Agg")
+            import matplotlib.pyplot as plt
+            import seaborn as sns  # type: ignore[import-untyped]
+
             output_path = Path(args.output)
             output_path.parent.mkdir(parents=True, exist_ok=True)
-            fig.savefig(output_path, dpi=150, bbox_inches="tight")
+            fig, ax = plt.subplots(figsize=(8, 6))
+            try:
+                sns.heatmap(numeric_df, annot=numeric_df.size <= 400, fmt=".2f", cmap="YlOrRd", ax=ax)
+                ax.set_title("Heatmap" if args.input else "Heatmap (demo)")
+                fig.savefig(output_path, dpi=150, bbox_inches="tight")
+            finally:
+                plt.close(fig)
             result = {"status": "ok", "output": str(output_path), "shape": list(numeric_df.shape)}
         else:
             result = {
                 "status": "ok",
                 "shape": list(numeric_df.shape),
                 "columns": list(numeric_df.columns),
-                "message": "Heatmap generated. Use --output to save as PNG.",
+                "message": "Matrix checked. Use --output to render a PNG.",
             }
-        plt.close(fig)
+        result["demo"] = not args.input
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
     except Exception as exc:

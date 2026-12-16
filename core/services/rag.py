@@ -111,11 +111,12 @@ class RAGService:
 
     @staticmethod
     def refresh_workspace_citation(
-        workspace_path: Path, document_id: str, *, title: str, doi: str | None, pmid: str | None
+        workspace_path: Path, document_id: str, *, title: str, doi: str | None, pmid: str | None,
+        chunk_settings: tuple[int, int] | None = None,
     ) -> bool:
         return LocalRAGProvider(
             RAGService._workspace_index(workspace_path), validate_on_open=False
-        ).refresh_citation(document_id, title=title, doi=doi, pmid=pmid)
+        ).refresh_citation(document_id, title=title, doi=doi, pmid=pmid, chunk_settings=chunk_settings)
 
     @staticmethod
     def classify_task(
@@ -161,19 +162,27 @@ class RAGService:
         ]
         errors: list[dict[str, Any]] = []
         status = "used" if candidates else "empty"
-        if not local_only and str(settings.get("provider", "local")).lower() in {"hybrid", "pubmed"}:
+        if remaining and not local_only and settings["provider"] in {"hybrid", "pubmed"}:
             external = PubmedRAGProvider(
+                timeout_seconds=settings["timeout_seconds"],
                 permission_engine=self._permission_engine,
                 agent_id=self._agent_id if agent_id is None else agent_id,
             ).query(query, top_k=top_k)
             external_items = external.get("items", [])
             if external.get("status") == "success" and isinstance(external_items, list):
                 candidates.extend(
-                    item for item in external_items if isinstance(item, dict)
+                    item for item in external_items
+                    if isinstance(item, dict) and float(item.get("score", 0.0)) >= minimum
                 )
                 if external_items:
                     status = "used"
             else:
+                if settings["external_fallback"] == "error":
+                    raise RuntimeInvariantError(
+                        "rag_external_unavailable",
+                        "External retrieval was required but unavailable; generation was blocked.",
+                        {"provider": settings["external_provider"]},
+                    )
                 status = "degraded"
                 raw_errors = external.get("errors", [])
                 if isinstance(raw_errors, list):
@@ -218,7 +227,7 @@ class RAGService:
         chunk_overlap: int = DEFAULT_RAG_CONFIG["chunk_overlap"],
     ) -> None:
         """Replace an extracted document with traceable, bounded chunks."""
-        if not 0 <= chunk_overlap < chunk_size:
+        if type(chunk_size) is not int or type(chunk_overlap) is not int or not 0 <= chunk_overlap < chunk_size:
             raise ValueError("rag.chunk_overlap must be nonnegative and smaller than chunk_size")
         provider = LocalRAGProvider(
             RAGService._workspace_index(workspace_path), validate_on_open=False
@@ -240,6 +249,8 @@ class RAGService:
                         chunk_text,
                         {
                             "chunk_id": f"{document_id}:{chunk_number}",
+                            "chunk_size": chunk_size,
+                            "chunk_overlap": chunk_overlap,
                             "title": title or source_path.name,
                             "source": "paper_import",
                             "doi": doi,

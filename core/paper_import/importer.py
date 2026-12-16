@@ -283,7 +283,10 @@ class PaperImporter:
             raise MissingPaperSourceError("Invalid stored paper location")
         return original
 
-    def _refresh_citation(self, workspace: WorkspaceInfo, paper: PaperMetadata) -> bool:
+    def _refresh_citation(
+        self, workspace: WorkspaceInfo, paper: PaperMetadata,
+        chunk_settings: tuple[int, int] | None = None,
+    ) -> bool:
         from core.services.rag import RAGService
 
         if paper.format not in {".txt", ".md", ".pdf"}:
@@ -291,7 +294,7 @@ class PaperImporter:
         stored = self._original(workspace, paper)
         return RAGService.refresh_workspace_citation(
             workspace.path, str(paper.id), title=paper.title or stored.name,
-            doi=paper.doi, pmid=paper.pmid,
+            doi=paper.doi, pmid=paper.pmid, chunk_settings=chunk_settings,
         )
 
     def _index_paper(
@@ -305,7 +308,13 @@ class PaperImporter:
         try:
             stored = self._original(workspace, paper)
             document_id = str(paper.id)
-            if refresh and self._refresh_citation(workspace, paper):
+            config = ConfigCenter(self.config_path)
+            if config.load_error:
+                raise ValueError("Cannot read indexing settings")
+            settings = config.validated_rag_config()
+            if refresh and self._refresh_citation(
+                workspace, paper, (settings["chunk_size"], settings["chunk_overlap"])
+            ):
                 return "imported", []
             page_texts = None
             warnings: list[str] = []
@@ -327,10 +336,6 @@ class PaperImporter:
                 text = source_bytes.decode("utf-8-sig")
                 if not text.strip():
                     return "imported_with_index_error", ["rag_index_failed: document contains no text"]
-            config = ConfigCenter(self.config_path)
-            if config.load_error:
-                raise ValueError("Cannot read indexing settings")
-            settings = config.validated_rag_config()
             RAGService.index_workspace_document(
                 workspace.path,
                 text=text,

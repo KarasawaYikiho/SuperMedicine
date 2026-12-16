@@ -1,53 +1,23 @@
-# RAG Provider Interface
+# Retrieval provider contract
 
-This reference summarizes the maintained RAG provider boundary. The following
-source files are authoritative:
+`core/services/rag.py` chooses the task scope. `plugins/rag/providers.py` supplies local storage and ranking; `plugins/rag/pubmed_provider.py` handles the optional external source.
 
-- `plugins/rag/providers.py`
-- `plugins/rag/pubmed_provider.py`
-- `core/services/rag.py`
+## Operations
 
-RAG output is research-support context. It is not clinical advice, regulatory
-evidence, or a conclusion about evidence quality.
+| Operation | Expected behavior |
+| --- | --- |
+| `connect()` | Report provider readiness or a structured failure |
+| `query(query_text, top_k=5)` | Return ranked items with provenance; do not infer source quality from score |
+| `store_context(key, data)` | Store context in the selected scope |
+| `retrieve_context(key)` | Return the stored value or indicate absence |
 
-## Provider Operations
+Pass an explicit storage directory. Keep `documents.json` authoritative. Derived in-memory search state must reflect the exact file contents; an unreadable or invalid index is not an empty result.
 
-Provider implementations extend `RAGProvider` and expose the applicable
-operations:
+## Configuration and outcomes
 
-```python
-connect() -> dict[str, Any]
-query(query_text: str, top_k: int = 5) -> dict[str, Any]
-store_context(key: str, data: Any) -> None
-retrieve_context(key: str) -> Any | None
-```
+- `local` searches locally. `hybrid` and `pubmed` can add permission-checked external results. A local-only request must not perform that lookup.
+- `top_k` is positive; `min_score` is finite and nonnegative. `max_context_chars` limits excerpt text. Chunk overlap must be smaller than chunk size. [Example configuration](../../guides/getting-started.md).
+- External requests use `timeout_seconds` (1–120). `external_fallback: local_only` permits a marked local fallback; `error` propagates failure.
+- Preserve source identifiers, page information when present, provider and diagnostics. Distinguish empty evidence, skipped retrieval and a failed provider. Do not expose keys, private endpoints or raw request bodies.
 
-Callers should provide an explicit storage directory or workspace context.
-The application service classifies tasks before retrieval and records whether
-RAG was required, used, or skipped.
-
-- `knowledge_generation`
-- `deterministic_plugin`
-- `control`
-
-## Result Shape
-
-Providers return structured mappings with the fields required by the action,
-including:
-
-- `status`
-- `provider`
-- `items`
-- `errors` when the operation cannot complete
-- diagnostic metadata that does not expose secrets
-
-Do not include API keys, private endpoints, raw request payloads, or unredacted
-logs.
-
-## Safety
-
-- Local providers should label local resources.
-- External providers should label external resources.
-- Network/API access should use timeouts, redaction, and permission-aware call
-  paths.
-- Missing configuration and external failures must return structured errors.
+For deterministic plugins and control tasks, record the skip reason. For knowledge tasks, inspect retrieved evidence before using the answer. [Execution order](../../architecture/runtime-pipeline.md)

@@ -13,14 +13,18 @@ logging are still required for dry-run and prepared invocation paths.
 from __future__ import annotations
 
 from pathlib import Path
+from contextlib import contextmanager
+from collections.abc import Iterator
 import re
 import shutil
+from tempfile import mkdtemp
 from typing import Any, Sequence
 
 import yaml
 
 from core.operation_guard import authorize_dangerous_operation
 from core.path_safety import validate_path_in_project_root
+from core.secure_files import exclusive_writer
 from core.workspace import WorkspaceManager
 from core.workspace_tools.models import (
     InvalidToolId,
@@ -47,12 +51,101 @@ from core.workspace_tools.spec import (  # noqa: F401
 )
 from permission.audit import AuditLogger
 from permission.engine import PermissionEngine
+from permission.policy import ensure_default_policy_in
 
 
 def _slug_from_name(value: str) -> str:
     slug = re.sub(r"[^a-z0-9-]+", "-", value.lower()).strip("-")
     slug = re.sub(r"-+", "-", slug)
     return validate_tool_id(slug or "tool")
+
+
+_ANALYSIS_KINDS = {
+    "all-light", "descriptive", "missing", "scale", "correlation", "linear-regression",
+    "logistic-regression", "pca", "kmeans", "hierarchical-clustering", "time-series",
+    "t-test", "chi-square", "anova", "random-forest", "gradient-boosting",
+}
+
+
+def _runner_options(manifest: ToolManifest, parameters: dict[str, Any] | None) -> list[str]:
+    options = {} if parameters is None else parameters
+    if not isinstance(options, dict):
+        raise WorkspaceToolError("Tool parameters must be an object")
+    if manifest.id in {"python-data-analysis", "r-data-analysis"}:
+        if options.keys() - {"tool_kind", "columns"}:
+            raise WorkspaceToolError("Unsupported analysis parameter")
+        kind = options.get("tool_kind", "all-light")
+        if not isinstance(kind, str) or kind not in _ANALYSIS_KINDS:
+            raise WorkspaceToolError("Unknown analysis action")
+        flags = ["--tool-kind", kind]
+        if "columns" in options:
+            columns = options["columns"]
+            if not isinstance(columns, str) or columns.lstrip().startswith("-"):
+                raise WorkspaceToolError("Expected comma-separated column names")
+            names = [part.strip() for part in columns.split(",")]
+            if not all(names) or len(set(names)) != len(names):
+                raise WorkspaceToolError("Expected unique non-empty column names")
+            pairs = {"linear-regression", "logistic-regression", "anova", "chi-square"}
+            if manifest.language == "python":
+                pairs.update(("pca", "kmeans"))
+            if kind in pairs and len(names) != 2:
+                raise WorkspaceToolError("This analysis requires exactly two columns")
+            flags.extend(["--columns", ",".join(names)])
+        return flags
+    if manifest.id in {"umap", "r-umap"}:
+        limits = {"n_neighbors": 2, "n_components": 1, "seed": 0}
+        if options.keys() - limits.keys():
+            raise WorkspaceToolError("Unsupported UMAP parameter")
+        flags = ["--tool-kind", "umap"]
+        for key, lower in limits.items():
+            if key in options:
+                value = options[key]
+                if type(value) is not int or not lower <= value <= 2147483647:
+                    raise WorkspaceToolError(f"Invalid {key}")
+                flags.extend(["--" + key.replace("_", "-"), str(value)])
+        return flags
+    if options:
+        raise WorkspaceToolError("Unsupported parameters for this tool")
+    return ["--tool-kind", "heatmap"] if manifest.id in {"heatmap", "r-heatmap"} else []
+
+
+def _copy_filter(directory: str, names: list[str]) -> set[str]:
+    ignored = set(shutil.ignore_patterns("__pycache__", "*.pyc")(directory, names))
+    for name in names:
+        path = Path(directory) / name
+        if name not in ignored and (path.is_symlink() or path.resolve() != path):
+            raise ToolCandidateError("Linked tool files cannot be imported")
+    return ignored
+
+
+@contextmanager
+def _staged_tool(destination: Path, overwrite: bool) -> Iterator[Path]:
+    """Keep the previous tool and personal files intact until validation succeeds."""
+    parent = destination.parent
+    parent.mkdir(parents=True, exist_ok=True)
+    with exclusive_writer(parent / f".{destination.name}.lock"):
+        temp = Path(mkdtemp(dir=parent, prefix=".sm-tool-"))
+        stage, previous = temp / "next", temp / "previous"
+        try:
+            if destination.exists():
+                if not overwrite and any(destination.iterdir()):
+                    raise ToolCandidateError("Tool was installed concurrently; refresh and retry")
+                shutil.copytree(destination, stage, ignore=_copy_filter)
+            else:
+                stage.mkdir()
+            yield stage
+            if destination.exists():
+                destination.rename(previous)
+            try:
+                stage.rename(destination)
+            except BaseException:
+                if previous.is_dir():
+                    previous.rename(destination)
+                raise
+        finally:
+            # If restoring the old directory also failed, keep it for recovery.
+            if not previous.exists() or not stage.exists():
+                shutil.rmtree(temp, ignore_errors=True)
 
 
 class WorkspaceToolService:
@@ -125,13 +218,11 @@ class WorkspaceToolService:
         )
 
     def tool_path(self, workspace_id: str, language: str, tool_id: str) -> Path:
-        path = validate_path_in_project_root(
-            self.tools_language_path(workspace_id, language)
-            / validate_tool_id(tool_id),
-            self.project_root,
-        )
         language_root = self.tools_language_path(workspace_id, language)
-        path.relative_to(language_root)
+        expected = language_root / validate_tool_id(tool_id)
+        path = validate_path_in_project_root(expected, self.project_root)
+        if path != expected:
+            raise WorkspaceToolError("Tool directory must not be linked")
         return path
 
     def resolve_within_tool(
@@ -154,6 +245,8 @@ class WorkspaceToolService:
     ) -> Path | None:
         if path is None:
             return None
+        if not isinstance(path, (str, Path)) or not str(path).strip():
+            raise WorkspaceToolError("Tool path must be a non-empty string")
         workspace = self.workspace_path(workspace_id)
         candidate = Path(path).expanduser()
         if not candidate.is_absolute():
@@ -183,12 +276,9 @@ class WorkspaceToolService:
                 "tool": manifest.to_dict(),
                 "path": str(destination),
             }
-        if destination.exists() and overwrite:
-            shutil.rmtree(destination)
-        destination.mkdir(parents=True, exist_ok=True)
-        for filename, content in BUILTIN_TEMPLATES[key].items():
-            target = self.resolve_within_tool(workspace_id, lang, slug, filename)
-            target.write_text(content, encoding="utf-8")
+        with _staged_tool(destination, overwrite) as stage:
+            for filename, content in BUILTIN_TEMPLATES[key].items():
+                (stage / filename).write_text(content, encoding="utf-8")
         manifest = self.load_manifest(workspace_id, lang, slug)
         return {"status": "added", "tool": manifest.to_dict(), "path": str(destination)}
 
@@ -298,7 +388,7 @@ class WorkspaceToolService:
                 imported.append(
                     self._import_candidate(workspace_id, candidate, overwrite=overwrite)
                 )
-            except WorkspaceToolError as exc:
+            except (WorkspaceToolError, OSError) as exc:
                 errors.append(
                     {
                         "id": item.get("id"),
@@ -495,17 +585,14 @@ class WorkspaceToolService:
                 "tool": existing.to_dict(),
                 "path": str(destination),
             }
-        if destination.exists():
-            shutil.rmtree(destination)
-        shutil.copytree(
-            candidate.source_path,
-            destination,
-            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
-        )
-        (destination / MANIFEST_FILE).write_text(
-            yaml.safe_dump(manifest.to_dict(), sort_keys=False, allow_unicode=True),
-            encoding="utf-8",
-        )
+        with _staged_tool(destination, overwrite) as stage:
+            shutil.copytree(candidate.source_path, stage, dirs_exist_ok=True, ignore=_copy_filter)
+            if not (stage / manifest.entrypoint).is_file():
+                raise ToolCandidateError("Missing tool entrypoint")
+            (stage / MANIFEST_FILE).write_text(
+                yaml.safe_dump(manifest.to_dict(), sort_keys=False, allow_unicode=True),
+                encoding="utf-8",
+            )
         loaded = self.load_manifest(workspace_id, manifest.language, manifest.id)
         return {
             "status": "imported",
@@ -562,6 +649,8 @@ class WorkspaceToolService:
         dry_run: bool = False,
         input_path: str | Path | None = None,
         output_path: str | Path | None = None,
+        parameters: dict[str, Any] | None = None,
+        policies_dir: Path | None = None,
         permission_engine: PermissionEngine | None = None,
         audit_logger: AuditLogger | None = None,
         agent_id: str = "delta",
@@ -574,11 +663,16 @@ class WorkspaceToolService:
         )
         resolved_input = self.resolve_within_workspace(workspace_id, input_path)
         resolved_output = self.resolve_within_workspace(workspace_id, output_path)
+        if resolved_output and resolved_output in (resolved_input, entrypoint):
+            raise WorkspaceToolError("Tool output must differ from input and entrypoint")
         command = self._command_for_manifest(
             manifest, entrypoint, resolved_input, resolved_output
         )
+        command.extend(_runner_options(manifest, parameters))
 
-        policies_dir = self.project_root / ".supermedicine" / "policies"
+        policies_dir = policies_dir or self.project_root / ".supermedicine" / "policies"
+        if permission_engine is None:
+            ensure_default_policy_in(policies_dir)
         audit_log = policies_dir / "audit.jsonl"
         engine = permission_engine or PermissionEngine(policies_dir, audit_log)
         audit = audit_logger or AuditLogger(audit_log)
@@ -610,7 +704,7 @@ class WorkspaceToolService:
             output_path=resolved_output,
             dependencies=manifest.dependencies,
             missing_runtime=self._missing_runtime(lang),
-            missing_optional_dependencies=list(manifest.dependencies),
+            missing_optional_dependencies=None,
         )
 
     def _command_for_manifest(
@@ -628,7 +722,6 @@ class WorkspaceToolService:
             command.extend(["--input", str(input_path)])
         if output_path is not None:
             command.extend(["--output", str(output_path)])
-        command.extend(["--tool-kind", manifest.id])
         return command
 
     @staticmethod

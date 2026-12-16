@@ -1,210 +1,99 @@
-# Installation Guide
+# Install, update or remove
 
-This is the canonical installation reference for
 SuperMedicine **Beta0.5.0**.
-It covers source and development installs, release archive integrity, OpenTUI
-setup, LLM Provider configuration, upgrades, and removal.
 
-For a short overview, see [README.md](../../README.md). For security boundaries,
-see [SECURITY.md](../../SECURITY.md).
+[简体中文操作指南](WEB.md) · [First workspace](getting-started.md) · [Troubleshooting](#troubleshooting)
 
-## Requirements
+## Windows archive
 
-| Requirement | Version | Needed for |
-| --- | --- | --- |
-| Python | 3.10 or newer | Core runtime |
-| pip | Current enough for editable installs | Package install |
-| Git | Any recent version | Source checkout |
-| npm | Lockfile-compatible | OpenTUI dependency install |
-| Bun | Current stable | OpenTUI runtime |
-| R | 4.3 or newer | Optional R survival backend |
+1. Download the ZIP and its `.sha256` file together. Run `Get-FileHash .\download.zip` with the actual archive name. Compare the SHA-256 digest with the checksum file. Stop if they differ.
+2. Extract the entire ZIP. Run `SuperMedicineInstaller.exe`, keep the default components and choose a **separate**, writable folder. The suggested location is `%LOCALAPPDATA%\SuperMedicine`. The GUI needs the Web component.
+3. In the installed folder, start `SuperMedicineGUI.exe`. The Windows binaries include Python. To use the command line, open PowerShell there:
 
-## Source Install
+```powershell
+.\dist\SuperMedicine.exe status
+.\dist\SuperMedicine.exe diagnose
+```
 
-```bash
+The installer does not add `supermedicine` to PATH. It does not need model credentials. Keep the original installer for updates or removal.
+
+## Default install and automation
+
+### Source or Wheel
+
+Use an isolated Python environment. The test matrix covers Python 3.10–3.13.
+
+```sh
 git clone https://github.com/KarasawaYikiho/SuperMedicine.git
 cd SuperMedicine
-python -m pip install -e .
-npm ci
-python install.py
-supermedicine status
-```
-
-Use `python install.py` for new source checkouts. Use `python install_entry.py`
-when invoking the dependency-light module entry directly.
-
-The installer asks only for the installation directory, then installs the
-default components automatically. Configure the LLM later from the GUI, TUI,
-environment variables, or the CLI.
-
-## Development Install
-
-```bash
 python -m venv .venv
-.venv\Scripts\activate
-python -m pip install -e ".[dev]"
-npm ci
 ```
 
-Linux/macOS activation:
+Activate with `.\.venv\Scripts\Activate.ps1` in PowerShell or `source .venv/bin/activate` in Bash. Then run:
 
-```bash
-source .venv/bin/activate
+```sh
+python -m pip install -e .
+supermedicine status
+supermedicine permission status
 ```
 
-Run a focused local gate:
+For the Python desktop launcher, install `python -m pip install -e ".[desktop]"` and run `supermedicine-gui`. For a Wheel, replace `-e .` with the downloaded `.whl` path. A Wheel installs packages, not Windows EXEs.
 
-```bash
-python -m pytest tests/test_repository_policy.py tests/test_release.py tests/test_docs_contract.py
-```
+Ordinary users who want a **separate program copy** run `python install.py` with no flags. The only
+question is the installation directory. Existing installs are updated without replacing user configuration or workspaces. Selecting the checkout itself keeps the source in place. Copying files does not install Python dependencies: run `python cli_entry.py status` from the copy using the prepared environment.
 
-## LLM Provider Setup
+### OpenTUI
 
-Provider records need a provider name, API format, Base URL, model, and key
-source. Prefer environment variables for keys:
+The Windows CLI EXE bundles the renderer, but still needs **Bun**. With Bun on PATH, run `.\dist\SuperMedicine.exe tui` from the installed folder.
 
-```bash
-set OPENAI_API_KEY=<OPENAI_API_KEY>
-```
+For source or Wheel use, install npm and Bun, then use the directory containing `package-lock.json`. In a Wheel this is `core/tui` inside the installed package. The locked renderer is `@opentui/core@0.4.3`.
 
-Example custom provider:
-
-```bash
-supermedicine llm add deepseek ^
-  --api-format openai ^
-  --base-url https://api.deepseek.com/v1 ^
-  --api-key-env DEEPSEEK_API_KEY ^
-  --model deepseek-chat ^
-  --set-current
-```
-
-Useful checks:
-
-```bash
-supermedicine llm list
-supermedicine llm show deepseek
-supermedicine diagnose
-```
-
-## OpenTUI Setup
-
-The TUI uses Bun and the npm lockfile dependency `@opentui/core@0.4.3`.
-
-```bash
+```sh
 npm ci
 npm run opentui:smoke
 supermedicine tui --dry-run
 supermedicine tui
 ```
 
-If Bun is not on `PATH`, set `SUPERMEDICINE_OPENTUI_JS_RUNTIME` to a
-Bun-compatible executable.
+The dry run describes the launcher; only the smoke command starts the renderer. If Bun is not on PATH, set `SUPERMEDICINE_OPENTUI_JS_RUNTIME` to its executable. Node alone cannot host this renderer.
 
-## Release Archive Layout
+### Advanced automation / CI
 
-Release archives must stay intact. The installer entrypoints import sibling
-packages and resources.
+For unattended Windows setup, pass an absolute directory. Wait for the windowed installer and check its exit code:
 
-Required release files include:
+```powershell
+$dir = Join-Path $env:LOCALAPPDATA "SuperMedicine"
+$argsForSetup = '--install-dir "{0}"' -f $dir
+$p = Start-Process .\SuperMedicineInstaller.exe -ArgumentList $argsForSetup -Wait -PassThru
+if ($p.ExitCode -ne 0) { throw "Installation failed: $($p.ExitCode)" }
+```
 
-- `SuperMedicineInstaller.exe`
-- `dist/SuperMedicine.exe`
-- `SuperMedicineGUI.exe`
-- `install.py`
-- `install_entry.py`
-- `uninstall_entry.py`
-- `installer/`
-- `core/`
-- `permission/`
-- `plugins/`
-- `adapters/`
-- `package.json`
-- `package-lock.json`
-- `THIRD_PARTY_NOTICES.md`
-- `docs/guides/INSTALL.md`
+These switches belong to **Python** `install.py`, not the GUI installer. Use a staged release payload, not a live checkout, for extraction.
 
-`SuperMedicineInstaller.exe` defaults to yes for release payload extraction when
-run as a frozen installer. Scripted CI paths may pass `--extract-release-to` and
-`--release-payload-root` to control extraction targets.
-Use `--release-exe dist/SuperMedicine.exe` only for the compatibility CLI Exe.
-Use `--release-gui-exe SuperMedicineGUI.exe` for the desktop GUI; unified installs
-select the GUI desktop entry by default.
-Use `--exe-dry-run` when validating installer behavior without copying files.
-
-Do not copy only `install.py` or `SuperMedicineInstaller.exe` out of the release
-directory.
-
-## Default install and automation
-
-Ordinary users should run `python install.py` with no flags from a source checkout
-or run `SuperMedicineInstaller.exe` from a complete release archive. The only
-question is the installation directory. Existing installs are updated while
-preserving user data and configuration.
-
-Run `python uninstall_entry.py` from the installed directory to confirm removal
-of installer-owned files while keeping user data. Use `--project-dir` only for
-a different installation.
-
-Advanced automation / CI may use explicit flags such as:
-
-```bash
+```powershell
+python install.py --extract-release-to C:\Temp\SM --release-payload-root C:\Temp\Payload --exe-dry-run
 python install.py --release-exe dist/SuperMedicine.exe --exe-dry-run
 python install.py --release-gui-exe SuperMedicineGUI.exe --exe-dry-run
-python install.py --extract-release-to C:\Temp\SuperMedicine --release-payload-root C:\Temp\SuperMedicinePayload --exe-dry-run
 ```
 
-If the executable path is wrong, installer output may report:
+`--exe-dry-run` previews file copies, **not** configuration changes from `--init`. For scripted setup with an existing installation choose an explicit `--if-installed` policy. See `python install.py --help`.
 
-```text
-Exe source does not exist
-```
+## Update or remove
 
-## Post-Install Verification
+Close the apps first. Back up `workspaces` and `.supermedicine`, including external state configured through `SM_CONFIG`. For an update, rerun the new installer against the same folder. Unselected components are not implicitly uninstalled.
 
-```bash
-supermedicine status
-supermedicine diagnose
-supermedicine permission status
-supermedicine workspace init --workspace demo --name "Demo Workspace"
-supermedicine paper import ./paper.pdf --workspace demo --title "Paper Title"
-supermedicine log location
-```
+- **Without Python:** from the original extraction directory run `.\SuperMedicineInstaller.exe --uninstall-dir "C:\Path To\SuperMedicine"` and confirm the program-file count. Supply `--yes` only for an intentional unattended removal.
+- **With Python:** in the installed directory, preview `python uninstall_entry.py --dry-run`, then run `python uninstall_entry.py` and confirm. The separate `--purge-user-data` option is irreversible; preview with `--dry-run` first.
+- **Python package:** `python -m pip uninstall supermedicine` removes the package from the active environment, not your checkout or research data.
 
-Workspace-scoped commands require explicit `--workspace`.
-
-## Uninstall
-
-Dry run first:
-
-```bash
-python uninstall_entry.py --dry-run
-```
-
-Remove installer-owned files, with interactive confirmation. Research workspaces
-and runtime data are kept by default:
-
-```bash
-python uninstall_entry.py
-```
-
-Use `--yes` for a deliberately unattended normal uninstall. To delete user
-data, back it up first, then explicitly choose and confirm the separate purge:
-
-```bash
-python uninstall_entry.py --purge-user-data --dry-run
-python uninstall_entry.py --purge-user-data
-```
-
-The uninstaller does not remove the source repository or uninstall a separately
-installed Python package.
+Normal removal keeps workspaces and configuration.
 
 ## Troubleshooting
 
-| Problem | Fix |
+| Symptom | Next step |
 | --- | --- |
-| `supermedicine` is not found | Add Python Scripts to `PATH`, or run commands through `python -m cli`. |
-| `No module named 'yaml'` | Run `python -m pip install -e .`. |
-| TUI fails before launch | Run `npm ci`, confirm Bun is installed, then run `supermedicine tui --dry-run`. |
-| Release installer cannot import `installer` | Use a complete extracted release archive. |
-| `ModuleNotFoundError: No module named 'installer'` | You probably copied an installer entrypoint out of the archive. Run from the complete extracted release directory. |
-| Missing `dist/SuperMedicine.exe` | Re-download or rebuild the complete release artifact. |
+| `ModuleNotFoundError: No module named 'installer'` | Extract the entire ZIP again. Keep entry scripts beside `installer/`. |
+| `Exe source does not exist` | Verify `dist/SuperMedicine.exe` and `SuperMedicineGUI.exe` in the extracted folder. |
+| Unknown `supermedicine` command | Activate the environment, use `python -m cli` from source, or use the installed EXE. |
+| File conflict | Close the app. Choose the recorded installation directory or an empty folder, not the extracted archive. |
+| No model configured | [Add a provider](getting-started.md) after installation. Import and status need no key. |

@@ -1,172 +1,62 @@
-# Getting Started
+# Your first evidence check
 
-This guide takes a new contributor from a clean checkout to a working local
-workspace. For installation variants and release artifacts, see
-[INSTALL.md](INSTALL.md).
+[Install first](INSTALL.md) · [中文界面指南](WEB.md) · [More examples](../examples/README.md)
 
-## 1. Install
+## 1. Import a source
 
-```bash
-git clone https://github.com/KarasawaYikiho/SuperMedicine.git
-cd SuperMedicine
-python -m pip install -e .
-npm ci
-python install.py
-```
+Use a PDF with selectable text, a UTF-8 `.txt` file or Markdown. The original stays in place. The workspace stores a copy, metadata and a search index.
 
-Check the install:
-
-```bash
-supermedicine status
-supermedicine diagnose
-```
-
-## 2. Configure an LLM Provider
-
-Set `OPENAI_API_KEY` in the environment before starting the application.
-Only the variable name is saved when you use `--api-key-env`.
-
-Add or switch providers with the CLI:
-
-```bash
-supermedicine llm add openai \
-  --api-format openai \
-  --base-url https://api.openai.com/v1 \
-  --api-key-env OPENAI_API_KEY \
-  --model gpt-4o-mini \
-  --set-current
-
-supermedicine llm list
-```
-
-To adjust an existing provider without re-entering credentials:
-
-```bash
-supermedicine llm add openai --timeout 60 --max-tokens 2048 --temperature 0.3
-supermedicine llm show openai
-```
-
-Timeout is in seconds and must be positive. The output limit is a positive
-integer; Responses requests send it as `max_output_tokens`. Temperature ranges
-from 0 to 2 (0 to 1 for Anthropic). Optional `--top-p` must be greater than
-0 and at most 1. Choose settings supported by your model. Omitted settings
-are retained for the same endpoint. When changing the base URL, supply the
-model and credential reference again. An interrupted or length-limited reply
-is not a completed answer.
-
-In OpenTUI, add a new provider in the LLM page with
-`add:demo https://api.example.com/v1 model DEMO_API_KEY max_tokens=2048 timeout=60`.
-Replace the example values first. The optional fields are `api_format`,
-`timeout`, `temperature`, `top_p` and `max_tokens`; never paste a secret here.
-
-## 3. Create a Workspace
-
-```bash
-supermedicine workspace init --workspace demo --name "Demo Workspace"
-supermedicine workspace list
-supermedicine workspace show --workspace demo
-```
-
-Workspace commands use explicit ids. SuperMedicine does not silently reuse a
-recent TUI workspace for CLI operations.
-
-## 4. Import a Paper
-
-```bash
-supermedicine paper import ./paper.pdf --workspace demo --title "Paper Title"
-supermedicine paper search "systematic review" --source pubmed
-supermedicine paper import-online 12345678 --source pubmed --workspace demo
+```sh
+supermedicine workspace init --workspace demo --name "Demo library"
+supermedicine paper import ./paper.pdf --workspace demo --title "Reading sample"
 supermedicine paper list --workspace demo
 ```
 
-Paper import preserves the source and copies it into the workspace. A copied
-paper is not automatically searchable: review its index status and warnings.
-A PDF with no extractable text needs OCR before it can contribute evidence.
+| Import status | What to do |
+| --- | --- |
+| `imported` | Check warnings: some PDF pages may still lack text. |
+| `ocr_required` | Provide a searchable version; an image-only PDF has no extractable evidence. |
+| `not_indexed` | The copy is stored, but the format is not searchable. |
+| `imported_with_index_error` | Check the original, storage and settings; reimport after fixing the cause. |
 
-To remove a workspace copy, its metadata and local retrieval records, use
-`supermedicine paper delete PAPER_ID --workspace demo --confirm PAPER_ID`.
-Replace both occurrences with the same full ID from the paper list. The
-original file outside the workspace is not deleted.
+The CLI needs an explicit `--workspace`; it does not adopt the last TUI selection. To remove an imported copy, use `supermedicine paper delete PAPER_ID --workspace demo --confirm PAPER_ID` with the same full ID twice. This also removes its metadata and indexed chunks, not the original.
 
-For custom indexing, set `rag.chunk_size` (default 1200 characters) and
-`rag.chunk_overlap` (default 150) before importing. Overlap must be at least
-zero and smaller than the chunk size. At query time, `rag.top_k` limits the
-combined number of sources (default 6), and `rag.max_context_chars` limits
-their combined snippet length (default 12000). Local results take priority.
-Multi-agent mode requires `agents.max_steps` of at least 4. The initial
-dispatch does not consume a retry; `agents.max_retries` limits explicit
-retries of failed dispatches, not automatic repeats.
+## 2. Configure generation
 
-For a grounded answer, select the same workspace in GUI or OpenTUI, then ask
-for a summary with source titles and page numbers. Open the cited pages to
-verify the claims. If the workspace has no relevant evidence, do not treat an
-answer as a source. Configured remote providers may receive retrieved excerpts;
-use approved providers and do not import sensitive research data unless its
-handling is authorized. External enrichment requires explicit confirmation
-where implemented.
+Set the provider's key in the environment **before** starting the app. Substitute a permitted endpoint and model. This example stores an environment variable **name**, not its value.
 
-## 5. Record Experience
-
-```bash
-supermedicine experience suggest --workspace demo --summary "Keep prompts short"
-supermedicine experience add \
-  --workspace demo \
-  --scope workspace \
-  --title "Prompt note" \
-  --summary "Keep prompts short" \
-  --confirm
+```sh
+supermedicine llm add demo --api-format openai --base-url https://api.example.com/v1 --api-key-env DEMO_API_KEY --model demo-model --set-current
+supermedicine llm show demo
+supermedicine llm add demo --timeout 60 --max-tokens 2048 --temperature 0.3
 ```
 
-Experience records store confirmed summaries, not raw conversations.
+At the same endpoint, omitted fields retain their values. For a new endpoint, set the model and credential reference again. Timeout is positive seconds; output tokens must be a positive integer. Temperature is 0–2 (Anthropic: 0–1); optional `--top-p` is greater than 0 and at most 1. Use only parameters your model accepts.
 
-## 6. Use Tools
+## 3. Check the answer
 
-```bash
-supermedicine tool scan --language python
-supermedicine tool add --workspace demo --select 1
-supermedicine tool list --workspace demo
+```sh
+supermedicine run "Use only workspace evidence about the study population. Cite the source and page." --workspace demo
 ```
 
-Tools are imported into the workspace before use.
+Open the cited page. Does it support the claim? An empty or unrelated library should yield insufficient evidence rather than a fabricated citation. Do not use interrupted responses as finished answers. A remote model can receive questions and excerpts even if retrieval is local.
 
-Use an explicit plugin/action when executing deterministic statistics. A chat
-question that merely mentions a t-test is not an instruction to run it.
-Pass the actual sample in JSON (or use `--params-file`); missing input is an
-error. The opt-in `{"demo":true}` output is labelled as sample data and must not
-be used as a research result.
+## 4. Tune retrieval
 
-```bash
-supermedicine run "Welch t-test" --plugin python-stats --action stats.ttest --params-json '{"group1":[1,2,3],"group2":[4,5,6]}' --workspace demo
+In the active `.supermedicine/config.yaml`, merge these settings into `rag`. Do not replace other configuration sections.
+
+```yaml
+rag:
+  provider: local
+  top_k: 6
+  min_score: 0.05
+  max_context_chars: 12000
+  chunk_size: 1200
+  chunk_overlap: 150
 ```
 
-Numerical tests do not establish that a method is appropriate for the study
-design or that its assumptions are met.
+- `top_k` caps the number of sources and `max_context_chars` caps their combined excerpt length. Scores are ranking aids, not probabilities.
+- Overlap must be nonnegative and smaller than the chunk size. Reimport the same file to apply changed chunk settings.
+- `hybrid` or `pubmed` adds permission-checked PubMed retrieval after local search. `timeout_seconds` is 1–120 (default 10). On external failure, `external_fallback: local_only` reports degraded retrieval; `error` stops generation. Explicit local-only questions skip the external lookup.
 
-## 7. Open the Primary Interfaces
-
-```bash
-supermedicine tui --dry-run
-supermedicine tui
-```
-
-Installed Windows releases also provide `SuperMedicineGUI.exe`.
-
-The interactive TUI requires Bun and the locked npm dependency installed by
-`npm ci`. In its papers page, enter `search:关键词` (PubMed) or
-`search:crossref:关键词`. Select a candidate with Tab and press Enter to import.
-Select the same workspace before opening chat.
-
-## Operational Checks
-
-```bash
-supermedicine permission status
-supermedicine log location
-supermedicine experiment list
-```
-
-## Next Reading
-
-- [Installation guide](INSTALL.md)
-- [Architecture](../architecture/ARCHITECTURE.md)
-- [API reference](../api/README.md)
-- [Examples](../examples/README.md)
+Use `supermedicine diagnose` to inspect configuration and `supermedicine permission status` to review access. For keyboard controls, see the [interface guide](WEB.md).

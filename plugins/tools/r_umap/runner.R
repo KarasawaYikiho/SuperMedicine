@@ -9,6 +9,7 @@ output_path <- NULL
 check_deps <- FALSE
 n_components <- 2L
 n_neighbors <- 15L
+seed <- 42L
 
 i <- 1
 while (i <= length(args)) {
@@ -24,23 +25,33 @@ while (i <= length(args)) {
   } else if (args[i] == "--check-deps") {
     check_deps <- TRUE
     i <- i + 1
+  } else if (args[i] == "--seed" && i + 1 <= length(args)) {
+    if (!grepl("^[0-9]+$", args[i + 1])) stop("expected an integer seed")
+    seed <- as.integer(args[i + 1])
+    i <- i + 2
   } else if (args[i] == "--n-components" && i + 1 <= length(args)) {
+    if (!grepl("^[0-9]+$", args[i + 1])) stop("expected an integer dimension")
     n_components <- as.integer(args[i + 1])
     i <- i + 2
   } else if (args[i] == "--n-neighbors" && i + 1 <= length(args)) {
+    if (!grepl("^[0-9]+$", args[i + 1])) stop("expected an integer neighbor count")
     n_neighbors <- as.integer(args[i + 1])
     i <- i + 2
   } else {
-    i <- i + 1
+    stop("unrecognized or incomplete argument")
   }
 }
 
-required <- c("ggplot2", "readr", "umap")
+if (tool_kind != "umap") stop("expected tool-kind umap")
+if (!is.null(output_path) && !tolower(tools::file_ext(output_path)) %in% c("json", "png", "jpg", "svg")) {
+  stop("expected a JSON, PNG, JPG or SVG output")
+}
+required <- c("jsonlite", "ggplot2", "readr", "umap")
 missing <- required[!vapply(required, requireNamespace, quietly = TRUE, FUN.VALUE = logical(1))]
 
 if (check_deps) {
   if (length(missing) > 0) {
-    cat(jsonlite::toJSON(list(status = "missing", packages = missing), auto_unbox = TRUE), "\n")
+    cat('{"status":"missing","packages":[', paste(sprintf('"%s"', missing), collapse = ","), ']}\n', sep = "")
     quit(status = 2)
   }
   cat(jsonlite::toJSON(list(status = "ok", packages = required), auto_unbox = TRUE), "\n")
@@ -59,8 +70,13 @@ suppressPackageStartupMessages({
   library(umap)
 })
 
-if (!is.null(input_path) && file.exists(input_path)) {
-  df <- read_delim(input_path, delim = ifelse(grepl("\\.tsv$", input_path), "\t", ","), show_col_types = FALSE)
+demo <- is.null(input_path)
+if (!demo) {
+  if (!file.exists(input_path)) stop("input file not found")
+  if (!is.null(output_path) && normalizePath(input_path) == normalizePath(output_path, mustWork = FALSE)) {
+    stop("output would replace the input")
+  }
+  df <- read_delim(input_path, delim = ifelse(grepl("\\.(tsv|tab)$", input_path, ignore.case = TRUE), "\t", ","), show_col_types = FALSE)
 } else {
   set.seed(42)
   df <- as.data.frame(matrix(rnorm(100), nrow = 20, ncol = 5))
@@ -70,7 +86,17 @@ if (!is.null(input_path) && file.exists(input_path)) {
 
 numeric_cols <- vapply(df, is.numeric, logical(1))
 mat <- as.matrix(df[, numeric_cols, drop = FALSE])
+if (!ncol(mat) || !nrow(mat) || any(!is.finite(mat))) stop("expected a complete finite numeric matrix")
+if (!is.null(output_path)) dir.create(dirname(output_path), recursive = TRUE, showWarnings = FALSE)
 
+if (anyNA(c(seed, n_neighbors, n_components)) || seed < 0L ||
+    n_neighbors < 2L || n_neighbors >= nrow(mat) ||
+    n_components < 1L || n_components >= nrow(mat) - 1L) {
+  stop("invalid seed, neighbor count or embedding dimension")
+}
+image <- !is.null(output_path) && grepl("\\.(png|jpg|svg)$", output_path, ignore.case = TRUE)
+if (image && n_components < 2L) stop("a scatter plot requires at least two dimensions")
+set.seed(seed)
 umap_config <- umap.defaults
 umap_config$n_components <- n_components
 umap_config$n_neighbors <- n_neighbors
@@ -81,22 +107,26 @@ colnames(embedding) <- paste0("UMAP", seq_len(ncol(embedding)))
 rownames(embedding) <- rownames(mat)
 
 if (!is.null(output_path)) {
-  if (grepl("\\.(png|jpg|svg)$", output_path)) {
-    png(output_path, width = 800, height = 600, res = 150)
+  if (image) {
+    switch(tolower(tools::file_ext(output_path)),
+      png = png(output_path, width = 800, height = 600, res = 150),
+      jpg = jpeg(output_path, width = 800, height = 600, res = 150),
+      svg = svg(output_path, width = 8, height = 6)
+    )
     plot_df <- as.data.frame(embedding)
     p <- ggplot(plot_df, aes(x = UMAP1, y = UMAP2)) +
       geom_point(size = 3, alpha = 0.7) +
       theme_minimal() +
-      ggtitle("UMAP Projection")
+      ggtitle(if (demo) "UMAP Projection (demo)" else "UMAP Projection")
     print(p)
     dev.off()
   } else {
     writeLines(jsonlite::toJSON(as.data.frame(embedding), pretty = TRUE), output_path)
   }
-  cat(jsonlite::toJSON(list(status = "ok", output = output_path, shape = dim(embedding)), auto_unbox = TRUE), "\n")
+  cat(jsonlite::toJSON(list(status = "ok", demo = demo, seed = seed, n_neighbors = n_neighbors, output = output_path, shape = dim(embedding)), auto_unbox = TRUE), "\n")
 } else {
   cat(jsonlite::toJSON(list(
-    status = "ok",
+    status = "ok", demo = demo, seed = seed, n_neighbors = n_neighbors,
     shape = dim(embedding),
     message = "UMAP embedding computed. Use --output to save."
   ), auto_unbox = TRUE), "\n")

@@ -35,3 +35,21 @@ documents:
   - {path: docs/references/standards/prisma-checklist.md, audience: user, role: standards-reference}
   - {path: docs/references/standards/stard-checklist.md, audience: user, role: standards-reference}
   - {path: docs/references/standards/strobe-checklist.md, audience: user, role: standards-reference}
+  - {path: adapters/claude_code/SKILL.md, audience: adapter, role: skill}
+  - {path: adapters/opencode/agents/alpha-analyst.md, audience: adapter, role: agent}
+  - {path: adapters/opencode/agents/beta-reviewer.md, audience: adapter, role: agent}
+  - {path: adapters/opencode/agents/delta-orchestrator.md, audience: adapter, role: agent}
+  - {path: adapters/opencode/agents/gamma-writer.md, audience: adapter, role: agent}
+  - {path: adapters/opencode/agents/supermedicine.md, audience: adapter, role: agent}
+  - {path: adapters/opencode/skills/harness-monitor.md, audience: adapter, role: skill}
+  - {path: adapters/opencode/skills/medical-citation.md, audience: adapter, role: skill}
+  - {path: adapters/opencode/skills/medical-writing.md, audience: adapter, role: skill}
+  - {path: adapters/opencode/skills/python-stats.md, audience: adapter, role: skill}
+  - {path: adapters/opencode/skills/r-survival.md, audience: adapter, role: skill}
+  - {path: adapters/opencode/skills/rag-query.md, audience: adapter, role: skill}
+  - {path: plugins/tools/heatmap/README.md, audience: user, role: tool-guide}
+  - {path: plugins/tools/python_data_analysis/README.md, audience: user, role: tool-guide}
+  - {path: plugins/tools/r_data_analysis/README.md, audience: user, role: tool-guide}
+  - {path: plugins/tools/r_heatmap/README.md, audience: user, role: tool-guide}
+  - {path: plugins/tools/r_umap/README.md, audience: user, role: tool-guide}
+  - {path: plugins/tools/umap/README.md, audience: user, role: tool-guide}

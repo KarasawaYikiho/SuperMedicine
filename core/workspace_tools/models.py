@@ -49,7 +49,8 @@ class ToolCandidateError(WorkspaceToolError):
 
 
 def _read_limited_text(path: Path, *, max_bytes: int = MAX_TOOL_MANIFEST_BYTES) -> str:
-    raw = path.read_bytes()
+    with path.open("rb") as source:
+        raw = source.read(max_bytes + 1)
     if len(raw) > max_bytes:
         raise ToolManifestError(f"Tool manifest is too large: {path}")
     return raw.decode("utf-8")
@@ -219,6 +220,7 @@ class ToolInvocationPlan:
             "output_path": str(self.output_path) if self.output_path else None,
             "dependencies": list(self.dependencies),
             "missing_runtime": self.missing_runtime,
+            "dependency_status": "unchecked" if self.dependencies else "none_required",
             "missing_optional_dependencies": list(
                 self.missing_optional_dependencies or []
             ),

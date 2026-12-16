@@ -89,6 +89,10 @@ class RuntimePaths:
             project_root
             or env.get("SM_PROJECT_ROOT")
             or _project_from_record(record)
+            or (
+                _installed_cli_project(executable_path)
+                if is_frozen and install_record is None else None
+            )
             or _project_from_config(discovery_config)
             or _default_project_root(
                 is_frozen or _is_installed_distribution(source),
@@ -112,18 +116,35 @@ def _absolute(path: str | Path) -> Path:
     return Path(path).expanduser().resolve()
 
 
+def _installed_cli_project(executable: Path) -> Path | None:
+    """The Windows CLI lives one level below the GUI and its install record."""
+    if (
+        executable.name.casefold() != "supermedicine.exe"
+        or executable.parent.name.casefold() != "dist"
+    ):
+        return None
+    root = executable.parent.parent
+    record = root / ".supermedicine" / "install-record.json"
+    if record.resolve() != record or _project_from_record(record) != root:
+        return None
+    return root
+
+
 def _project_from_record(record_path: Path) -> Path | None:
     try:
         record = json.loads(record_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):
         return None
     install_dir = record.get("install_dir") if isinstance(record, dict) else None
     if not isinstance(install_dir, str) or not install_dir.strip():
         return None
-    candidate = Path(install_dir).expanduser()
-    if not candidate.is_absolute() or not candidate.is_dir():
+    try:
+        candidate = Path(install_dir)
+        if candidate.is_absolute() and candidate.is_dir():
+            return candidate.resolve()
+    except (OSError, ValueError, RuntimeError):
         return None
-    return candidate.resolve()
+    return None
 
 
 def _project_from_config(config_path: Path) -> Path | None:

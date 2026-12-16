@@ -406,6 +406,7 @@ def register_experience_tool_routes(app: Any, runtime: WebRuntime) -> None:
                 dry_run=_request_flag(request, "dry_run"),
                 input_path=request.get("input_path"),
                 output_path=request.get("output_path"),
+                parameters=request.get("parameters"),
             )
         )
 

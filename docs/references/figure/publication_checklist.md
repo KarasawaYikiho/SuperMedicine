@@ -1,31 +1,24 @@
-# Publication Figure Checklist
+# Before submitting a figure
 
-Complete this checklist at the final display size before exporting a figure for
-review or submission.
+Review the **exported file**, not just the plotting window.
 
-## Content
+## Evidence
 
-- The figure answers one clear question.
-- Sample sizes are visible or stated.
-- Missing data handling is stated when relevant.
-- Outliers are shown, annotated, or removed with a documented reason.
-- Statistical annotations match the tested comparison.
+- [ ] One question is clear; each panel supports it.
+- [ ] Group counts and excluded or missing observations are accounted for.
+- [ ] Outliers remain visible or exclusions are explained.
+- [ ] Tests, comparisons and uncertainty labels match the analysis.
 
-## Design
+## Readability
 
-- Axes have units.
-- Labels are readable at final size.
-- Legend has six or fewer items, or the figure is split.
-- Colors are colorblind-safe.
-- Grayscale print remains interpretable when needed.
-- No 3D effects or decorative chart junk.
+- [ ] Axes have units; the legend explains colors, symbols and lines.
+- [ ] Labels are readable at final size. Split crowded panels or a legend with more than six items if needed.
+- [ ] Grayscale preserves the important distinctions. No decorative 3D effects obscure values.
 
-## Export
+## Files
 
-- Size matches the target venue.
-- Font size matches the target venue.
-- Vector output is used when possible.
-- Raster output meets DPI requirements.
-- File name and panel labels match the manuscript.
+- [ ] Dimensions, type, format and resolution match the venue's instructions.
+- [ ] Filenames, panel letters and captions match the manuscript.
+- [ ] A reviewer has checked the figure against the original data.
 
-This checklist does not replace journal instructions or statistical review.
+This is a visual review, not statistical approval. [Export planning](journal_specs.md)

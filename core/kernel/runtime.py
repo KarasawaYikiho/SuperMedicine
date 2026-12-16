@@ -859,9 +859,11 @@ class Kernel:
         plugin_rag_context = None
         if selected_plugin == "rag-interface":
             params = self._rag_service.local_plugin_params(params, workspace_path)
-            if selected_action == "rag.query" and "top_k" not in params:
+            if selected_action == "rag.query":
                 try:
-                    params["top_k"] = self._config.validated_rag_config()["top_k"]
+                    settings = self._config.validated_rag_config()
+                    params.setdefault("top_k", settings["top_k"])
+                    params.setdefault("timeout_seconds", settings["timeout_seconds"])
                 except (TypeError, ValueError, OverflowError) as exc:
                     raise RuntimeInvariantError(
                         "rag_config_invalid", "Invalid retrieval limits.", {}

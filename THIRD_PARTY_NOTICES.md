@@ -1,31 +1,18 @@
-# Third-Party Notices
+# Third-party notices
 
-This document identifies third-party software distributed with or required by
-the SuperMedicine release artifacts. It does not replace the upstream license
-terms.
+The terminal UI uses [OpenTUI](https://github.com/anomalyco/opentui) for rendering, layout, input and cleanup. The npm lockfile pins the dependency tree; the repository does not vendor the OpenTUI source tree.
 
-## @opentui/core
-
-- Package: `@opentui/core`
-- Version: `0.4.3`
-- License: MIT
-- Source: <https://github.com/anomalyco/opentui>
-- Used for: terminal rendering, input handling, layout mounting, and cleanup in
-  the SuperMedicine TUI runtime.
-
-SuperMedicine consumes OpenTUI through the locked npm dependency tree. The
-OpenTUI source tree is not vendored in this repository.
-
-## Transitive Lockfile Entries
-
-The locked dependency tree also includes transitive packages such as:
-
-| Package | License | Notes |
+| Package | License | Role |
 | --- | --- | --- |
-| `diff` | BSD-3-Clause | Transitive dependency of `@opentui/core`. |
-| `typescript` | Apache-2.0 | Tooling metadata present in the lockfile. |
+| `@opentui/core` 0.4.3 | MIT | Terminal runtime |
+| `diff` | BSD-3-Clause | Transitive dependency |
+| `typescript` | Apache-2.0 | Tooling recorded in the lockfile |
 
-## MIT License Text
+These notices supplement, not replace, the license files supplied with the individual packages.
+
+## MIT License — OpenTUI
+
+Copyright (c) 2025 opentui
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of
 this software and associated documentation files (the "Software"), to deal in

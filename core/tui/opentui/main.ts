@@ -96,10 +96,15 @@ export function mountShell(renderer, options = {}) {
 
   let activeChat = null
   let answer = ""
+  let draft = ""
+  let feedback = ""
   function syncContext() {
     if (renderer.isDestroyed || !options.context) return
     const workspace = options.context.workspace || "未选择"
-    if (workspace !== state.workspaceName) answer = ""
+    if (workspace !== state.workspaceName) {
+      activeChat?.abort()
+      answer = draft = feedback = ""
+    }
     state.workspaceName = workspace
     state.llmStatus = options.context.provider || "未配置"
     workspaceLabel.content = `工作区: ${state.workspaceName}`
@@ -112,6 +117,7 @@ export function mountShell(renderer, options = {}) {
       currentPage.destroyRecursively()
     }
     if (composer) {
+      draft = renderer.root.findDescendantById("prompt-input")?.value ?? ""
       pageColumn.remove(composer)
       composer.destroyRecursively()
       composer = null
@@ -144,7 +150,7 @@ export function mountShell(renderer, options = {}) {
       let prompt
       const submitFeedback = createText(renderer, {
         id: "chat-feedback",
-        content: "",
+        content: feedback,
         fg: THEME.warning,
       })
       prompt = new InputRenderable(renderer, {
@@ -154,13 +160,15 @@ export function mountShell(renderer, options = {}) {
         fg: THEME.text,
         backgroundColor: THEME.surface,
       })
+      if (draft) prompt.value = draft
       prompt.on("enter", () => {
         if (activeChat || !prompt.value.trim()) return
         const controller = new AbortController()
         const question = prompt.value
         const workspace = state.workspaceName
         activeChat = controller
-        submitFeedback.content = "处理中… Esc 取消"
+        feedback = "处理中… Esc 取消"
+        submitFeedback.content = feedback
         renderer.requestRender()
         void (async () => {
           try {
@@ -172,19 +180,27 @@ export function mountShell(renderer, options = {}) {
             syncContext()
             if (renderer.isDestroyed || workspace !== state.workspaceName) return
             answer = text
-            if (prompt.isDestroyed) return
-            if (prompt.value === question) prompt.value = ""
+            feedback = "已收到回答，PgUp / PgDn 滚动查看。"
+            if (draft === question) draft = ""
+            // Navigation replaces the composer while a request is in flight.
+            // A returned user may already have typed a different question.
+            const current = renderer.root.findDescendantById("prompt-input")
+            if (!current) return
+            if (current.value === question) current.value = ""
             const result = renderer.root.findDescendantById("chat-answer")
             renderer.root.findDescendantById("page-markdown-chat").visible = false
             result.content = text
             result.visible = true
             currentPage.scrollTo(0)
-            submitFeedback.content = "已收到回答，PgUp / PgDn 滚动查看。"
           } catch (error) {
-            if (!prompt.isDestroyed) submitFeedback.content = userFacingError(error)
+            if (workspace === state.workspaceName) feedback = userFacingError(error)
           } finally {
             if (activeChat === controller) activeChat = null
-            if (!renderer.isDestroyed) renderer.requestRender()
+            if (!renderer.isDestroyed) {
+              const notice = renderer.root.findDescendantById("chat-feedback")
+              if (notice) notice.content = feedback
+              renderer.requestRender()
+            }
           }
         })()
       })

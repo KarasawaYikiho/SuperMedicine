@@ -1,115 +1,50 @@
-# Web 与桌面界面使用指南
+# Windows 桌面版、Web 与 OpenTUI
 
-桌面 GUI 与 OpenTUI 是主要交互界面。Web 界面不把模型密钥持久化到浏览器，
-错误消息也不显示令牌、内部路径、堆栈或原始服务对象。
+[安装详情](INSTALL.md) · [文献入门](getting-started.md) · [常用命令](../examples/README.md)
 
-## 启动本机服务
+## 选择入口
 
-在项目根目录运行：
+| 使用方式 | 启动 | 退出 |
+| --- | --- | --- |
+| Windows 桌面版 | 完整解压 ZIP，打开 `SuperMedicineInstaller.exe`，选独立目录安装，再打开目标目录里的 `SuperMedicineGUI.exe` | 关闭窗口，受管的本机服务随之停止 |
+| Python 桌面版 | 安装 `.[desktop]` 后运行 `supermedicine-gui` | 关闭窗口 |
+| 本机浏览器 | 运行 `supermedicine web`，访问 <http://127.0.0.1:8000> | 在启动服务的终端按 Ctrl+C |
+| OpenTUI | 安装 Bun，项目目录运行 `npm ci` 和 `supermedicine tui` | 输入框外按 Q |
 
-```powershell
-supermedicine web
-```
+Windows 命令行可用安装目录下的 `.\dist\SuperMedicine.exe` 代替 `supermedicine`。若端口冲突，运行 `supermedicine web --port 8765`，再打开相应地址。
 
-默认地址是 <http://127.0.0.1:8000>。命令启动后，用浏览器打开该地址即可。
-本机回环地址不要求访问令牌。
+## 第一次使用
 
-指定端口：
+1. 在「工作区」创建项目，在「论文」导入一份能选中文字的 PDF。导入的是副本，原文件不变。
+2. 查看索引结果。`ocr_required` 表示需要先识别文字；`imported_with_index_error` 表示已保存副本但索引失败。修正原因后可重新导入。
+3. 在「设置」的 LLM 区域填写服务商、接口格式、地址、模型和密钥环境变量名，再切换到该模型。环境变量须在启动前设置；直接输入密钥会把它写入本地配置。
+4. 在「对话」选择同一工作区，输入“仅依据当前工作区证据，概括研究对象，列出文献标题与页码”。打开对应页面复核。若提示证据不足，先查选中的工作区与索引，再调整问题。
 
-```powershell
-supermedicine web --host 127.0.0.1 --port 8765
-```
+同名服务商、同一地址可只修改部分参数；换地址要重新填写模型和密钥来源。超时必须大于 0，生成长度为正整数。温度范围 0–2（Anthropic 为 0–1），Top P 范围为 (0, 1]。中断或超长的回答不能当作完整结果。
 
-开发时需要自动重载可使用：
+## 预览分析命令
 
-```powershell
-supermedicine web --reload
-```
+在「工具」中扫描 Python 或 R 工具，导入工作区后点「检查」。输入工作区相对路径，指定分析方法与列名，或填写 UMAP 维数、邻居数和随机种子。留空输入时，内置脚本使用示例数据。**检查不会运行脚本**，也不能证明数据列、行数或依赖满足要求。需要实际计算时，先审阅脚本，再按工具目录里的 README 操作。
 
-自动重载只适合本机开发，不应与远程监听一起使用。
+## 终端快捷操作
 
-## 启动桌面 GUI
+用 Tab 移动焦点，Enter 确认，Esc 取消或返回导航，PgUp / PgDn 滚动。输入框内不要粘贴密钥。
 
-已安装发行版时，从开始菜单启动 **SuperMedicine**，或直接运行
-`SuperMedicineGUI.exe`。桌面程序会启动受管的本机 Web 服务并打开应用窗口；
-关闭窗口时，受管服务也会退出。
+| 页面 | 输入 |
+| --- | --- |
+| 模型 | 已有名称可切换；新增示例：`add:demo https://api.example.com/v1 model DEMO_API_KEY timeout=60 max_tokens=2048`，先替换示例值 |
+| 论文 | `search:关键词` 或 `search:crossref:关键词`，选中候选项再导入 |
+| 工具 | `python` 或 `r` 扫描；`add:python/heatmap` 导入，不自动执行 |
+| 权限 | `multi:on` 或 `multi:off` 切换四角色工作流 |
 
-源码环境可先运行 `supermedicine web`，再通过浏览器验证同一套界面和 API。
+## 数据、更新与移除
 
-## 工作区与自动化
+- 工作区位于 `workspaces/<id>`。`SM_PROJECT_ROOT` 指定项目根目录；`SM_CONFIG` 指向配置文件，配置相关状态跟随该文件。换设备前备份工作区、`.supermedicine` 及外置配置目录。
+- 关闭程序，用新版安装器选择原安装目录即可更新。默认目录为 `%LOCALAPPDATA%\SuperMedicine`。不要选解压目录。
+- 无 Python 时，从原解压目录运行 `.\SuperMedicineInstaller.exe --uninstall-dir "D:\你的安装目录"` 并确认。普通卸载保留工作区和配置。源码安装可先运行 `python uninstall_entry.py --dry-run` 预览。
 
-工具扫描支持 Python 和 R。选定工作区后扫描并勾选要导入的工具。
-自动化调用建议使用 `language/id`（如 `python/heatmap`），因为按语言
-筛选后列表序号会变化。导入不会执行脚本。
+## 连接与诊断
 
-API 中的布尔字段（如 `confirm_full`、`confirm_enrich`、`overwrite`）
-只接受 JSON 的 `true` 或 `false`，不能传字符串。删除经验时，DELETE
-请求体需要同时提供 `scope` 和与地址中经验 ID 完全一致的 `confirm`。
+在「诊断」检查配置、模型和安装；命令行可用 `supermedicine diagnose` 和 `supermedicine log location`。连接中断时先确认服务仍在运行，重连后再提交未完成的问题。
 
-日志选择器可请求 `GET /api/v1/logs?names_only=true`，只列文件名，不扫描正文。
-不传该参数时仍返回完整摘要。写入日志时可用 `session_id` 关联会话，限 1–88
-个英文字母、数字、下划线、点或短横线，区分大小写。CLI 的 `log location`
-与 `log follow` 可用同一个 `--session-id` 跨启动查找。
-
-## OpenTUI 对应操作
-
-- 在模型页输入已配置的提供方名称即可切换。首次添加可输入
-  `add:名称 地址 模型 密钥环境变量名`。启动前先设置环境变量，切勿在输入框中
-  粘贴密钥。已有同名提供方不会被覆盖。
-- 在工具页留空或输入 `python`、`r` 后按 Enter 扫描，用 Tab 选择、Enter 导入；
-  `init` 仅初始化目录，`add:python/heatmap` 按标识导入。
-- 在权限页输入 `multi:on` 或 `multi:off` 切换多 Agent；留空只刷新状态。
-
-## 远程访问
-
-监听非回环地址时必须提供令牌文件。文件内容应为一行随机长令牌：
-
-```powershell
-supermedicine web --host 0.0.0.0 --port 8000 --auth-token-file C:\secure\supermedicine-web.token
-```
-
-浏览器顶部的“访问令牌”输入框只把令牌保存在当前标签页的
-`sessionStorage` 中；关闭标签页后会清除。不要把令牌提交到仓库、写入 URL
-或发到日志中。远程部署还应在 SuperMedicine 前配置 HTTPS 反向代理和网络
-访问控制。
-
-## 首次使用
-
-1. 打开“工作区”，创建或选择一个研究工作区。
-2. 打开“设置”，在其中的 LLM 区域添加提供方并切换为当前模型；API 密钥建议使用环境变量。
-3. 返回“对话”选择工作区并发送问题。
-4. 按需导入论文、记录经验、配置工具和实验。
-5. 如果操作失败，先打开“诊断”检查配置、模型和安装状态。
-
-在“设置”的 LLM 区域，用同一提供商名称保存可更新部分参数。地址不变时，留空的参数沿用原值；
-更换地址时请重新填写模型、密钥环境变量名和所需参数。直接输入密钥会将其写入本地配置文件。
-超时秒数必须大于 0，最大生成 Token 数为正整数，温度范围为 0–2（Anthropic 为 0–1），
-Top P 大于 0 且不超过 1。遇到长度超限或中断提示，请检查生成上限和网络后重试，不要将片段当作完整回答。
-
-“设置”集中展示日志、LLM、Agent、权限、RAG 与实验引导配置。应用日志默认保留总量
-上限为 1 GiB；每次连续启动只写入一个以本地时间命名的
-`supermedicine-YYYYMMDD-HHMMSS.log`，CLI 等单次命令会在文件名中加入命令后缀。
-每条日志都带严重级别和来源端标记。
-
-WebSocket 断线会自动重连。界面显示“已断开”时，可先确认后台命令仍在运行，
-然后重新点击“连接”；若模型不可用，界面只显示可执行的检查建议，详细原因
-保留在本机受保护日志中。
-
-## 数据与安全边界
-
-- 默认配置和运行数据位于项目的 `.supermedicine` 目录；设置 `SM_CONFIG`
-  后，配置、数据库、实验会话和待确认自进化建议使用该配置文件的同级目录。
-- 论文、经验、实验和工具操作受权限策略约束。
-- 导入本地文件或授权外部目录前，请确认路径属于预期研究资料。
-- “完全访问”以及自进化写入等高风险操作仍需要显式确认。
-
-## 服务验证
-
-服务启动后可检查健康端点：
-
-```powershell
-Invoke-RestMethod http://127.0.0.1:8000/api/v1/health
-```
-
-预期返回 `status: ok`。若端口被占用，改用 `--port`；若安装环境缺少依赖，
-运行 `supermedicine diagnose` 并按输出修复。
+默认使用本机回环地址。非回环监听必须提供 `--auth-token-file`，不要在 URL 中传递令牌。浏览器把访问令牌保存在当前标签页的 `sessionStorage`。远程访问还需 HTTPS 和访问控制；不要在远程监听时使用开发重载。远程模型可能收到文献片段，导入前确认数据授权。

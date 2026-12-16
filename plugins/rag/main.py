@@ -20,6 +20,8 @@ ACTION_CONTRACTS: dict[str, dict[str, Any]] = {
         "optional_params": {
             "top_k": "int",
             "provider": "local|mock_external|pubmed",
+            "timeout_seconds": "float",
+            "scope": "str",
             "documents": "list[dict|str]",
         },
         "output_fields": [
@@ -123,8 +125,11 @@ def _execute_query(
         return mock_provider.query(query, top_k=top_k)
 
     if provider_name == "pubmed":
+        timeout = float(str(params.get("timeout_seconds", 10.0)))
+        if not 1 <= timeout <= 120:
+            raise ValueError("timeout_seconds must be between 1 and 120")
         pubmed_provider = PubmedRAGProvider(
-            timeout_seconds=float(params.get("timeout_seconds", 10.0)),
+            timeout_seconds=timeout,
             permission_engine=context.get("permission_engine"),
             agent_id=_explicit_agent_id(params, context),
         )

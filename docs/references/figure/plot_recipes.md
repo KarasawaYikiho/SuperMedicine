@@ -1,36 +1,18 @@
-# Plot Recipes
+# From table to plot
 
-Use these recipes as decision prompts, not automatic plotting rules. Confirm
-the data type, ordering, sample size, uncertainty, and statistical assumptions
-before publication.
+Use these as design examples. Not every chart below has a dedicated workspace runner.
 
-## Distribution
+| Task | Prepare | Review |
+| --- | --- | --- |
+| Distribution | Select one numeric column and report missing count | Try different bin widths; show small samples directly |
+| Group comparison | Separate group labels from measured values | Overlay observations; define any summary or interval |
+| Relationship | Retain complete x–y pairs | Use scatter points; show a fitted line only if justified |
+| Ordered series | Sort by the real time or sequence variable | Keep gaps visible and label uncertainty |
+| Correlation | Check variables and complete-case counts | Use a diverging scale with a clear zero |
+| Matrix | Remove identifiers; decide whether to standardize or cluster | State the transformation, units and ordering |
 
-Use histogram or KDE for one continuous variable. For small samples, show raw
-points instead of smoothing.
+## Try a workspace tool
 
-## Group Comparison
+Scan with `supermedicine tool scan --language python` or `--language r`. Choose a heatmap for the numeric matrix itself, or UMAP for a low-dimensional view. The heatmap runner does **not** automatically calculate correlations. Preview the command and review inputs before running a script.
 
-Use box/violin plus raw point overlay for categorical x continuous data. Avoid
-mean-only bars unless sample size and distribution justify them.
-
-## Relationship
-
-Use scatter plots for two continuous variables. Add regression lines and
-confidence bands only when the relationship is meaningful and assumptions are
-reasonable.
-
-## Time or Dose
-
-Use line plots for ordered x-values such as time, dose, or sequence. Do not
-connect unrelated categories with lines.
-
-## Correlation
-
-Use heatmaps for many numeric variables. Center diverging palettes at zero when
-positive and negative values both matter.
-
-## Matrix Data
-
-Use heatmaps with perceptually uniform palettes. Avoid `jet`, `rainbow`, and
-3D effects.
+[Local examples](../../examples/README.md) · [Visual review](visual_review.md)

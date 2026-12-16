@@ -33,7 +33,7 @@ def main() -> None:
         hidden_imports=(
             "installer", "installer.gui_installer", "installer.component_installer",
             "core", "permission", "tkinter", "tkinter.ttk", "tkinter.filedialog",
-            "tkinter.messagebox",
+            "tkinter.messagebox", "uninstall_entry",
         ),
         icon=root / 'assets' / 'logo.ico',
     )
@@ -43,7 +43,22 @@ def main() -> None:
     # Windowed binaries must be awaited; never let the source checkout supply
     # a missing embedded manifest or payload.
     with tempfile.TemporaryDirectory(prefix="supermedicine-installer-self-test-") as cwd:
-        subprocess.run([str(output), "--self-test"], cwd=cwd, timeout=120, check=True)
+        def check(*args: str) -> None:
+            subprocess.run([str(output), *args], cwd=cwd, timeout=120, check=True)
+
+        check("--self-test")
+        target_dir = Path(cwd) / "Installed 应用"
+        check("--install-dir", str(target_dir))
+        note = target_dir / "workspaces" / "keep.txt"
+        note.parent.mkdir(exist_ok=True)
+        note.write_bytes(b"keep")
+        check("--install-dir", str(target_dir))
+        binaries = (target_dir / "dist/SuperMedicine.exe", target_dir / "SuperMedicineGUI.exe")
+        if not all(p.is_file() for p in binaries) or not (target_dir / "docs/guides/WEB.md").is_file():
+            raise SystemExit("Incomplete Windows installation")
+        check("--uninstall-dir", str(target_dir), "--yes")
+        if any(p.exists() for p in binaries) or note.read_bytes() != b"keep":
+            raise SystemExit("Installer cleanup did not preserve the expected files")
 
 
 if __name__ == "__main__":

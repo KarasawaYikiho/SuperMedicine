@@ -1,15 +1,12 @@
-# Python Heatmap Tool
+# Python · heatmap
 
-This workspace-local visualization tool renders heatmaps with pandas,
-matplotlib, and seaborn. It is intended for exploratory research output.
+`heatmap` draws numeric CSV or TSV columns with pandas, Matplotlib and seaborn.
 
-## Usage
-
-```bash
+```sh
 python runner.py --check-deps
-python runner.py --input data.csv --output heatmap.png
+python runner.py --input matrix.csv --output heatmap.png
 ```
 
-Keep input and output paths inside the selected workspace. Confirm matrix
-orientation, scaling, labels, missing-value handling, and color mapping before
-using a generated figure in a report or publication.
+Run in this directory. Omit `--input` to try the demo; omit `--output` to inspect shape and columns without rendering.
+
+Use a header and finite values. Remove numeric IDs that should not be plotted. Matrices above 400 cells omit value labels. Check units and the color scale before comparing panels.

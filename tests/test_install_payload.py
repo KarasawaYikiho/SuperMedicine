@@ -56,6 +56,12 @@ def test_source_install_runs_outside_checkout_and_preserves_updates(tmp_path):
         "desktop/__main__.py",
         "installer/entrypoint.py",
         "plugins/rag/plugin.yaml",
+        "README.zh-CN.md",
+        "feature_manifest.json",
+        "docs/manifest.yaml",
+        "docs/guides/WEB.md",
+        "docs/guides/INSTALL.md",
+        "docs/references/rag/provider-interface.md",
     } <= own
     assert not any(
         {".git", "__pycache__", ".supermedicine", "node_modules", "workspaces"}
@@ -129,6 +135,24 @@ def test_frozen_gui_uses_staged_release_and_copies_both_executables(
     assert (destination / "SuperMedicineGUI.exe").read_bytes() == b"gui fixture"
     assert (destination / "gui_entry.py").is_file()
     assert (destination / "core/tui/opentui/main.ts").is_file()
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "App Data"))
+    assert Path(gui_installer._default_install_path()) == tmp_path / "App Data/SuperMedicine"
+    custom = tmp_path / "程序 directory"
+    assert gui_installer.main(["--install-dir", str(custom)]) == 0
+    (custom / "workspaces").mkdir()
+    note = custom / "workspaces/notes.txt"
+    note.write_bytes(b"keep")
+    (custom / "cli_entry.py").write_bytes(b"old")
+    assert gui_installer.main(["--install-dir", str(custom)]) == 0
+    assert (custom / "cli_entry.py").read_bytes() == (payload / "cli_entry.py").read_bytes()
+    assert gui_installer.main(["--uninstall-dir", str(custom), "--yes"]) == 0
+    assert note.read_bytes() == b"keep"
+    assert not (custom / "dist/SuperMedicine.exe").exists()
+    assert not (custom / "SuperMedicineGUI.exe").exists()
+    assert not (custom / "cli_entry.py").exists()
+    assert gui_installer.main(["--uninstall-dir", str(tmp_path), "--yes"]) == 1
+    assert gui_installer.main(["--install-dir", "relative"]) == 2
+    assert gui_installer.main(["--uninstall-dir", str(custom), "--purge-user-data"]) == 2
     (payload / "SuperMedicineGUI.exe").unlink()
     assert not gui_installer.installer_self_test()["ok"]
 
@@ -180,6 +204,33 @@ def test_metadata_failure_rolls_back_installed_and_new_files(tmp_path, monkeypat
     assert (destination / "a").read_bytes() == b"first"
     assert not (destination / "b").exists()
     assert (destination / ".supermedicine/install-record.json").read_bytes() == original
+
+
+def test_failed_rollback_preserves_the_old_file_and_restores_other_files(tmp_path, monkeypatch):
+    source, destination = tmp_path / "source", tmp_path / "installed"
+    source.mkdir()
+    destination.mkdir()
+    for name in ("a", "b"):
+        (source / name).write_bytes(b"new")
+        (destination / name).write_bytes(b"old")
+    replace = os.replace
+
+    def fail_restore(src, dst):
+        if Path(src).parent.name == "backup" and Path(dst).name == "b":
+            raise PermissionError("locked file")
+        return replace(src, dst)
+
+    def record_failure(result):
+        raise OSError("metadata unavailable")
+
+    monkeypatch.setattr(os, "replace", fail_restore)
+    with pytest.raises(OSError, match="metadata unavailable"):
+        install_components(
+            {"cli": ComponentDef("cli", "Test", files=("a", "b"))},
+            ["cli"], destination, source, overwrite=True, on_copied=record_failure,
+        )
+    assert (destination / "a").read_bytes() == b"old"
+    assert next(destination.glob(".sm-install-*/backup/b")).read_bytes() == b"old"
 
 
 def test_config_link_and_unowned_files_are_never_followed_or_replaced(tmp_path):
@@ -241,3 +292,53 @@ def test_dry_run_or_skipped_files_are_never_claimed():
     )
     assert "payload_files" not in artifacts
     assert "binaries" not in artifacts
+
+
+def test_partial_upgrade_retains_inventory_and_skips_identical_bytes(tmp_path):
+    from uninstall_entry import uninstall
+
+    source = tmp_path / "source"
+    source.mkdir()
+    target = tmp_path / "installed"
+    for name in ("a", "b"):
+        (source / name).write_bytes(b"payload")
+    service = InstallService(
+        source / "install.json", source,
+        {key: ComponentDef(key, key, files=(key,)) for key in ("a", "b")},
+    )
+    entrypoint.install_selected_payload(service, ["a", "b"], target)
+    result = entrypoint.install_selected_payload(service, ["a"], target)
+    assert result["unchanged_count"] == 1 and result["changed_count"] == 0
+    # Equal length and mtime must not hide changed content.
+    before = (target / "b").stat()
+    (target / "b").write_bytes(b"changed")
+    os.utime(target / "b", ns=(before.st_atime_ns, before.st_mtime_ns))
+    result = entrypoint.install_selected_payload(service, ["b"], target)
+    assert result["changed_count"] == 1 and (target / "b").read_bytes() == b"payload"
+    entrypoint.write_install_record(target, artifacts={"binaries": ["separate.exe"]})
+    assert sorted(uninstall(target, yes=True)["removed"]) == ["a", "b"]
+    (target / "a").write_bytes(b"personal")
+    assert uninstall(target, yes=True)["removed"] == []
+    with pytest.raises(ComponentError, match="Unmanaged"):
+        entrypoint.install_selected_payload(service, ["a"], target)
+
+
+def test_failed_desktop_update_does_not_truncate_the_installed_app(tmp_path, monkeypatch):
+    from installer import exe_release
+
+    desktop = tmp_path / "desktop"
+    desktop.mkdir()
+    source = tmp_path / "SuperMedicine.exe"
+    source.write_bytes(b"new version")
+    target = desktop / source.name
+    target.write_bytes(b"working version")
+
+    def interrupted_copy(source, output):
+        output.write_bytes(b"partial")
+        raise OSError("interrupted")
+
+    monkeypatch.setattr(exe_release.shutil, "copy2", interrupted_copy)
+    with pytest.raises(OSError, match="interrupted"):
+        exe_release.release_exe_to_desktop(exe_path=source, desktop_dir=desktop, overwrite=True)
+    assert target.read_bytes() == b"working version"
+    assert list(desktop.iterdir()) == [target]

@@ -19,7 +19,7 @@ inputs:
     required: false
 outputs:
   - name: "output"
-    description: "JSON-like text result path. If omitted, result is printed to stdout."
+    description: "Formatted R text result path. If omitted, the result is printed to stdout."
     type: "path:text"
     required: false
 version: "1.0.0"

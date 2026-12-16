@@ -29,6 +29,7 @@ def client(tmp_path):
         ("/permissions/mode", {"mode": "full", "confirm_full": "false"}),
         ("/workspaces/demo/papers/doc/enrich", {"confirm_enrich": 1}),
         ("/workspaces/demo/tools", {"overwrite": "false"}),
+        ("/workspaces/demo/tools/python/umap/prepare", {"dry_run": "false"}),
         ("/llm/providers", {"provider": "demo", "set_current": None}),
     ],
 )
@@ -36,6 +37,22 @@ def test_web_flags_require_literal_booleans(client, url, body):
     response = client.post("/api/v1" + url, json=body)
     assert response.status_code == 400
     assert response.json()["error"]["code"] == "invalid_boolean"
+
+
+def test_tool_prepare_validates_parameters_without_executing_scripts(client, tmp_path):
+    url = "/api/v1/workspaces/demo/tools"
+    assert client.post("/api/v1/workspaces", json={"id": "demo"}).status_code == 200
+    added = client.post(url, json={"selections": ["python/umap"]})
+    assert added.json()["status"] == "imported"
+    prepare = url + "/python/umap/prepare"
+    params = {"dry_run": True, "output_path": "map.json", "parameters": {"seed": 123}}
+    preview = client.post(prepare, json=params)
+    assert preview.status_code == 200
+    assert preview.json()["command"][-2:] == ["--seed", "123"]
+    assert not (tmp_path / "workspaces/demo/map.json").exists()
+    for invalid in ({"seed": False}, {"n_neighbors": 1}, {"tool_kind": "other"}, []):
+        rejected = client.post(prepare, json={**params, "parameters": invalid})
+        assert rejected.status_code == 422 and rejected.json()["error"]["code"] == "tool_error"
 
 
 @pytest.mark.parametrize(("key", "bad"), [

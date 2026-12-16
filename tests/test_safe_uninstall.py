@@ -214,6 +214,26 @@ def test_component_inventory_protects_untracked_files_and_other_components(tmp_p
     assert note.exists() and web.exists() and other.exists()
 
 
+def test_component_removal_keeps_manifest_and_ownership_until_locked_files_can_be_retried(tmp_path, monkeypatch):
+    exe = _put(tmp_path, "dist/SuperMedicine.exe")
+    note = _put(tmp_path, "core/web/main.js")
+    manifest = _put(tmp_path, "install.json", json.dumps({"components": {
+        "cli": {"files": ["install.json", "core/"]}, "web": {"files": ["core/web/"]},
+    }}))
+    _record(tmp_path, name="supermedicine", installed_components=["cli", "web"],
+            payload_files=["install.json", "dist/SuperMedicine.exe", "core/web/main.js"])
+    with monkeypatch.context() as patch:
+        def busy(path):
+            assert path == exe
+            raise PermissionError("file is locked")
+
+        patch.setattr(entry, "_delete_path", busy)
+        result = entry.uninstall(tmp_path, components=["cli"], yes=True)
+    assert manifest.exists() and note.exists() and result["status"] == "removed-with-residuals"
+    result = entry.uninstall(tmp_path, components=["cli", "web"], yes=True)
+    assert result["status"] == "removed" and not any(p.exists() for p in [exe, note, manifest])
+
+
 def test_root_payload_does_not_authorize_unrelated_bytecode_removal(tmp_path):
     _put(tmp_path, "app.py")
     app_cache = _put(tmp_path, "__pycache__/app.cpython-312.pyc")

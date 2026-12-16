@@ -1467,6 +1467,18 @@
       "expected_result": "Preserves declared web entrypoint."
     },
     {
+      "feature_id": "installer:windows-component-lifecycle",
+      "category": "installer",
+      "entrypoint": "SuperMedicineInstaller.exe --install-dir or --uninstall-dir",
+      "expected_result": "Install and update an isolated directory, or remove recorded program components without deleting user data."
+    },
+    {
+      "feature_id": "tools:preview-parameters",
+      "category": "cli",
+      "entrypoint": "supermedicine tool run --dry-run",
+      "expected_result": "Validate analysis columns, algorithm, UMAP dimensions, neighbors and seed before preparing a command without execution."
+    },
+    {
       "feature_id": "web:WEBSOCKET /ws/chat",
       "category": "web",
       "entrypoint": "web:WEBSOCKET /ws/chat",

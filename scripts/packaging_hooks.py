@@ -15,8 +15,24 @@ from setuptools.command.bdist_wheel import bdist_wheel  # type: ignore[import-un
 from setuptools.command.build_py import build_py as _build_py  # type: ignore[import-untyped]
 
 
+def _guides(root: Path) -> list[str]:
+    """Use the component allowlist, never an unrestricted scan of local docs."""
+    manifest = json.loads((root / "install.json").read_text(encoding="utf-8"))
+    guides = []
+    for name in manifest["components"]["cli"]["files"]:
+        if name.startswith("docs/") or name.endswith(".md") or name == "feature_manifest.json":
+            source = root / name
+            if not source.is_file() or not source.resolve().is_relative_to(root) or source.resolve() != source:
+                raise ValueError(f"Invalid release resource: {name}")
+            guides.append(name)
+    return guides
+
+
 class build_py(_build_py):
     """Keep the npm lock next to the bridge and installer metadata namespaced."""
+
+    def get_source_files(self) -> list[str]:
+        return [*super().get_source_files(), *_guides(Path(__file__).resolve().parents[1])]
 
     def run(self) -> None:
         super().run()
@@ -34,9 +50,8 @@ class build_py(_build_py):
             "setup.py",
             "MANIFEST.in",
             "scripts/packaging_hooks.py",
-            "README.md",
+            *_guides(root),
             "LICENSE",
-            "THIRD_PARTY_NOTICES.md",
             "assets/logo.ico",
         ):
             destination = target / "installer/resources" / relative

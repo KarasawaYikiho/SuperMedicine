@@ -26,6 +26,8 @@
     const webAuthSave = document.getElementById("web-auth-save");
     let thinkingMessage = null;
     let assistantStreamMessage = null;
+    const pendingText = new Map();
+    let streamFrame = null;
 
     function installDocumentationShell() {
         document.documentElement.classList.add("docs-shell");
@@ -108,12 +110,36 @@
         title.id = "app-dialog-title";
         title.textContent = options.title || "SuperMedicine";
         const body = document.createElement(
-            options.inputValue !== undefined
+            options.fields ? "form" : options.inputValue !== undefined
                 ? (options.multiline ? "textarea" : "input")
                 : (options.preformatted ? "pre" : "p")
         );
         body.className = "app-dialog-body";
-        if (options.inputValue !== undefined) {
+        if (options.fields) {
+            body.classList.add("tool-options");
+            const hint = document.createElement("p");
+            hint.textContent = options.message;
+            body.append(hint);
+            for (const field of options.fields) {
+                const label = document.createElement("label");
+                label.textContent = field.label;
+                const control = document.createElement(field.choices ? "select" : "input");
+                control.name = field.name;
+                if (field.choices) {
+                    for (const [value, text] of field.choices) control.add(new Option(text, value));
+                } else {
+                    control.type = field.min == null ? "text" : "number";
+                    control.placeholder = field.hint;
+                    if (field.min != null) {
+                        control.min = String(field.min);
+                        control.max = "2147483647";
+                        control.step = "1";
+                    }
+                }
+                label.append(control);
+                body.append(label);
+            }
+        } else if (options.inputValue !== undefined) {
             body.value = options.inputValue || "";
             if (options.multiline) body.rows = options.rows || 6;
             body.setAttribute("aria-label", options.inputLabel || options.title || "输入");
@@ -145,9 +171,17 @@
             if (options.showCancel !== false) {
                 cancel.addEventListener("click", function () { finish(false); });
             }
-            accept.addEventListener("click", function () {
-                finish(options.inputValue !== undefined ? body.value : true);
-            });
+            if (options.fields) {
+                body.addEventListener("submit", function (event) {
+                    event.preventDefault();
+                    finish(Object.fromEntries(new FormData(body)));
+                });
+                accept.addEventListener("click", function () { body.requestSubmit(); });
+            } else {
+                accept.addEventListener("click", function () {
+                    finish(options.inputValue !== undefined ? body.value : true);
+                });
+            }
             dialog.addEventListener("cancel", function (event) {
                 event.preventDefault();
                 finish(false);
@@ -157,7 +191,7 @@
             });
             dialog.showModal();
             (
-                options.inputValue !== undefined
+                options.fields ? body.elements[0] : options.inputValue !== undefined
                     ? body
                     : (options.focusCancel && options.showCancel !== false ? cancel : accept)
             ).focus();
@@ -197,6 +231,15 @@
             model: "模型",
             provider: "提供方",
             language: "语言",
+            tool_id: "工具",
+            workspace_id: "工作区",
+            missing_runtime: "缺少运行环境",
+            dependencies: "所需依赖",
+            columns: "分析列",
+            tool_kind: "分析方法",
+            n_components: "输出维数",
+            n_neighbors: "邻居数",
+            seed: "随机种子",
             version: "版本",
             message: "说明",
             tags: "标签",
@@ -204,7 +247,7 @@
             selected_protocol: "当前实验协议",
             available_protocol_count: "可用方案"
         };
-        const blockedKey = /(token|secret|password|api.?key|trace|stack|path|directory|command|headers?)/i;
+        const blockedKey = /(token|secret|password|api.?key|trace|stack|path|directory|entrypoint|command|headers?)/i;
         function lines(value, prefix, depth) {
             if (depth > 3 || value == null) return [];
             if (Array.isArray(value)) {
@@ -260,6 +303,18 @@
         return div;
     }
 
+    function flushStream() {
+        streamFrame = null;
+        const follow = messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 48;
+        for (const [target, chunks] of pendingText) {
+            const body = target.querySelector(".message-body");
+            if (!body.firstChild) body.appendChild(document.createTextNode(""));
+            body.firstChild.appendData(chunks.join(""));
+        }
+        pendingText.clear();
+        if (follow) messagesEl.scrollTop = messagesEl.scrollHeight;
+    }
+
     function appendStreamingMessage(kind, content, agent) {
         if (!content) return;
         var label = agent ? "Agent · " + agent : "SuperMedicine";
@@ -279,8 +334,9 @@
             }
             target = assistantStreamMessage;
         }
-        target.querySelector(".message-body").append(document.createTextNode(content));
-        messagesEl.scrollTop = messagesEl.scrollHeight;
+        if (!pendingText.has(target)) pendingText.set(target, []);
+        pendingText.get(target).push(content);
+        if (streamFrame === null) streamFrame = requestAnimationFrame(flushStream);
     }
 
     function setConnected(connected) {
@@ -1132,12 +1188,52 @@
 
     async function prepareTool(wsId, language, toolId) {
         try {
+            const fields = [
+                { name: "input_path", label: "工作区内输入文件", hint: "例如 data/matrix.csv" },
+                { name: "output_path", label: "工作区内输出文件", hint: "可留空，不能覆盖输入" }
+            ];
+            if (["python-data-analysis", "r-data-analysis"].includes(toolId)) {
+                fields.push({ name: "tool_kind", label: "分析方法", choices: [
+                    ["all-light", "轻量分析汇总"], ["descriptive", "描述统计"], ["missing", "缺失值"],
+                    ["scale", "标准化"], ["correlation", "相关性"], ["linear-regression", "线性回归"],
+                    ["logistic-regression", "逻辑回归"], ["pca", "主成分分析"], ["kmeans", "K 均值聚类"],
+                    ["hierarchical-clustering", "层次聚类摘要"], ["time-series", "时间序列"],
+                    ["t-test", "前后两半比较"], ["chi-square", "卡方检验"], ["anova", "方差分析"],
+                    ["random-forest", "随机森林依赖检查"], ["gradient-boosting", "梯度提升依赖检查"]
+                ] }, { name: "columns", label: "分析列（英文逗号分隔）", hint: "例如 x1,x2" });
+            } else if (["umap", "r-umap"].includes(toolId)) {
+                fields.push(
+                    { name: "n_neighbors", label: "邻居数", hint: "默认 15，小于行数", min: 2 },
+                    { name: "n_components", label: "输出维数", hint: "默认 2，一维请用 JSON", min: 1 },
+                    { name: "seed", label: "随机种子", hint: "默认 42", min: 0 }
+                );
+            }
+            const values = await openAppDialog({
+                title: "检查工具参数 · " + toolId, fields: fields, acceptLabel: "检查",
+                message: "只预览命令，不运行脚本，也不检查文件内容。内置工具未指定输入时使用示例数据。"
+            });
+            if (!values || wsId !== currentWorkspaceId) return;
+            const request = { dry_run: true, parameters: {} };
+            for (const field of fields) {
+                const value = values[field.name].trim();
+                if (!value) continue;
+                if (field.name.endsWith("_path")) request[field.name] = value;
+                else request.parameters[field.name] = field.min == null ? value : Number(value);
+            }
             const result = await apiCall(
                 "POST",
                 "/api/v1/workspaces/" + encodeURIComponent(wsId) + "/tools/" + encodeURIComponent(language) + "/" + encodeURIComponent(toolId) + "/prepare",
-                { dry_run: true }
+                request
             );
-            await showJsonDetails("工具检查结果", result);
+            if (wsId !== currentWorkspaceId) return;
+            await showJsonDetails("工具检查结果", {
+                tool_id: result.tool_id,
+                status: "命令已准备，未执行",
+                message: result.dependency_status === "unchecked" ? "尚未核实依赖，请在运行环境中检查。" : "未声明额外依赖。",
+                missing_runtime: result.missing_runtime,
+                dependencies: result.dependencies,
+                ...request.parameters
+            });
         } catch (error) {
             showToast("检查工具失败：" + error.message, "error");
         }
@@ -2054,6 +2150,10 @@
     // ---- WebSocket -------------------------------------------------------
 
     function finishChat(result, fallback) {
+        if (streamFrame !== null) {
+            cancelAnimationFrame(streamFrame);
+            flushStream();
+        }
         const text = result?.display || result?.output;
         const completed = result?.status === "success" && !result.error &&
             typeof text === "string" && text.trim();

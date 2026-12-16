@@ -1,29 +1,18 @@
-# R Data Analysis Tool
+# R · table analysis
 
-This workspace-local R tool provides common exploratory analyses for research
-prototypes, using base or recommended R functionality where possible.
+`r-data-analysis` uses base and recommended R packages. Run in this directory:
 
-## Baseline Actions
+```sh
+Rscript runner.R --check-deps
+Rscript runner.R --tool-kind correlation --columns x1,x2
+Rscript runner.R --input table.tsv --tool-kind linear-regression --columns x,y --output fit.txt
+```
 
-- descriptive statistics
-- missing-value summary
-- linear regression
-- logistic regression
-- PCA
-- KMeans
-- hierarchical clustering summary
-- time-series basics
-- Welch t-test
-- chi-square test
-- one-way ANOVA
+- Use a CSV or TSV with a header. No input selects demo data. Output is **printed R text**, not JSON.
+- `all-light` runs several summaries; inspect each entry for errors. `descriptive`, `missing` and `scale` describe the table.
+- `correlation`, `linear-regression` and `logistic-regression` preserve row pairing. For regression specify predictor then response; logistic requires both binary classes.
+- `pca`, `kmeans` and `hierarchical-clustering` use numeric data. `time-series` uses input order.
+- `t-test` compares halves of the first nonmissing series. `chi-square` uses two categorical columns; `anova` expects a value and a group.
+- `random-forest` and `gradient-boosting` report package availability only.
 
-Optional random-forest and gradient-boosting actions report whether packages such
-as `randomForest`, `xgboost`, and `lightgbm` are installed. They are not required
-for scanner discovery or baseline execution.
-
-## Review Boundary
-
-This is research-support prototype tooling. It is not production-grade,
-clinical-grade, or regulatory-grade statistical software. Keep inputs and outputs
-inside the selected workspace and review results with qualified domain and
-statistical expertise.
+Review exclusions, model warnings and grouping before interpreting results. The Python and R implementations are not interchangeable statistical estimators.

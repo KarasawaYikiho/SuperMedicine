@@ -1,22 +1,14 @@
-# Visual Review
+# Review the rendered figure
 
-Review every figure at the size and medium in which readers will encounter it.
+Give the export to someone who has not seen the plotting code. Ask them to state the comparison, the units and what each mark represents.
 
-## Review Questions
+| Pass | What to check | Revise if… |
+| --- | --- | --- |
+| At reading size | Labels, ticks, symbols and legend | Text overlaps, disappears or needs zoom |
+| Without color | Line patterns and marker shapes | Series become indistinguishable |
+| Against the table | Counts, ordering, extremes and gaps | Values vanished or unrelated groups look connected |
+| Against the caption | Units, sample size and uncertainty | Readers could interpret a summary as raw data |
 
-- What is the one claim this figure supports?
-- Can a reader understand it without reading the methods first?
-- Are axes, units, labels, and legends unambiguous?
-- Are raw points visible when sample size is small?
-- Is uncertainty shown honestly?
-- Would the figure still work in grayscale?
-- Does the chart type imply a relationship that the data do not support?
+Return to the source table for unexplained exclusions, hidden small samples or contradictory labels. Fix the plot rather than relying on a disclaimer.
 
-## Rejection Criteria
-
-- unreadable text at final size;
-- overlapping labels or legends;
-- color-only encoding for important distinctions;
-- mean-only bars hiding small samples;
-- hidden missing data or unexplained outlier removal;
-- decorative 3D effects.
+[Common pitfalls](viz_pitfalls.md) · [Submission checklist](publication_checklist.md)

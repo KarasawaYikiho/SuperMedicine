@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import ast
+import json
 import re
 import sys
 from collections import Counter
@@ -21,6 +23,8 @@ from scripts.maintainers.repository_files import repository_files  # noqa: E402
 MANIFEST_PATH = REPOSITORY_ROOT / "docs" / "manifest.yaml"
 LINK_RE = re.compile(r"!?\[[^\]]*]\(([^)]+)\)")
 HEADING_RE = re.compile(r"^#{1,6}\s+(.+?)\s*#*\s*$", re.MULTILINE)
+FENCE_RE = re.compile(r"^```(\w*)[^\n]*\n(.*?)^```\s*$", re.MULTILINE | re.DOTALL)
+ID_RE = re.compile(r'<a\s+id="([^"]+)"')
 GENERATED_METADATA_START = "<!-- BEGIN GENERATED: release-metadata -->"
 GENERATED_METADATA_END = "<!-- END GENERATED: release-metadata -->"
 README_ANCHORS = ("product", "safety", "install", "quickstart", "documentation", "license")
@@ -61,6 +65,35 @@ def _formal_paths(manifest: dict) -> list[str]:
     return [str(record["path"]).replace("\\", "/") for record in manifest["documents"]]
 
 
+def _validate_blocks(relative: str, text: str, errors: list[str]) -> str:
+    """Check structured examples without executing untrusted Markdown."""
+    if relative.startswith("adapters/"):
+        sections = text.split("---\n", 2)
+        try:
+            data = yaml.safe_load(sections[1]) if len(sections) == 3 and not sections[0] else None
+            if not isinstance(data, dict) or not data.get("description") or not (
+                data.get("name") or data.get("agent_id")
+            ):
+                errors.append(f"{relative}: missing adapter metadata")
+        except yaml.YAMLError:
+            errors.append(f"{relative}: malformed adapter metadata")
+    for block in FENCE_RE.finditer(text):
+        language, example = block.groups()
+        try:
+            if language == "python":
+                ast.parse(example)
+            elif language == "json":
+                json.loads(example)
+            elif language == "yaml":
+                yaml.safe_load(example)
+        except (SyntaxError, ValueError, yaml.YAMLError) as exc:
+            errors.append(f"{relative}: invalid {language} example: {exc}")
+    prose = FENCE_RE.sub("", text)
+    if re.search(r"^```", prose, re.MULTILINE):
+        errors.append(f"{relative}: unmatched code fence")
+    return prose
+
+
 def check_docs() -> list[str]:
     errors: list[str] = []
     manifest = _manifest()
@@ -73,12 +106,7 @@ def check_docs() -> list[str]:
     expected_docs = {
         path.replace("\\", "/")
         for path in git_paths.values()
-        if path.endswith(".md")
-        and (REPOSITORY_ROOT / path).is_file()
-        and (
-            path.startswith("docs/")
-            or "/" not in path
-        )
+        if path.lower().endswith(".md")
     }
     missing_from_manifest = sorted(expected_docs - set(formal_paths))
     if missing_from_manifest:
@@ -86,6 +114,14 @@ def check_docs() -> list[str]:
             "docs/manifest.yaml: unindexed formal documents: "
             + ", ".join(missing_from_manifest)
         )
+    install = json.loads((REPOSITORY_ROOT / "install.json").read_text(encoding="utf-8"))
+    payload = set(install["components"]["cli"]["files"])
+    required = {p for p in formal_paths if p.startswith("docs/") or "/" not in p}
+    missing = sorted((required | {"docs/manifest.yaml", "feature_manifest.json"}) - payload)
+    if missing:
+        errors.append("install.json: missing offline documentation: " + ", ".join(missing))
+    anchors_by_path: dict[str, set[str]] = {}
+    fragments: list[tuple[str, str, str]] = []
 
     records = {str(record["path"]).replace("\\", "/"): record for record in manifest["documents"]}
     for relative in formal_paths:
@@ -99,8 +135,10 @@ def check_docs() -> list[str]:
             errors.append(f"{relative}: invalid UTF-8 at byte {exc.start}")
             continue
 
+        text = _validate_blocks(relative, text, errors)
+        anchors = [_slug(value) for value in HEADING_RE.findall(text)]
+        anchors_by_path[relative] = set(anchors) | set(ID_RE.findall(text))
         if records[relative].get("role") not in {"release-history", "immutable-history"}:
-            anchors = [_slug(value) for value in HEADING_RE.findall(text)]
             duplicates = sorted(
                 anchor
                 for anchor, count in Counter(anchors).items()
@@ -121,7 +159,7 @@ def check_docs() -> list[str]:
             ):
                 errors.append(f"{relative}: forbidden local/archive link: {raw_target}")
                 continue
-            linked = _target_path(path, raw_target)
+            linked = path if raw_target.startswith("#") else _target_path(path, raw_target)
             if linked is None:
                 continue
             try:
@@ -130,12 +168,18 @@ def check_docs() -> list[str]:
                 errors.append(f"{relative}: link escapes repository: {raw_target}")
                 continue
             canonical = git_paths.get(linked_relative.casefold())
-            if canonical is None and not linked.is_file():
+            if canonical is None or not linked.is_file():
                 errors.append(f"{relative}: missing relative link: {raw_target}")
             elif canonical is not None and canonical != linked_relative:
                 errors.append(
                     f"{relative}: link path case mismatch: {raw_target} -> {canonical}"
                 )
+            elif "#" in raw_target and canonical.lower().endswith(".md"):
+                fragments.append((relative, canonical, unquote(raw_target.partition("#")[2])))
+
+    for source, target, anchor in fragments:
+        if anchor not in anchors_by_path.get(target, set()):
+            errors.append(f"{source}: missing heading: {target}#{anchor}")
 
     for readme_name in ("README.md", "README.zh-CN.md"):
         text = (REPOSITORY_ROOT / readme_name).read_text(encoding="utf-8")
@@ -156,14 +200,6 @@ def check_docs() -> list[str]:
             "docs/architecture/ARCHITECTURE.md: current release version is not architecture"
         )
 
-    for path in sorted((REPOSITORY_ROOT / "adapters").rglob("*.md")):
-        try:
-            path.read_text(encoding="utf-8")
-        except UnicodeDecodeError as exc:
-            errors.append(
-                f"{path.relative_to(REPOSITORY_ROOT).as_posix()}: invalid UTF-8 "
-                f"at byte {exc.start}"
-            )
     return errors
 
 

@@ -82,6 +82,7 @@ def tool_run(
     dry_run: bool = False,
     input_path: str | None = None,
     output_path: str | None = None,
+    parameters: dict[str, Any] | None = None,
 ) -> dict:
     """Prepare a guarded workspace-local tool invocation without unsafe execution."""
     service = _service(cli)
@@ -93,6 +94,7 @@ def tool_run(
             dry_run=dry_run,
             input_path=input_path,
             output_path=output_path,
+            parameters=parameters,
         )
     )
     _log_json(result)

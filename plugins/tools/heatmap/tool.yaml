@@ -1,7 +1,7 @@
 id: "heatmap"
 language: "python"
 name: "Python heatmap"
-description: "Optional Python heatmap visualization tool using seaborn and matplotlib. Generates clustered heatmaps from CSV/TSV data matrices."
+description: "Draw numeric CSV/TSV columns in input order with seaborn and Matplotlib."
 entrypoint: "runner.py"
 dependencies:
   - "pandas"

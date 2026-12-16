@@ -1,33 +1,15 @@
-# Visualization Pitfalls
+# Figure problems and fixes
 
-Use this list during review to identify presentation choices that conceal data,
-overstate precision, or reduce readability.
+| If the plot shows… | Try this instead |
+| --- | --- |
+| A mean bar for a tiny or skewed group | Show the observations and their spread |
+| A box or smoothed density for only a few observations | Use a dot plot |
+| Unlabeled error bars | Define SD, SEM, interval or range and the unit of analysis |
+| Pie angles or 3D perspective | Compare lengths on a common scale |
+| A line across unrelated categories | Use separate points or bars |
+| Rainbow coloring or red–green alone | Use an ordered palette plus distinct markers |
+| Crowded labels or multiple claims | Split panels and review at the final size |
+| Fewer points than expected | Reconcile missing pairs and document exclusions |
+| Significance symbols without context | Name the comparison, test and any adjustment |
 
-## Misleading Summaries
-
-- Mean-only bars for small or skewed samples.
-- Error bars without saying SD, SEM, CI, or range.
-- Boxplots for `n < 3`.
-- Smooth density plots for tiny samples.
-
-## Bad Encodings
-
-- Pie charts for precise comparison.
-- 3D bars or 3D pies.
-- Rainbow/jet/hsv palettes.
-- Lines connecting unordered categories.
-- Red/green-only distinction.
-
-## Layout Problems
-
-- Too many legend items.
-- Rotated labels that still collide.
-- Multiple claims in one cramped figure.
-- Fonts that are readable on screen but not at final publication size.
-
-## Reporting Problems
-
-- Missing sample size.
-- Silent outlier removal.
-- Missing data hidden by `dropna`.
-- Statistical annotation without matching test description.
+[Choose a chart](chart_selection.md) · [Check the export](visual_review.md)

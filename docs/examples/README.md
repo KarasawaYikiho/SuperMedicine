@@ -1,87 +1,39 @@
-# Examples
+# Local examples without a model key
 
-These examples demonstrate supported workflows with placeholder values and
-project-local paths. Never substitute real API keys, patient identifiers,
-private endpoints, or unredacted logs in public commands or issue reports.
+Run these after [installation](../guides/INSTALL.md) in a disposable project. The examples use a workspace named `reading-demo`.
 
-## Create a Workspace
+## Check the workspace
 
-```bash
-supermedicine workspace init --workspace cardiac-study --name "Cardiac Study"
-supermedicine workspace show --workspace cardiac-study
+```sh
+supermedicine workspace init --workspace reading-demo --name "Reading demo"
+supermedicine workspace show --workspace reading-demo
+supermedicine paper list --workspace reading-demo
 ```
 
-## Import Papers
+The paper list should start empty in a new workspace. To populate it, follow the [paper import walkthrough](../guides/getting-started.md).
 
-```bash
-supermedicine paper import ./literature/review.pdf \
-  --workspace cardiac-study \
-  --title "Cardiac Biomarkers Review"
+## Preview a calculation
 
-supermedicine paper list --workspace cardiac-study
-```
-
-## Record a Confirmed Experience
-
-```bash
-supermedicine experience suggest \
-  --workspace cardiac-study \
-  --summary "Use short prompts and record inclusion criteria before extraction."
-
-supermedicine experience add \
-  --workspace cardiac-study \
-  --scope workspace \
-  --title "Extraction prompt note" \
-  --summary "Use short prompts and record inclusion criteria before extraction." \
-  --confirm
-```
-
-## Manage Tools
-
-```bash
+```sh
 supermedicine tool scan --language python
-supermedicine tool add --workspace cardiac-study --select 1
-supermedicine tool list --workspace cardiac-study
+supermedicine tool add --workspace reading-demo --select python/python-data-analysis
+supermedicine tool list --workspace reading-demo
+supermedicine tool run --workspace reading-demo --language python --tool python-data-analysis --tool-kind correlation --columns x1,x2 --dry-run
 ```
 
-## Configure a Provider
+Check the prepared arguments. `tool run` prepares a command; it does **not** execute arbitrary workspace scripts. A reviewed runner invoked directly without input uses demo data. For real work, specify an existing workspace input and a separate output.
 
-```bash
-supermedicine llm add deepseek \
-  --api-format openai \
-  --base-url https://api.deepseek.com/v1 \
-  --api-key-env DEEPSEEK_API_KEY \
-  --model deepseek-chat \
-  --set-current
+## Save a reviewed note
 
-supermedicine llm list
+Preview the summary first. Run the second command only if the note is suitable for storage.
+
+```sh
+supermedicine experience suggest --workspace reading-demo --summary "Record the page beside each excerpt."
+supermedicine experience add --workspace reading-demo --scope workspace --title "Reading notes" --summary "Record the page beside each excerpt." --confirm
 ```
 
-## Run an Experiment Flow
+## Diagnose a problem
 
-```bash
-supermedicine experiment list
-supermedicine experiment start --protocol western_blot_basic --session-id wb-demo
-supermedicine log follow --session-id wb-demo --interval 1 --max-entries 20
-```
+Run `supermedicine diagnose` and `supermedicine log location`. Use `supermedicine log follow --once` for one snapshot. Remove private details before sharing logs.
 
-## Launch the TUI
-
-```bash
-npm ci
-supermedicine tui --dry-run
-supermedicine tui
-```
-
-## Start the Web Surface
-
-```bash
-python -m pip install -e ".[web]"
-supermedicine web
-```
-
-Then open:
-
-```text
-http://127.0.0.1:8000
-```
+[Desktop and OpenTUI](../guides/WEB.md) · [Web API](../api/README.md)

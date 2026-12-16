@@ -48,6 +48,30 @@ test("a failed or empty result preserves the question; the next reply scrolls to
   }
 })
 
+test("chat keeps the question across navigation and delivers to the current view", async () => {
+  const { renderer, mockInput, renderOnce, captureCharFrame } = await createTestRenderer({ width: 100, height: 30 })
+  let complete
+  try {
+    const shell = mountShell(renderer, { onSubmit: () => new Promise(resolve => { complete = resolve }) })
+    await renderOnce()
+    await mockInput.typeText("未完成问题")
+    mockInput.pressEnter()
+    shell.activateRoute("paper")
+    shell.activateRoute("chat")
+    await renderOnce()
+    const input = renderer.root.findDescendantById("prompt-input")
+    expect(input.value).toBe("未完成问题")
+    input.value = "下一条"
+    complete("返回的回答")
+    await Bun.sleep(0)
+    await renderOnce()
+    expect(captureCharFrame()).toContain("返回的回答")
+    expect(input.value).toBe("下一条")
+  } finally {
+    renderer.destroy()
+  }
+})
+
 test("search shows selectable remote candidates and refreshes the visible local list only after import", async () => {
   const { renderer, mockInput, renderOnce, captureCharFrame } = await createTestRenderer({ width: 110, height: 31 })
   const requests = []

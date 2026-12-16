@@ -1,50 +1,20 @@
 # Entrypoints
 
-Use the canonical commands and ownership boundaries below in new
-documentation, packaging logic, and tests. Compatibility wrappers remain only
-where an existing public or release contract requires them.
+## Interactive and scripted use
 
-## User Commands
+| Goal | Command | Implementation |
+| --- | --- | --- |
+| Explore commands | `supermedicine --help` or `python -m cli` | `cli/__main__.py` → parser, facade and command modules |
+| Check readiness | `supermedicine status`, `supermedicine diagnose` | Shared runtime and diagnostic services |
+| Check the terminal launcher | `supermedicine tui --dry-run` | `core/tui/app.py` |
+| Render the terminal | `supermedicine tui` | `core/tui/opentui_runtime.mjs` and TypeScript renderer |
+| Start the local server | `supermedicine web` | `core/web/server.py`, routes and frontend |
+| Start the desktop window | `supermedicine-gui` or `python -m desktop` | `desktop/__main__.py` |
 
-| Task | Command |
-| --- | --- |
-| Help | `supermedicine --help` |
-| Status | `supermedicine status` |
-| Diagnostics | `supermedicine diagnose` |
-| TUI dry run | `supermedicine tui --dry-run` |
-| TUI launch | `supermedicine tui` |
-| Web launch | `supermedicine web` |
-| Tests | `python -m pytest tests/ -v` |
+## Distribution wrappers
 
-Console script:
+- `pyproject.toml` declares console scripts. Keep `cli_entry.py`, `gui_entry.py` and `gui_standalone.py` compatible with packaged launchers.
+- `install.py` delegates to the source installer. `installer/gui_installer.py` is the frozen installer entry. Both consume `install.json`.
+- `uninstall_entry.py --dry-run` previews Python removal. The Windows installer offers a separate, component-only removal path.
 
-```text
-supermedicine = "cli.__main__:main"
-```
-
-## Python Entrypoint Files
-
-| File | Role |
-| --- | --- |
-| `cli/__main__.py` | Console-script and `python -m cli` target. |
-| `cli/facade.py` | CLI application facade. |
-| `cli_entry.py` | Compatibility wrapper retained for packaged launchers. |
-| `cli/parser.py` | Argument parser and dispatch. |
-| `install.py` | Compatibility installer entry. |
-| `install_entry.py` | Installer implementation entry. |
-| `uninstall_entry.py` | Uninstaller entry. |
-| `desktop/__main__.py` | Desktop package and `python -m desktop` target. |
-| `gui_entry.py` | Compatibility wrapper retained for packaged launchers. |
-| `gui_standalone.py` | Standalone GUI executable source. |
-
-## Runtime Surfaces
-
-| Surface | Primary files |
-| --- | --- |
-| CLI | `cli/__main__.py`, `cli/parser.py`, `cli/facade.py`, `cli/commands/` |
-| Kernel | `core/kernel/` |
-| TUI | `core/tui/app.py`, `core/tui/opentui_runtime.mjs` |
-| Web | `core/web/server.py`, `core/web/frontend/` |
-| Installer | `install_entry.py`, `installer/`, `setup.py`, `scripts/ci/` |
-
-New entrypoint names need a reason, packaging coverage, and an owner file.
+When adding an option, test the parser, service call, returned error and corresponding packaged entry. [Installation details](../guides/INSTALL.md)

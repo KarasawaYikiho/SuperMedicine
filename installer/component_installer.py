@@ -95,6 +95,8 @@ def load_components(config_path: str | os.PathLike[str]) -> dict[str, ComponentD
     with open(path, encoding="utf-8") as fh:
         data: dict[str, Any] = json.load(fh)
 
+    if not isinstance(data, dict):
+        raise ComponentError("组件清单必须是 JSON 对象。")
     raw_components = data.get("components")
     if not isinstance(raw_components, dict):
         raise KeyError(f"配置文件缺少 'components' 字段: {path}")
@@ -111,22 +113,28 @@ def load_components(config_path: str | os.PathLike[str]) -> dict[str, ComponentD
             raise ComponentError(f"组件键名 '{name}' 与内部 name '{comp_name}' 不一致")
 
         description = str(entry.get("description", ""))
-        required = bool(entry.get("required", False))
-        default = bool(entry.get("default", False))
+        required = entry.get("required", False)
+        default = entry.get("default", False)
+        if not isinstance(required, bool) or not isinstance(default, bool):
+            raise ComponentError(f"组件 '{name}' 的 required 和 default 必须是布尔值")
 
         raw_files = entry.get("files", [])
         if not isinstance(raw_files, list):
             raise ComponentError(
                 f"组件 '{name}' 的 files 必须是列表，实际类型: {type(raw_files).__name__}"
             )
-        files = tuple(str(f) for f in raw_files)
+        if not all(isinstance(f, str) and f.strip() for f in raw_files):
+            raise ComponentError(f"组件 '{name}' 的文件路径必须是非空字符串")
+        files = tuple(raw_files)
 
         raw_deps = entry.get("dependencies", [])
         if not isinstance(raw_deps, list):
             raise ComponentError(
                 f"组件 '{name}' 的 dependencies 必须是列表，实际类型: {type(raw_deps).__name__}"
             )
-        dependencies = tuple(str(d) for d in raw_deps)
+        if not all(isinstance(d, str) and d.strip() for d in raw_deps):
+            raise ComponentError(f"组件 '{name}' 的依赖必须是非空字符串")
+        dependencies = tuple(raw_deps)
 
         components[name] = ComponentDef(
             name=comp_name,
@@ -366,6 +374,20 @@ def get_component_files(
 # ---------------------------------------------------------------------------
 
 
+def _same_payload(source: Path, target: Path) -> bool:
+    """Skip unchanged upgrades without trusting timestamps or caching file data."""
+    left, right = source.stat(), target.stat()
+    if left.st_size != right.st_size or left.st_mode != right.st_mode:
+        return False
+    with source.open("rb") as a, target.open("rb") as b:
+        while True:
+            block = a.read(256 * 1024)
+            if block != b.read(256 * 1024):
+                return False
+            if not block:
+                return True
+
+
 def install_components(
     components: dict[str, ComponentDef],
     selected: list[str],
@@ -468,21 +490,31 @@ def install_components(
     copied = 0
     target_dir.mkdir(parents=True, exist_ok=True)
     changes: list[tuple[Path, Path | None]] = []
-    with tempfile.TemporaryDirectory(prefix=".sm-install-", dir=target_dir) as stage:
+    stage = Path(tempfile.mkdtemp(prefix=".sm-install-", dir=target_dir))
+    retain_backups = False
+    try:
         try:
             for source, relative in files:
                 target = checked_target(target_dir, relative)
+                if target.is_file():
+                    if not overwrite or (owned is not None and relative.as_posix() not in owned):
+                        raise ComponentError(f"Unmanaged file already exists: {relative}")
+                    if _same_payload(source, target):
+                        continue
                 target.parent.mkdir(parents=True, exist_ok=True)
-                temporary = Path(stage) / "next"
+                temporary = stage / "next"
                 shutil.copy2(source, temporary)
                 backup = None
                 if target.is_file():
-                    backup = Path(stage) / str(copied)
+                    backup = stage / "backup" / relative
+                    backup.parent.mkdir(parents=True, exist_ok=True)
                     os.replace(target, backup)
                 changes.append((target, backup))
                 os.replace(temporary, target)
                 copied += 1
             result["payload_files"] = [rel.as_posix() for _, rel in files]
+            result["changed_count"] = copied
+            result["unchanged_count"] = len(files) - copied
             result.update(
                 {
                     "status": "copied",
@@ -493,14 +525,23 @@ def install_components(
                 on_copied(result)
         except BaseException:
             for target, backup in reversed(changes):
-                if backup is None:
-                    target.unlink(missing_ok=True)
-                else:
-                    os.replace(backup, target)
+                try:
+                    if backup is None:
+                        target.unlink(missing_ok=True)
+                    else:
+                        os.replace(backup, target)
+                except OSError:
+                    # A locked destination must not lose the only old copy
+                    # or prevent the remaining files from being restored.
+                    retain_backups = True
+                    logger.exception("回滚失败，备份目录保留在 %s", stage)
             logger.error(
                 "组件安装失败: target=%s copied=%d/%d", target_dir, copied, len(files)
             )
             raise
+    finally:
+        if not retain_backups:
+            shutil.rmtree(stage, ignore_errors=True)
 
     logger.info(
         "组件安装完成: target=%s files=%d components=%s",

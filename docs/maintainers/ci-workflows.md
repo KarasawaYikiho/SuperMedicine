@@ -1,35 +1,21 @@
-# CI Workflows
+# Reading CI results
 
-This reference defines workflow ownership, stable required-check names, and the
-permission boundary for publication.
+Check the run's **commit SHA**, not just the branch name. The stable summaries for branch protection are `CI / Required Gate` and `OpenTUI / Required Gate`.
 
-## Required Checks
+| Workflow | What a green run establishes |
+| --- | --- |
+| `ci.yml` | Applicable documentation, Python, platform and clean Wheel checks passed |
+| `opentui.yml` | Applicable Bun/OpenTUI smoke and renderer checks passed on Linux and Windows |
+| `package-smoke.yml` | Selected Windows packaging checks passed without publishing |
+| `nightly.yml` | Scheduled compatibility matrix across three OS families and Python 3.10–3.13 |
+| `release.yml` | Version and source identity, release tests and artifact verification; publication only on an eligible tag |
 
-Branch protection should depend on the stable `CI / Required Gate` and
-`OpenTUI / Required Gate` summaries. Internal matrices may evolve without
-changing those public check names.
+A path-filtered summary can report a successful no-op. Inspect jobs before claiming that a particular matrix or binary ran. Reuse a running check for the same revision rather than pushing empty commits.
 
-## Workflow Ownership
+## Release triggers
 
-| Workflow | Responsibility |
-|---|---|
-| `ci.yml` | Docs, static analysis, Python versions, platform smoke, Wheel smoke |
-| `opentui.yml` | Real Bun/OpenTUI runtime smoke on Linux and Windows |
-| `package-smoke.yml` | Non-publishing Windows source, executable, and archive smoke |
-| `release.yml` | Explicit versioned release build, artifact verification, immutable publication |
-| `nightly.yml` | Full 3-OS by Python 3.10-3.13 compatibility matrix |
+- Successful `master` CI from a push: verify that run's source SHA without publishing.
+- Manual dispatch: validation by default. Publishing requires an existing matching Beta tag and an explicit non-dry run.
+- New Beta tag: validate tag, version and commit before building. Do not force-update an existing tag.
 
-Reusable workflows contain setup, test, and build orchestration only. Routine
-CI on `master` validates changes without updating public releases. Publication
-requires an explicit version tag and verifies the exact tagged source.
-
-## Security and Cost Controls
-
-All workflows default to `contents: read`, use explicit timeouts, and cancel
-replaceable PR runs. Only publication receives write permission. A retry for
-the same release may verify matching assets, but must not move the tag or
-overwrite different archive/checksum bytes. Use distinct identifiers for
-development builds. Clean-install smoke runs outside the source checkout.
-
-Path-conditional required workflows must still start and return an explicit
-successful no-op when their expensive work is irrelevant.
+Keep reusable workflows read-only, bound their runtimes and isolate clean-install tests. [Artifact handoff and publication](../architecture/release-architecture.md)

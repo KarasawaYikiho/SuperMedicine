@@ -562,6 +562,11 @@ def _add_tool_commands(subparsers):
     tool_run_parser.add_argument(
         "--output", type=str, default=None, help="工作区内输出路径"
     )
+    tool_run_parser.add_argument("--tool-kind", help="数据分析动作，例如 correlation")
+    tool_run_parser.add_argument("--columns", help="分析列名，使用英文逗号分隔")
+    tool_run_parser.add_argument("--n-components", type=int, help="UMAP 输出维数")
+    tool_run_parser.add_argument("--n-neighbors", type=int, help="UMAP 邻居数")
+    tool_run_parser.add_argument("--seed", type=int, help="UMAP 随机种子")
 
     return {"tool": tool_parser, "tool-add": tool_add_parser}
 
@@ -1136,6 +1141,11 @@ def _dispatch_tool_command(args, cli, parsers) -> bool:
                 dry_run=args.dry_run,
                 input_path=args.input,
                 output_path=args.output,
+                parameters={
+                    key: getattr(args, key)
+                    for key in ("tool_kind", "columns", "n_components", "n_neighbors", "seed")
+                    if getattr(args, key) is not None
+                },
             ),
         },
         parsers["tool-add"] if args.tool_command == "add" else parsers["tool"],

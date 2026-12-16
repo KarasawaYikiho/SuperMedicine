@@ -25,6 +25,7 @@ from core.experiment_protocols import (
     save_experiment_config,
 )
 from core.logs.session import ApplicationEventLogAdapter
+from core.operation_guard import DangerousOperationDenied
 from permission.redaction import redact_sensitive
 from core.serialization import json_ready
 from core.workspace import InvalidWorkspaceId, WorkspaceError, WorkspaceNotFoundError
@@ -437,6 +438,7 @@ class ExperimentToolService:
         dry_run: bool = False,
         input_path: str | None = None,
         output_path: str | None = None,
+        parameters: dict[str, Any] | None = None,
         request_id: str | None = None,
     ) -> ServiceResult[dict[str, Any]]:
         return self._tool_call(
@@ -449,6 +451,8 @@ class ExperimentToolService:
                 dry_run=dry_run,
                 input_path=input_path,
                 output_path=output_path,
+                parameters=parameters,
+                policies_dir=self.data_root / "policies",
             ).to_dict(),
             workspace_id=workspace_id,
             tool_id=tool_id,
@@ -752,6 +756,11 @@ class ExperimentToolService:
         try:
             return ServiceResult.success(
                 action(), request_id=request_id, meta=self._meta(operation)
+            )
+        except DangerousOperationDenied:
+            return ServiceResult.failure(
+                "permission_denied", "Tool operation denied by policy",
+                request_id=request_id, details=details, meta=self._meta(operation),
             )
         except (WorkspaceToolError, WorkspaceError, OSError) as exc:
             return ServiceResult.failure(

@@ -84,6 +84,7 @@ def service_data(result: ServiceResult[Any]) -> Any:
         "invalid_tool_manifest": 422,
         "invalid_tool_candidate": 422,
         "tool_not_found": 404,
+        "tool_error": 422,
         "experiment_error": 400,
         "experiment_session_not_found": 404,
         "experience_error": 400,

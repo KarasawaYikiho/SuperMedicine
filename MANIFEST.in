@@ -22,7 +22,6 @@ prune .mypy_cache
 prune build
 prune dist
 prune Docs
-prune docs
 prune Architecture
 global-exclude *.py[cod]
 global-exclude __pycache__

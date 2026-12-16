@@ -1,90 +1,45 @@
-# Quality Gates
+# Quality checks
 
-Select the smallest gate that proves the change during development, then run
-the complete applicable gate before release or a broad refactor. A historical
-pass result is never evidence for the current tree.
+Use focused tests while editing. For a broad change, run the full applicable checks on the revision you intend to ship. Start with the [development environment](../../CONTRIBUTING.md).
 
-## Documentation Gate
+## Select a regression test
 
-```powershell
-python scripts\maintainers\check_docs.py
-python scripts\maintainers\sync_release_metadata.py --check
-python -m pytest tests/test_docs_contract.py -q
-```
+| Area | Tests |
+| --- | --- |
+| Documentation and distribution | `tests/test_docs_contract.py`, `tests/test_repository_policy.py`, `tests/test_release.py` |
+| Shared runtime | `tests/test_architecture.py`, `tests/test_feature_manifest.py`, `tests/test_runtime_capabilities.py` |
+| Evidence | `tests/test_research_workflow.py`, `tests/test_retrieval_integrity.py` |
+| Web | `tests/test_web_artifacts.py`, `tests/test_web_security.py` |
+| Installation | `tests/test_install_payload.py`, `tests/test_runtime_paths.py` |
 
-## Repository Hygiene and Release Docs
+Use a synthetic text-bearing PDF and a second, empty workspace. Check the cited page, missing evidence and error display. A fixture model verifies data flow, not scientific accuracy.
 
-```powershell
-python -m pytest tests/test_repository_policy.py tests/test_release.py -q
-```
+## Source gate
 
-## Python Gate
-
-```powershell
-python -m pip install -e ".[dev]"
+```sh
+python scripts/maintainers/check_docs.py
+python scripts/maintainers/sync_release_metadata.py --check
 python -m ruff check --select=E,F,W --ignore=E501 .
 python -m mypy core permission cli plugins agents adapters installer
-python -m pytest tests/ -q --tb=short
+python -m pytest tests -q --tb=short
+git diff --check
 ```
 
-## Architecture and Capability Contract
+## Terminal gate
 
-```powershell
-python -m pytest tests/test_architecture.py tests/test_feature_manifest.py tests/test_runtime_capabilities.py -q
-```
+With Bun available, exercise the real renderer. Python mocks and `tui --dry-run` alone cannot verify keyboard, mouse or cleanup behavior.
 
-Feature IDs may be added but baseline IDs may not be removed. These tests protect
-stable boundaries and runtime behavior without fixing private filenames, file
-counts, function counts, or line counts.
-
-## Optional Web Gate
-
-```powershell
-python -m pip install -e ".[dev,web]"
-python -m pytest tests/test_web_artifacts.py tests/test_web_security.py -q
-```
-
-## Optional OpenTUI Gate
-
-```powershell
+```sh
 npm ci
 npm run opentui:smoke
 npm run opentui:test:all
 ```
 
-Python subprocess-mock tests do not prove the JavaScript runtime can launch.
-Keep at least one real OpenTUI smoke check when changing TUI release behavior.
+## Distribution gate
 
-## Packaging Gate
+1. In a clean checkout, run `python -m build`. This should build the Wheel from the sdist.
+2. Run `python -m pip install path/to/file.whl --target path/to/empty-target` with actual paths. Include dependencies.
+3. Run `python scripts/ci/smoke_wheel_install.py path/to/empty-target`. Check that imports and commands work outside the source tree.
+4. On Windows, verify the [three binaries and ZIP](../architecture/release-architecture.md). Install twice in a disposable directory, launch from a different directory and verify normal removal preserves user files.
 
-Run the final release commands and clean-install the built Wheel before release
-claims. Test the installed artifact from a separate working directory:
-
-```powershell
-python -m pytest -q
-python -m mypy core permission cli plugins agents adapters installer
-python -m ruff check --select=E,F,W --ignore=E501 .
-python -m build
-npm run opentui:smoke
-python -m pip install <wheel> --target <clean-target>
-python scripts/ci/smoke_wheel_install.py <clean-target>
-```
-
-The application EXE must pass `tui --dry-run`; GUI and Installer EXEs must pass
-`--self-test`. For publication, the tag must already point to the verified
-commit. An already published release is a no-op only when its assets match;
-otherwise stop. Never move a version tag or overwrite a published asset.
-
-## Evidence Workflow Gate
-
-Use a synthetic one-page, text-bearing PDF in an isolated workspace. Verify
-import status, page-numbered evidence in the answer, full text and error
-visibility, and that a second workspace with no sources reports insufficient
-evidence. A fixture model can verify the wiring, not scientific accuracy.
-
-```powershell
-python -m pytest tests/test_research_workflow.py -q
-```
-
-Generated wheels, build output, caches, and payload stages should stay outside
-the tracked checkout or under ignored paths.
+Record the commit, platform, failed or skipped checks and what remains untested. Keep all generated files out of Git.

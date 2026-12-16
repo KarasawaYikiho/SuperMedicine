@@ -3,18 +3,17 @@
 from __future__ import annotations
 
 import json
-import math
 import re
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from hashlib import sha256
-from heapq import nlargest
 from pathlib import Path
 from typing import Any
 
 from permission.redaction import redact_sensitive
-from plugins.rag.storage import atomic_json_write, exclusive_writer, read_snapshot
+from plugins.rag.ranking import decode_documents, search_snapshot
+from plugins.rag.storage import atomic_json_write, exclusive_writer, read_snapshot, read_snapshot_bytes
 
 
 @dataclass(frozen=True)
@@ -192,7 +191,7 @@ class LocalRAGProvider(RAGProvider):
         # Startup probes validate eagerly. Immediate queries and locked updates
         # validate their own fresh snapshot and need not parse the index twice.
         if validate_on_open:
-            self._load_index()
+            search_snapshot(self._index_file)
 
     def _load_index(self) -> list[dict[str, Any]]:
         return self._read_index(self._index_file)
@@ -204,28 +203,15 @@ class LocalRAGProvider(RAGProvider):
         index = storage_dir / "documents.json"
         if index.resolve().parent != storage_dir.resolve():
             raise ValueError("Local RAG index must remain inside its storage directory")
-        LocalRAGProvider._read_index(index)
+        search_snapshot(index)
 
     @staticmethod
     def _read_index(index: Path) -> list[dict[str, Any]]:
         try:
-            documents = json.loads(read_snapshot(index))
+            # Writers always decode an independent mutable copy.
+            return decode_documents(read_snapshot_bytes(index))
         except FileNotFoundError:
             return []
-        if not isinstance(documents, list) or any(
-            not isinstance(doc, dict)
-            or not isinstance(doc.get("text"), str)
-            or not isinstance(doc.get("metadata", {}), dict)
-            or not isinstance(doc.get("tokens"), list)
-            or not all(isinstance(token, str) for token in doc["tokens"])
-            for doc in documents
-        ):
-            raise ValueError("Malformed local RAG document index")
-        # Legacy BM25 snapshots included terminal punctuation in Latin terms.
-        # Normalize them in memory as well as newly tokenized text.
-        for doc in documents:
-            doc["tokens"] = [token.rstrip(".") for token in doc["tokens"]]
-        return documents
 
     def _record(
         self, document_id: str, chunk_number: int, text: str, metadata: dict[str, Any]
@@ -276,10 +262,11 @@ class LocalRAGProvider(RAGProvider):
                 chunks.add(str(record["metadata"]["chunk_id"]))
                 counts[source] += 1
             if len(documents) != original_size:
-                atomic_json_write(self._index_file, documents)
+                atomic_json_write(self._index_file, documents, compact=True)
 
     def refresh_citation(
-        self, document_id: str, *, title: str, doi: str | None, pmid: str | None
+        self, document_id: str, *, title: str, doi: str | None, pmid: str | None,
+        chunk_settings: tuple[int, int] | None = None,
     ) -> bool:
         """Synchronize bibliographic edits without re-parsing or re-chunking."""
         with exclusive_writer(self._lock_file):
@@ -292,6 +279,11 @@ class LocalRAGProvider(RAGProvider):
                 metadata = doc.get("metadata", {})
                 if metadata.get("document_id") != document_id:
                     continue
+                if chunk_settings is not None and (
+                    (metadata.get("chunk_size"), metadata.get("chunk_overlap")) != chunk_settings
+                    or sha256(doc["text"].encode("utf-8")).hexdigest() != doc.get("content_hash")
+                ):
+                    return False
                 count += 1
                 chunk_ids.add(str(metadata.get("chunk_id", "")))
                 expected_counts.add(metadata.get("chunk_count", 0))
@@ -300,7 +292,7 @@ class LocalRAGProvider(RAGProvider):
                         metadata[key] = value
                         changed = True
             if changed:
-                atomic_json_write(self._index_file, documents)
+                atomic_json_write(self._index_file, documents, compact=True)
             # Missing legacy counts trigger a one-time rebuild on reimport.
             # A single surviving chunk cannot stand in for the complete paper.
             return (
@@ -334,7 +326,7 @@ class LocalRAGProvider(RAGProvider):
             ]
             removed = len(documents) - len(remaining)
             if records or removed:
-                atomic_json_write(self._index_file, remaining + records)
+                atomic_json_write(self._index_file, remaining + records, compact=True)
             return removed
 
     def query(
@@ -343,7 +335,8 @@ class LocalRAGProvider(RAGProvider):
         """查询"""
         if type(top_k) is not int or top_k < 1:
             raise ValueError("top_k must be a positive integer")
-        documents = self._load_index()
+        snapshot = search_snapshot(self._index_file)
+        documents = snapshot.documents
         if not documents:
             return make_rag_result(
                 [],
@@ -356,27 +349,7 @@ class LocalRAGProvider(RAGProvider):
                 },
             )
 
-        # Compute each term's document frequency once per snapshot, not once
-        # per document: this keeps lexical ranking linear in the corpus size.
-        query_terms = set(self._tokenize(query))
-        frequencies: Counter[str] = Counter()
-        total_length = 0
-        for doc in documents:
-            frequencies.update(query_terms.intersection(doc["tokens"]))
-            total_length += len(doc["tokens"])
-        weights = {
-            term: math.log(1 + (len(documents) - count + 0.5) / (count + 0.5))
-            for term, count in frequencies.items()
-        }
-        average_length = total_length / len(documents)
-        # Stable ties follow document order. Do not allocate a score tuple or
-        # token histogram for documents that cannot contribute a hit.
-        scores = (
-            (self._bm25_score(weights, doc["tokens"], average_length), doc)
-            for doc in documents
-            if not query_terms.isdisjoint(doc["tokens"])
-        )
-        top_results = nlargest(top_k, scores, key=lambda item: item[0]) if weights else []
+        top_results = snapshot.rank(set(self._tokenize(query)), top_k)
 
         items = []
         for score, doc in top_results:
@@ -458,7 +431,7 @@ class LocalRAGProvider(RAGProvider):
         """Tokenize Latin medical terms and CJK text without character-only noise."""
         tokens: list[str] = []
         for part in re.findall(r"[a-z0-9][a-z0-9._-]*|[\u3400-\u9fff]+", text.lower()):
-            if re.fullmatch(r"[\u3400-\u9fff]+", part):
+            if not part.isascii():
                 tokens.extend(
                     part[index : index + 2]
                     for index in range(max(len(part) - 1, 1))
@@ -466,19 +439,6 @@ class LocalRAGProvider(RAGProvider):
             else:
                 tokens.append(part.rstrip("."))
         return tokens
-
-    @staticmethod
-    def _bm25_score(
-        weights: dict[str, float], document_tokens: list[str], average_length: float
-    ) -> float:
-        """Return the BM25 score with precomputed inverse document frequencies."""
-        frequencies = Counter(document_tokens)
-        k1, b = 1.5, 0.75
-        norm = k1 * (1 - b + b * len(document_tokens) / max(average_length, 1.0))
-        return sum(
-            weight * (frequencies[term] * (k1 + 1)) / (frequencies[term] + norm)
-            for term, weight in weights.items()
-        )
 
 
 class MockExternalVectorStoreProvider(RAGProvider):

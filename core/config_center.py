@@ -121,6 +121,7 @@ DEFAULT_RAG_CONFIG: dict[str, Any] = {
     "min_score": 0.05,
     "external_provider": "pubmed",
     "external_fallback": "local_only",
+    "timeout_seconds": 10.0,
     "chunk_size": 1200,
     "chunk_overlap": 150,
     "max_context_chars": 12000,
@@ -325,7 +326,23 @@ class ConfigCenter:
 
     def validated_rag_config(self) -> dict[str, Any]:
         """Share numeric limits between status checks, indexing and retrieval."""
+        if not isinstance(self.get("rag", {}), dict):
+            raise ValueError("rag must be a mapping")
         settings = self.get_rag_config()
+        for key, choices in (
+            ("provider", {"local", "hybrid", "pubmed"}),
+            ("local_backend", {"lexical", "bm25"}),
+            ("external_provider", {"pubmed"}),
+            ("external_fallback", {"local_only", "error"}),
+        ):
+            value = str(settings[key]).strip().lower()
+            if value not in choices:
+                raise ValueError(f"Unsupported rag.{key}")
+            settings[key] = value
+        timeout = float(str(settings["timeout_seconds"]))
+        if not 1 <= timeout <= 120:
+            raise ValueError("rag.timeout_seconds must be between 1 and 120")
+        settings["timeout_seconds"] = timeout
         for key in ("top_k", "max_context_chars", "chunk_size", "chunk_overlap"):
             settings[key] = int(str(settings[key]))
         minimum = float(str(settings["min_score"]))

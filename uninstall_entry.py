@@ -16,6 +16,7 @@ import os
 import shutil
 import subprocess
 import sys
+from tempfile import NamedTemporaryFile
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -159,6 +160,12 @@ def _iter_component_file_paths(
             if not isinstance(entry, str) or not entry.strip():
                 continue
             yield entry
+        # These files are added dynamically when the staged payload includes
+        # both Windows binaries. The inventory still has to own each file.
+        if name == "gui":
+            yield "SuperMedicineGUI.exe"
+        elif name == "cli":
+            yield "dist/SuperMedicine.exe"
 
 
 def _iter_string_values(value: Any) -> Iterable[str]:
@@ -240,9 +247,18 @@ def _payload_paths(
         _resolve_candidate(project_dir, entry)
         for entry in _iter_component_file_paths(definitions, requested)
     ]
+    other_trees = [
+        _resolve_candidate(project_dir, entry)
+        for entry in _iter_component_file_paths(definitions, [name for name in installed if name not in requested and isinstance(name, str)])
+        if entry.endswith("/")
+    ]
     for raw_path in inventory:
         path = _resolve_candidate(project_dir, raw_path)
-        if any(path.is_relative_to(selector) for selector in selectors):
+        if any(
+            path.is_relative_to(selector)
+            and not any(folder.is_relative_to(selector) and path.is_relative_to(folder) for folder in other_trees)
+            for selector in selectors
+        ):
             yield raw_path
 
 
@@ -580,6 +596,36 @@ def _cleanup_registry_keys(
     return cleaned, residuals
 
 
+def _retire_payload_paths(project: Path, removed: list[str]) -> None:
+    """Do not reclaim a user's replacement files on a later uninstall/update."""
+    if not removed:
+        return
+    record = _load_install_record(project)
+    if record.get("name") != PROJECT_MARKER:
+        return
+    removed_paths = {Path(name) for name in removed}
+    changed = False
+    for source in (record, record.get("artifacts")):
+        if not isinstance(source, dict) or not isinstance(source.get("payload_files"), list):
+            continue
+        prior = source["payload_files"]
+        remaining = [p for p in prior if not isinstance(p, str) or Path(p) not in removed_paths]
+        if remaining != prior:
+            source["payload_files"] = remaining
+            changed = True
+    if changed:
+        # The installed Python modules may already have been removed.
+        path = project / INSTALL_RECORD
+        temporary = NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False)
+        try:
+            with temporary:
+                json.dump(record, temporary, ensure_ascii=False, indent=2, sort_keys=True)
+                temporary.write("\n")
+            os.replace(temporary.name, path)
+        finally:
+            Path(temporary.name).unlink(missing_ok=True)
+
+
 def uninstall(
     project_dir: Path,
     *,
@@ -611,6 +657,11 @@ def uninstall(
         for candidate in candidates
         if candidate.path.exists() or candidate.path.is_symlink()
     ]
+    # Component removal relies on the manifest to select inventoried files.
+    # Keep it until the end in case an executable is still open on Windows.
+    manifest_path = project_dir / INSTALL_MANIFEST
+    if components is not None:
+        existing.sort(key=lambda item: item.path == manifest_path)
 
     if not dry_run and not yes and not (force and preserve_user_data):
         marker = PROJECT_MARKER if preserve_user_data else PURGE_MARKER
@@ -652,6 +703,9 @@ def uninstall(
         relative = _safe_display(candidate.path, project_dir)
         planned.append({"path": relative, "reason": candidate.reason})
         if not dry_run:
+            if components is not None and candidate.path == manifest_path and residuals:
+                skipped.append("manifest-retained-for-retry")
+                continue
             try:
                 logger.info(
                     "Uninstall stage=remove path=%s reason=%s",
@@ -674,6 +728,12 @@ def uninstall(
                     redact_sensitive(str(exc)),
                 )
                 residuals.append(_residual("file", relative, str(exc)))
+
+    if preserve_user_data and removed:
+        try:
+            _retire_payload_paths(project_dir, removed)
+        except OSError as exc:
+            residuals.append(_residual("file", INSTALL_RECORD, str(exc)))
 
     environment_cleaned, environment_residuals = _cleanup_process_environment(
         record, dry_run=dry_run

@@ -237,6 +237,20 @@ def test_windows_gui_default_can_be_overridden(tmp_path):
     assert paths.data_root == override.resolve() / ".supermedicine"
 
 
+def test_installed_cli_and_gui_share_a_custom_install_without_inheriting_other_projects(tmp_path):
+    root = tmp_path / "Custom directory"
+    record = root / ".supermedicine/install-record.json"
+    record.parent.mkdir(parents=True)
+    record.write_text(json.dumps({"install_dir": str(root)}), encoding="utf-8")
+    options = dict(frozen=True, platform="win32", environ={"LOCALAPPDATA": str(tmp_path)})
+    cli = root / "dist/SuperMedicine.exe"
+    assert RuntimePaths.resolve(executable=cli, **options).project_root == root
+    assert RuntimePaths.resolve(executable=root / "SuperMedicineGUI.exe", **options).project_root == root
+    for invalid in (b"\xff", json.dumps({"install_dir": str(tmp_path)}).encode()):
+        record.write_bytes(invalid)
+        assert RuntimePaths.resolve(executable=cli, **options).project_root == tmp_path / "SuperMedicine"
+
+
 def test_windows_gui_without_localappdata_uses_user_profile_fallback(tmp_path):
     profile = tmp_path / "Windows User"
 

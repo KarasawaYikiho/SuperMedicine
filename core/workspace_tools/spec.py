@@ -6,6 +6,8 @@ and the builder function that produces LLM chat context for tool creation.
 
 from __future__ import annotations
 
+from collections.abc import Iterator, Mapping
+from pathlib import Path
 from typing import Any
 
 import yaml
@@ -85,158 +87,36 @@ def build_tool_authoring_llm_context() -> dict[str, Any]:
     return dict(TOOL_AUTHORING_SPEC)
 
 
-def _manifest_text(
-    tool_id: str,
-    language: ToolLanguage,
-    name: str,
-    description: str,
-    entrypoint: str,
-    dependencies: list[str],
-) -> str:
-    return yaml.safe_dump(
-        {
-            "id": tool_id,
-            "language": language,
-            "name": name,
-            "description": description,
-            "entrypoint": entrypoint,
-            "dependencies": dependencies,
-            "inputs": [
-                {
-                    "name": "input",
-                    "description": "Input matrix/table path",
-                    "required": False,
-                }
-            ],
-            "outputs": [
-                {
-                    "name": "output",
-                    "description": "Output artifact path",
-                    "required": False,
-                }
-            ],
-            "version": "1.0.0",
-        },
-        sort_keys=False,
-        allow_unicode=True,
-    )
+class _BuiltinTemplates(Mapping[tuple[ToolLanguage, str], dict[str, str]]):
+    """Materialize the shipped tools on demand, not a second set of placeholders."""
+
+    _sources: dict[tuple[ToolLanguage, str], str] = {
+        ("python", "heatmap"): "heatmap",
+        ("python", "umap"): "umap",
+        ("r", "heatmap"): "r_heatmap",
+        ("r", "umap"): "r_umap",
+    }
+
+    def __iter__(self) -> Iterator[tuple[ToolLanguage, str]]:
+        return iter(self._sources)
+
+    def __len__(self) -> int:
+        return len(self._sources)
+
+    def __contains__(self, key: object) -> bool:
+        return key in self._sources
+
+    def __getitem__(self, key: tuple[ToolLanguage, str]) -> dict[str, str]:
+        root = Path(__file__).resolve().parents[2] / "plugins" / "tools" / self._sources[key]
+        manifest = yaml.safe_load((root / MANIFEST_FILE).read_text(encoding="utf-8"))
+        # Keep the historical short R IDs for existing add_builtin_tool callers.
+        manifest["id"] = key[1]
+        runner = "runner.py" if key[0] == "python" else "runner.R"
+        return {
+            MANIFEST_FILE: yaml.safe_dump(manifest, sort_keys=False, allow_unicode=True),
+            "README.md": (root / "README.md").read_text(encoding="utf-8"),
+            runner: (root / runner).read_text(encoding="utf-8"),
+        }
 
 
-PYTHON_RUNNER = '''#!/usr/bin/env python3
-"""Workspace-local optional Python visualization runner."""
-from __future__ import annotations
-
-import argparse
-import importlib.util
-import sys
-
-
-def missing(packages: list[str]) -> list[str]:
-    return [package for package in packages if importlib.util.find_spec(package) is None]
-
-
-def main() -> int:
-    parser = argparse.ArgumentParser(description="Optional SuperMedicine Python workspace tool")
-    parser.add_argument("--input", default=None)
-    parser.add_argument("--output", default=None)
-    parser.add_argument("--check-deps", action="store_true")
-    parser.add_argument("--tool-kind", default="visualization")
-    args = parser.parse_args()
-    required = ["pandas", "matplotlib", "seaborn"]
-    if args.tool_kind == "umap":
-        required.append("umap")
-    unavailable = missing(required)
-    if unavailable:
-        print("Missing optional Python dependencies: " + ", ".join(unavailable))
-        print("Install them in your workspace environment before running this tool.")
-        return 2
-    if args.check_deps:
-        print("All optional Python dependencies are available.")
-        return 0
-    print("Dependencies are available; implement project-specific data loading before execution.")
-    print(f"input={args.input!r} output={args.output!r}")
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
-'''
-
-R_RUNNER = """#!/usr/bin/env Rscript
-args <- commandArgs(trailingOnly = TRUE)
-tool_kind <- "visualization"
-if ("--tool-kind" %in% args) {
-  idx <- match("--tool-kind", args)
-  if (!is.na(idx) && length(args) >= idx + 1) tool_kind <- args[[idx + 1]]
-}
-required <- c("ggplot2", "readr")
-if (tool_kind == "heatmap") required <- c(required, "pheatmap")
-if (tool_kind == "umap") required <- c(required, "umap")
-missing <- required[!vapply(required, requireNamespace, quietly = TRUE, FUN.VALUE = logical(1))]
-if (length(missing) > 0) {
-  cat("Missing optional R dependencies:", paste(missing, collapse = ", "), "\n")
-  cat("Install them in your workspace R library before running this tool.\n")
-  quit(status = 2)
-}
-cat("All optional R dependencies are available. Add project-specific data loading before execution.\n")
-"""
-
-
-BUILTIN_TEMPLATES: dict[tuple[ToolLanguage, str], dict[str, str]] = {
-    ("python", "heatmap"): {
-        MANIFEST_FILE: _manifest_text(
-            "heatmap",
-            "python",
-            "Python heatmap",
-            "Optional Python heatmap template",
-            "runner.py",
-            ["pandas", "matplotlib", "seaborn"],
-        ),
-        "README.md": "# Python heatmap\n\nWorkspace-local heatmap scaffold. Optional dependencies are reported by `runner.py`.\n",
-        "runner.py": PYTHON_RUNNER.replace(
-            '--tool-kind", default="visualization"', '--tool-kind", default="heatmap"'
-        ),
-    },
-    ("python", "umap"): {
-        MANIFEST_FILE: _manifest_text(
-            "umap",
-            "python",
-            "Python UMAP",
-            "Optional Python UMAP template",
-            "runner.py",
-            ["pandas", "matplotlib", "umap-learn"],
-        ),
-        "README.md": "# Python UMAP\n\nWorkspace-local UMAP scaffold. Optional dependencies are reported by `runner.py`.\n",
-        "runner.py": PYTHON_RUNNER.replace(
-            '--tool-kind", default="visualization"', '--tool-kind", default="umap"'
-        ),
-    },
-    ("r", "heatmap"): {
-        MANIFEST_FILE: _manifest_text(
-            "heatmap",
-            "r",
-            "R heatmap",
-            "Optional R heatmap template",
-            "runner.R",
-            ["ggplot2", "readr", "pheatmap"],
-        ),
-        "README.md": "# R heatmap\n\nWorkspace-local R heatmap scaffold. Optional dependencies are reported by `runner.R`.\n",
-        "runner.R": R_RUNNER.replace(
-            'tool_kind <- "visualization"', 'tool_kind <- "heatmap"'
-        ),
-    },
-    ("r", "umap"): {
-        MANIFEST_FILE: _manifest_text(
-            "umap",
-            "r",
-            "R UMAP",
-            "Optional R UMAP template",
-            "runner.R",
-            ["ggplot2", "readr", "umap"],
-        ),
-        "README.md": "# R UMAP\n\nWorkspace-local R UMAP scaffold. Optional dependencies are reported by `runner.R`.\n",
-        "runner.R": R_RUNNER.replace(
-            'tool_kind <- "visualization"', 'tool_kind <- "umap"'
-        ),
-    },
-}
+BUILTIN_TEMPLATES = _BuiltinTemplates()

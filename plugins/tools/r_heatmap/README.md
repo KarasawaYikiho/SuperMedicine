@@ -1,16 +1,12 @@
-# R Heatmap Tool
+# R · clustered heatmap
 
-This workspace-local visualization tool renders heatmaps with R packages such
-as `readr`, `ggplot2`, and `pheatmap`. It is intended for exploratory research
-output.
+`r-heatmap` requires R with `readr`, `pheatmap` and `jsonlite`.
 
-## Usage
-
-```bash
+```sh
 Rscript runner.R --check-deps
-Rscript runner.R --input data.csv --output heatmap.png
+Rscript runner.R --input matrix.tsv --output heatmap.png
 ```
 
-Keep input and output paths inside the selected workspace. Confirm matrix
-orientation, scaling, labels, missing-value handling, and color mapping before
-using a generated figure in a report or publication.
+Run in this directory. Use a complete numeric matrix with a header; nonnumeric columns are ignored. Omit input for the demo or output for a shape and column check.
+
+The output is PNG. Rows and columns can be reordered by clustering when there is more than one item on that axis. Verify labels and units against the original table.

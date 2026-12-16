@@ -39,6 +39,11 @@ def read_snapshot(path: Path) -> str:
     return _retry_snapshot_access(lambda: path.read_text(encoding="utf-8"))
 
 
+def read_snapshot_bytes(path: Path) -> bytes:
+    """Read a complete binary snapshot under the same Windows retry policy."""
+    return _retry_snapshot_access(path.read_bytes)
+
+
 @contextmanager
 def exclusive_writer(lock_file: Path) -> Iterator[None]:
     """Lock a stable sibling, not the data file whose inode is replaced."""
@@ -46,11 +51,21 @@ def exclusive_writer(lock_file: Path) -> Iterator[None]:
         if sys.platform == "win32":
             import msvcrt
 
-            if not handle.tell():
-                handle.write(b"\0")
-                handle.flush()
+            # Windows can lock a byte past EOF. Two writers initializing an
+            # empty file before locking can otherwise race on the first flush.
             handle.seek(0)
-            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+            deadline = time.monotonic() + 10
+            delay = 0.002
+            while True:
+                try:
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError as exc:
+                    if exc.errno not in (errno.EACCES, errno.EDEADLK) or time.monotonic() >= deadline:
+                        raise
+                    # CRT LK_LOCK sleeps a whole second even for short updates.
+                    time.sleep(delay)
+                    delay = min(0.05, delay * 2)
             try:
                 yield
             finally:

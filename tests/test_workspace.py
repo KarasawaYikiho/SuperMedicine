@@ -1531,6 +1531,98 @@ def test_runner_templates_report_missing_dependency_messages_without_heavy_impor
     assert "requireNamespace" in r_runner
 
 
+def test_analysis_plan_round_trips_staggered_missing_values_and_parameters(tmp_path):
+    import subprocess
+    import sys
+
+    service = WorkspaceToolService(tmp_path, resource_root=Path(__file__).resolve().parents[1])
+    result = service.import_scanned_tools("demo", ["python/python-data-analysis"])
+    assert result["status"] == "imported"
+    ws = service.workspace_path("demo")
+    (ws / "matrix.csv").write_text("x,y\n1,2\n,5\n7,\n3,6\n4,8\n", encoding="utf-8")
+    options = dict(
+        dry_run=True,
+        input_path="matrix.csv",
+        output_path="outputs/fit.json",
+        permission_engine=RecordingPermissionEngine(PermissionResult.ALLOWED),
+        audit_logger=AuditLogger(tmp_path / "audit.jsonl"),
+    )
+    plan = service.prepare_invocation(
+        "demo", "python", "python-data-analysis",
+        parameters={"tool_kind": "linear-regression", "columns": "x,y"}, **options,
+    )
+    assert not (ws / "outputs/fit.json").exists()
+    # Execute only this repository's trusted fixture after checking preparation.
+    assert plan.command[-4:] == ["--tool-kind", "linear-regression", "--columns", "x,y"]
+    subprocess.run([sys.executable, *plan.command[1:]], check=True, cwd=ws, timeout=15)
+    payload = json.loads((ws / "outputs/fit.json").read_text(encoding="utf-8"))
+    assert not payload["demo"]
+    assert payload["result"]["slope"] == pytest.approx(2)
+    assert payload["result"]["n"] == 3
+    with pytest.raises(WorkspaceToolError):
+        service.prepare_invocation(
+            "demo", "python", "python-data-analysis",
+            parameters={"tool_kind": "not-an-action"}, **options,
+        )
+
+
+def test_workspace_runner_checks_categorical_and_numerical_inputs():
+    from plugins.tools.python_data_analysis.runner import run
+
+    data = [{"a": a, "b": b} for a, b in [("x", "A"), ("x", "B"), ("y", "A"), ("y", "B")]]
+    assert run("chi-square", data, "a,b")["statistic"] == pytest.approx(0)
+    assert run("missing", data, None)["a"]["missing"] == 0
+    paired = [{"x": str(i), "y": str(2 * i)} for i in range(4)]
+    assert run("pca", paired, None)["explained_variance_ratio"] == pytest.approx([1, 0])
+    with pytest.raises(ValueError, match="binary"):
+        run("logistic-regression", paired, None)
+    rows = [{"value": str(i), "group": "AB"[i // 2]} for i in range(4)]
+    assert run("anova", rows, "value,group")["f_statistic"] == pytest.approx(8)
+    assert run("all-light", paired, None)["anova"]["status"] == "unavailable"
+    with pytest.raises(ValueError, match="two column"):
+        run("anova", rows, "value")
+    with pytest.raises(ValueError, match="duplicate"):
+        run("all-light", paired, "x,x")
+    binary = [{"x": str(x), "y": str(y)} for x, y in enumerate([0, 1, 1, 0])]
+    fit = run("logistic-regression", binary, "x,y")
+    assert fit["converged"] and fit["coefficient"] == pytest.approx(0)
+    binary = [{"x": str(x), "y": str(x // 2)} for x in range(4)]
+    with pytest.raises(ValueError, match="separation"):
+        run("logistic-regression", binary, "x,y")
+
+
+def test_builtin_tools_install_runnable_resources_and_preserve_notes(tmp_path, monkeypatch):
+    import shutil
+
+    service = WorkspaceToolService(tmp_path)
+    service.initialize_tools("trial")
+    service.add_builtin_tool("trial", "python", "umap")
+    folder = service.tool_path("trial", "python", "umap")
+    note = folder / "personal.md"
+    note.write_bytes(b"keep")
+    service.add_builtin_tool("trial", "python", "umap", overwrite=True)
+    assert note.read_bytes() == b"keep"
+    plan = service.prepare_invocation(
+        "trial", "python", "umap", dry_run=True,
+        parameters={"n_components": 2, "n_neighbors": 7, "seed": 11},
+        permission_engine=RecordingPermissionEngine(PermissionResult.ALLOWED),
+        audit_logger=AuditLogger(tmp_path / "audit.jsonl"),
+    )
+    assert plan.command[-6:] == ["--n-neighbors", "7", "--n-components", "2", "--seed", "11"]
+    assert "fit_transform" in plan.entrypoint.read_text(encoding="utf-8")
+    assert plan.to_dict()["dependency_status"] == "unchecked"
+    with pytest.raises(WorkspaceToolError):
+        service.prepare_invocation("trial", "python", "umap", parameters={"seed": True})
+
+    def fail(*args, **kwargs):
+        raise OSError("interrupted copy")
+
+    monkeypatch.setattr(shutil, "copytree", fail)
+    with pytest.raises(OSError):
+        service.add_builtin_tool("trial", "python", "umap", overwrite=True)
+    assert note.read_bytes() == b"keep" and plan.entrypoint.is_file()
+
+
 def test_prepare_invocation_is_permission_guarded_and_audited(tmp_path, monkeypatch):
     monkeypatch.setattr(
         "core.workspace_tools.service.shutil.which",
@@ -1659,9 +1751,12 @@ def test_cli_tool_commands_do_not_read_tui_recent_state(tmp_path, monkeypatch):
     assert result == {"python": [], "r": []}
 
 
-def test_cli_tool_run_uses_default_policy_and_writes_audit(tmp_path, monkeypatch):
+@pytest.mark.parametrize("redirect", [False, True])
+def test_cli_tool_run_uses_default_policy_and_writes_audit(tmp_path, monkeypatch, redirect):
     monkeypatch.chdir(tmp_path)
-    _copy_default_policy(tmp_path)
+    if not redirect:
+        monkeypatch.delenv("SM_CONFIG", raising=False)
+    state = tmp_path / ("runtime-state" if redirect else ".supermedicine")
     cli = CLI()
     cli.tool_init("trial-1")
     WorkspaceToolService(tmp_path).add_builtin_tool("trial-1", "python", "heatmap")
@@ -1670,9 +1765,10 @@ def test_cli_tool_run_uses_default_policy_and_writes_audit(tmp_path, monkeypatch
 
     assert result["status"] == "prepared"
     assert result["command"][0] == "python"
+    assert (state / "policies/default.yaml").is_file()
     audit_entries = [
         json.loads(line)
-        for line in (tmp_path / ".supermedicine" / "policies" / "audit.jsonl")
+        for line in (state / "policies" / "audit.jsonl")
         .read_text(encoding="utf-8")
         .splitlines()
     ]

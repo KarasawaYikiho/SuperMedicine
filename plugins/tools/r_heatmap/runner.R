@@ -23,16 +23,18 @@ while (i <= length(args)) {
     check_deps <- TRUE
     i <- i + 1
   } else {
-    i <- i + 1
+    stop("unrecognized or incomplete argument")
   }
 }
 
-required <- c("ggplot2", "readr", "pheatmap")
+if (tool_kind != "heatmap") stop("expected tool-kind heatmap")
+if (!is.null(output_path) && tolower(tools::file_ext(output_path)) != "png") stop("expected a PNG output")
+required <- c("jsonlite", "readr", "pheatmap")
 missing <- required[!vapply(required, requireNamespace, quietly = TRUE, FUN.VALUE = logical(1))]
 
 if (check_deps) {
   if (length(missing) > 0) {
-    cat(jsonlite::toJSON(list(status = "missing", packages = missing), auto_unbox = TRUE), "\n")
+    cat('{"status":"missing","packages":[', paste(sprintf('"%s"', missing), collapse = ","), ']}\n', sep = "")
     quit(status = 2)
   }
   cat(jsonlite::toJSON(list(status = "ok", packages = required), auto_unbox = TRUE), "\n")
@@ -46,13 +48,17 @@ if (length(missing) > 0) {
 }
 
 suppressPackageStartupMessages({
-  library(ggplot2)
   library(readr)
   library(pheatmap)
 })
 
-if (!is.null(input_path) && file.exists(input_path)) {
-  df <- read_delim(input_path, delim = ifelse(grepl("\\.tsv$", input_path), "\t", ","), show_col_types = FALSE)
+demo <- is.null(input_path)
+if (!demo) {
+  if (!file.exists(input_path)) stop("input file not found")
+  if (!is.null(output_path) && normalizePath(input_path) == normalizePath(output_path, mustWork = FALSE)) {
+    stop("output would replace the input")
+  }
+  df <- read_delim(input_path, delim = ifelse(grepl("\\.(tsv|tab)$", input_path, ignore.case = TRUE), "\t", ","), show_col_types = FALSE)
 } else {
   set.seed(42)
   df <- data.frame(
@@ -66,17 +72,19 @@ if (!is.null(input_path) && file.exists(input_path)) {
 
 numeric_cols <- vapply(df, is.numeric, logical(1))
 mat <- as.matrix(df[, numeric_cols, drop = FALSE])
+if (!ncol(mat) || !nrow(mat) || any(!is.finite(mat))) stop("expected a complete finite numeric matrix")
+if (!is.null(output_path)) dir.create(dirname(output_path), recursive = TRUE, showWarnings = FALSE)
 
 if (!is.null(output_path)) {
   png(output_path, width = 800, height = 600, res = 150)
-  pheatmap(mat, main = "Heatmap", cluster_rows = TRUE, cluster_cols = TRUE)
+  pheatmap(mat, main = if (demo) "Heatmap (demo)" else "Heatmap", cluster_rows = nrow(mat) > 1L, cluster_cols = ncol(mat) > 1L)
   dev.off()
-  cat(jsonlite::toJSON(list(status = "ok", output = output_path, shape = dim(mat)), auto_unbox = TRUE), "\n")
+  cat(jsonlite::toJSON(list(status = "ok", demo = demo, output = output_path, shape = dim(mat)), auto_unbox = TRUE), "\n")
 } else {
   cat(jsonlite::toJSON(list(
-    status = "ok",
+    status = "ok", demo = demo,
     shape = dim(mat),
     columns = colnames(mat),
-    message = "Heatmap generated. Use --output to save as PNG."
+    message = "Matrix checked. Use --output to render a PNG."
   ), auto_unbox = TRUE), "\n")
 }

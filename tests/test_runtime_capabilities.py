@@ -54,6 +54,8 @@ def test_runtime_status_detects_corruption_without_creating_storage(tmp_path):
 
 @pytest.mark.parametrize("limits", [
     "min_score: true", "top_k: 0", "chunk_size: 4, chunk_overlap: 4", "max_context_chars: -1",
+    "provider: other", "external_fallback: silent", "timeout_seconds: .nan",
+    "timeout_seconds: 121", "local_backend: missing", "external_provider: unsupported",
 ])
 def test_invalid_rag_limits_are_visible_before_indexing(tmp_path, limits):
     from core.runtime_capabilities import required_runtime_snapshot
@@ -64,6 +66,16 @@ def test_invalid_rag_limits_are_visible_before_indexing(tmp_path, limits):
     assert not status["rag"]["healthy"] and status["harness"]["healthy"]
     assert status["diagnostics"][-1]["code"] == "rag_config_invalid"
     assert not (tmp_path / "rag").exists()
+
+
+def test_non_mapping_rag_configuration_is_not_silently_ignored(tmp_path):
+    from core.runtime_capabilities import required_runtime_snapshot
+
+    config = tmp_path / "config.yaml"
+    config.write_text("rag: invalid", encoding="utf-8")
+    status = required_runtime_snapshot(tmp_path, config_path=config)
+    assert not status["rag"]["healthy"]
+    assert status["diagnostics"][-1]["code"] == "rag_config_invalid"
 
 
 def test_required_runtime_plugin_missing_fails_closed(tmp_path):

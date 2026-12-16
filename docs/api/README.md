@@ -1,67 +1,36 @@
-# API Reference
+# API map
 
-This reference maps the maintained internal APIs most relevant to contributors.
-An import path is a compatibility contract only when an explicit test protects
-it; otherwise, treat it as an implementation detail.
+Start the local server with `supermedicine web`. The default base URL is `http://127.0.0.1:8000`. Keep it on loopback unless you have configured authentication and transport protection.
 
-## Core
+## Web requests
 
-| Module | Purpose |
+| Method and path | Purpose |
 | --- | --- |
-| `core.kernel.Kernel` | Coordinates config, events, plugins, permissions, sessions, and task execution. |
-| `core.config_center.ConfigCenter` | Reads YAML config and environment overrides. |
-| `core.event_bus.EventBus` | Topic-based publish/subscribe. |
-| `core.plugin_registry.PluginRegistry` | Discovers plugin manifests and capabilities. |
-| `core.session_manager.SessionManager` | Creates and stores session state. |
-| `core.workspace.WorkspaceManager` | Creates, lists, resolves, and deletes workspaces safely. |
-| `core.workspace_tools.WorkspaceToolService` | Scans, imports, lists, and runs workspace tools. |
+| `GET /api/v1/health` | Process readiness only; expect `{"status":"ok"}` |
+| `GET /api/v1/status` | Project and runtime capabilities, including required components |
+| `POST /api/v1/chat` | Submit a message to the shared runtime |
+| `GET /api/v1/tools/scan` | Inspect the tool catalog |
+| `POST /api/v1/workspaces/{workspace_id}/tools/{language}/{tool_id}/prepare` | Validate a workspace tool request, not its scientific result |
 
-## Permissions
+For an imported `python-data-analysis` tool, a preview request can use:
 
-| Module | Purpose |
-| --- | --- |
-| `permission.engine.PermissionEngine` | Runtime allow/deny decisions. |
-| `permission.policy.PermissionPolicy` | Policy data and rule evaluation. |
-| `permission.audit.AuditLogger` | JSONL audit records. |
-
-Permission checks are runtime enforcement. Prompt helpers are advisory.
-
-## LLM Providers
-
-| Module | Purpose |
-| --- | --- |
-| `core.llm_manager.LLMConfigManager` | Provider records, switching, validation. |
-| `core.llm_client` | Provider-neutral client helpers. |
-| `core.llm_providers.*` | OpenAI, Anthropic, OpenRouter, and compatible provider clients. |
-
-Provider records require API format, Base URL, model, and key source.
-
-## Plugins
-
-Plugins use manifests under `plugins/` and implement action-based execution.
-Common result payloads use structured `status`, `output`, `error`, and metadata
-fields.
-
-## Web API
-
-The optional Web surface is implemented in `core/web/server.py` and requires the
-`web` extra:
-
-```bash
-python -m pip install -e ".[web]"
-supermedicine web
+```json
+{
+  "dry_run": true,
+  "parameters": {"tool_kind": "correlation", "columns": "x1,x2"}
+}
 ```
 
-Default address:
+See `core/web/routes.py` for the other workspace, paper, experience, logging, configuration and permission routes. Do not put credentials in URLs or shared request captures.
 
-```text
-http://127.0.0.1:8000
-```
+## Python ownership
 
-Primary route groups cover status, chat, workspaces, papers, experiences, tools,
-LLM providers, permissions, logs, and experiments.
+| Need | Start with |
+| --- | --- |
+| Task routing and health | `core.kernel.Kernel`, `core.plugin_registry.PluginRegistry` |
+| Configuration and models | `core.config_center.ConfigCenter`, `core.llm_manager.LLMConfigManager` |
+| Scoped storage and tools | `core.workspace.WorkspaceManager`, `core.workspace_tools.WorkspaceToolService` |
+| Events and sessions | `core.event_bus.EventBus`, `core.session_manager.SessionManager` |
+| Policy decisions and audit | `permission.engine.PermissionEngine`, `permission.audit.AuditLogger` |
 
-## Examples
-
-See [examples](../examples/README.md) for CLI workflows and small API usage
-snippets.
+Prefer the CLI or service interfaces for automation. Internal module locations can change. [Examples](../examples/README.md) · [Retrieval providers](../references/rag/provider-interface.md)

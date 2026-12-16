@@ -1,32 +1,24 @@
-# Python Data Analysis Tool
+# Python · table analysis
 
-This workspace-local tool provides lightweight exploratory analyses for
-research prototypes. Baseline actions use the Python standard library so
-scanner discovery and import do not require NumPy, pandas, scikit-learn,
-XGBoost, or LightGBM.
+`python-data-analysis` uses the standard library for exploratory summaries. From this directory:
 
-## Baseline Actions
+```sh
+python runner.py --check-deps
+python runner.py --tool-kind correlation --columns x1,x2
+python runner.py --input table.csv --tool-kind linear-regression --columns x,y --output fit.json
+```
 
-- descriptive statistics
-- missing-value summary
-- standardization and min-max normalization
-- Pearson and Spearman correlation
-- linear regression
-- simple logistic regression
-- PCA
-- KMeans
-- hierarchical clustering summary
-- time-series basics
-- Welch t-test
-- chi-square test
-- one-way ANOVA
+Omitting `--input` uses demo data. Use a CSV or TSV header with unique names. Results are JSON; inspect individual statuses in the default `all-light` report.
 
-Optional random-forest and gradient-boosting actions report missing optional
-packages instead of importing them eagerly.
+| Action | Interpretation |
+| --- | --- |
+| `descriptive`, `missing`, `scale` | Column summaries, missing counts and normalization |
+| `correlation` | Pearson and Spearman on complete rows across selected columns |
+| `linear-regression`, `logistic-regression` | Predictor then response; logistic requires both 0 and 1 and a converged fit |
+| `pca`, `kmeans` | Two-column variance summary or two-cluster exploration |
+| `hierarchical-clustering` | Nearest column pairs by correlation distance, **not** a dendrogram |
+| `time-series`, `t-test` | First series in input order; t-test splits nonmissing values into halves and uses a normal approximation |
+| `chi-square`, `anova` | Two categorical columns, or value then group |
+| `random-forest`, `gradient-boosting` | Optional dependency checks only; no fitted model |
 
-## Review Boundary
-
-This is research-support prototype tooling. It is not production-grade,
-clinical-grade, or regulatory-grade statistical software. Keep inputs and outputs
-inside the selected workspace and review results with qualified domain and
-statistical expertise.
+These are not validated inferential results. Review grouping, excluded rows, assumptions and uncertainty independently.

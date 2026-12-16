@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 import shutil
 
@@ -38,6 +39,8 @@ INCLUDE_FILES = [
     "LICENSE",
     "THIRD_PARTY_NOTICES.md",
     "README.md",
+    "README.zh-CN.md",
+    "feature_manifest.json",
     "CHANGELOG.md",
     "CONTRIBUTING.md",
     "SECURITY.md",
@@ -71,9 +74,13 @@ def should_exclude(path: Path) -> bool:
 
 def copy_include_files(root: Path, target: Path) -> None:
     """Copy INCLUDE_FILES from root to target, respecting exclusions."""
-    for relative in INCLUDE_FILES:
+    manifest = json.loads((root / "install.json").read_text(encoding="utf-8"))
+    docs = [name for name in manifest["components"]["cli"]["files"] if name.startswith("docs/")]
+    for relative in dict.fromkeys([*INCLUDE_FILES, *docs]):
         source = root / relative
-        if source.is_file() and not source.is_symlink() and not should_exclude(Path(relative)):
+        if ".." in Path(relative).parts or source.resolve() != root.resolve() / relative:
+            raise ValueError(f"Invalid release resource: {relative}")
+        if source.is_file() and not should_exclude(Path(relative)):
             dest = target / relative
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, dest)

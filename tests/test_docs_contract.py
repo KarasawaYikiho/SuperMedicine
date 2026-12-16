@@ -21,6 +21,18 @@ def test_repository_documentation_contract_is_valid() -> None:
     assert checker.check_docs() == []
 
 
+def test_documentation_examples_are_checked_but_never_executed() -> None:
+    checker = _load("scripts/maintainers/check_docs.py")
+    errors: list[str] = []
+    prose = checker._validate_blocks(
+        "example.md", "# Guide\n```python\nraise SystemExit(1)\n# Heading\n```\n", errors
+    )
+    assert not errors and "Heading" not in prose
+    checker._validate_blocks("adapters/demo.md", "```python\nif\n```\n", errors)
+    assert len(errors) == 2
+    assert "metadata" in errors[0] and "invalid python" in errors[1]
+
+
 def test_release_metadata_mirrors_are_current() -> None:
     metadata = _load("scripts/maintainers/sync_release_metadata.py")
     stale = [

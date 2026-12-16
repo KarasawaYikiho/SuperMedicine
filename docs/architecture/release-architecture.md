@@ -1,29 +1,18 @@
-# Release Architecture
+# How a release is assembled
 
-## Source and Python Distributions
+`pyproject.toml` owns the package version. The public Beta label names the download; the archive root uses the Python version. Check all mirrors before building.
 
-`pyproject.toml` is the package-version authority. The release gate builds Wheel
-and sdist, then installs the Wheel in a clean target before import and CLI smoke
-checks.
+| Delivery | Contents | Acceptance check |
+| --- | --- | --- |
+| sdist → Wheel | Python modules, runtime resources, adapter documents, CLI and desktop launchers | Install with dependencies into an empty target; run outside the checkout |
+| Windows application | `dist/SuperMedicine.exe` and `SuperMedicineGUI.exe` | Run `tui --dry-run` and GUI `--self-test` |
+| Windows installer | `SuperMedicineInstaller.exe` with a staged payload and component manifest | Run `--self-test`; install, update and remove in an isolated directory |
+| ZIP | Executables, sibling installer package, resources and documentation | Verify SHA-256, source commit and layout, then test extracted files |
 
-## Windows Artifacts
+## What a push does
 
-Windows packaging produces `SuperMedicine.exe`, `SuperMedicineGUI.exe`,
-`SuperMedicineInstaller.exe`, `SuperMedicine.Beta{version}.zip`, and SHA-256
-checksums. Each executable runs its dry-run or self-test before the archive is
-accepted. The Release ZIP keeps its established root layout and includes the
-installer package needed by the thin source entrypoints.
+A successful CI push to `master` can start Release verification. **It does not publish.** Publishing requires a matching Beta tag on the verified commit. Never move a tag to retry a build.
 
-## Publication Controls
+Build jobs read the repository. Only the publication job needs `contents: write`. It consumes the verified artifact, checks draft assets and then publishes. An existing public release is reusable only when its assets match; never overwrite different bytes.
 
-Tag, package version, and build commit identity are verified before expensive
-work. A commit is not a release by itself. Master CI can validate build artifacts
-without publishing; publication requires an existing matching release tag.
-Publication consumes the exact artifact verified by the preceding job, creates
-a draft Release, uploads and checks every asset, and only then makes the Release
-public. An existing published version is never overwritten. Configure a GitHub
-tag ruleset to block moving or deleting version tags and enable immutable
-releases where available; these are repository settings, not build steps.
-
-Build jobs have read-only repository permission. Only the final publication job
-may receive `contents: write`.
+[Workflow triggers](../maintainers/ci-workflows.md) · [Install and remove](../guides/INSTALL.md)

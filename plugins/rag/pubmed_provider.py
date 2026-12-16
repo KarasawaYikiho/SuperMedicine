@@ -88,7 +88,7 @@ class PubmedRAGProvider(RAGProvider):
             articles = self._fetch(ids)
 
             items = []
-            for i, article in enumerate(articles):
+            for i, article in enumerate(articles[:top_k]):
                 metadata = {
                     "pmid": article.get("pmid", ""),
                     "title": article.get("title", ""),
@@ -102,7 +102,7 @@ class PubmedRAGProvider(RAGProvider):
                         "id": article.get("pmid", ""),
                         "title": article.get("title", ""),
                         "source": "PubMed",
-                        "score": round(1.0 - i * 0.05, 4),
+                        "score": max(0.0, round(1.0 - i * 0.05, 4)),
                         "snippet": article.get("abstract", ""),
                         **metadata,
                         "metadata": metadata,

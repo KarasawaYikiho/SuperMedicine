@@ -1,7 +1,6 @@
 # SuperMedicine
 
-SuperMedicine 是面向医学科研工作流的本地优先助手。桌面 GUI 与 OpenTUI 是
-主要交互产品；CLI 与 Web API 提供受支持的自动化、集成和一致性验证接口。
+[English](README.md) · [安装与卸载](docs/guides/INSTALL.md) · [桌面与 Web 指南](docs/guides/WEB.md) · [版本记录](CHANGELOG.md)
 
 <!-- BEGIN GENERATED: release-metadata -->
 当前版本：**0.5.0b0**
@@ -9,122 +8,59 @@ SuperMedicine 是面向医学科研工作流的本地优先助手。桌面 GUI �
 
 发布系列：**Beta0.5.0**
 
-English: [README.md](README.md)
-
 <a id="product"></a>
-## 产品
+## 从论文回到证据
 
-稳定的用户功能必须在桌面 GUI 与 OpenTUI 中均可见、可操作。OpenCode、
-Claude Code 和 Multi-Agent 属于可选集成路径，不是运行前提。
+每个研究项目都有独立的本地文献库。导入论文、检索正文、回看引用页，再决定是否采用回答。你还可以记录已复核的经验，运行统计工具，制作图表并整理参考文献。
 
-受支持的能力包括：
+| 入口 | 适合的任务 |
+| --- | --- |
+| Windows 桌面版 | 在同一窗口中导入论文、查看结果 |
+| OpenTUI | 用键盘操作工作区和研究工具 |
+| CLI 与 Web API | 重复执行命令，接入已有工具 |
 
-- workspace、paper、experiment、experience 与日志工作流；
-- 本地检索与已配置 LLM Provider；
-- 强制启用的本地 RAG 与 Harness 生命周期；
-- 可选 Alpha/Beta/Gamma/Delta Multi-Agent 与 checkpoint resume；
-- 权限策略、审计、脱敏和路径安全；
-- CLI、OpenTUI、Web、Desktop、Standalone 与平台适配器；
-- Wheel、sdist、三个 Windows EXE 与版本化 Release ZIP。
-
-机器可读能力清单见 [`feature_manifest.json`](feature_manifest.json)。
+Harness 运行检查和本地检索（RAG）是必需组件。四角色协作与断点恢复、OpenCode、Claude Code 按需启用。详见[功能清单](feature_manifest.json)。
 
 <a id="safety"></a>
-## 安全边界
+## 导入前请注意
 
-本项目仅支持科研工作，不提供临床建议、诊断或治疗决策。生成的论断、引用、
-统计、图表与代码在使用前必须由具备相应资质的人员审查。引文排版
-只检查文献元数据，不判定原文是否支持具体论断。本版本未内置蛋白质结构预测。
-
-Harness 与 RAG 是必选能力，默认启用；所需存储或运行状态缺失、损坏、不可写时
-必须 fail closed。Multi-Agent 可选：关闭时走 single-agent，开启时保留四角色
-与断点恢复。四角色是工作流角色，并非四个独立模型审稿人，不能代替最终结果复核。
-
-禁止提交 API key、患者数据、私有端点、权限审计日志或用户 workspace。
+本工具仅辅助科研，不提供临床建议。请对照原文复核结论、计算和引用。**本地检索不等于本地生成**：使用远程模型时，问题和文献片段可能会发往服务商。只使用获得授权的数据和服务，不要提交密钥或工作区。
 
 <a id="install"></a>
 ## 安装
 
-前置要求：
+**Windows 压缩包：** 核对校验值，完整解压，运行 `SuperMedicineInstaller.exe`，选择独立目录。安装后打开**目标目录中**的 `SuperMedicineGUI.exe`。在该目录用 PowerShell 操作时，将下文的 `supermedicine` 换为 `.\dist\SuperMedicine.exe`。
 
-- Python 3.10–3.13；
-- OpenTUI 依赖需要 Node.js/npm；
-- 真实 OpenTUI 运行时需要 Bun。
+**源码：** 建议在 Python 3.10–3.13 虚拟环境中执行：
 
-```bash
+```sh
 git clone https://github.com/KarasawaYikiho/SuperMedicine.git
 cd SuperMedicine
 python -m pip install -e .
-python install.py
+supermedicine status
 ```
 
-普通用户运行无参数 `python install.py` 并选择安装目录，安装器随后自动完成
-默认设置；LLM Provider 可稍后在 GUI 或 TUI 中配置。自动化、Release 归档、
-三个 EXE、payload、失败恢复与卸载说明统一见
-[安装指南](docs/guides/INSTALL.md)。
-
-在安装目录运行 `python uninstall_entry.py --dry-run` 可预览卸载。普通卸载
-会要求确认，并保留科研工作区和运行数据；删除用户数据需另行明确选择。
-
-OpenTUI 使用 `@opentui/core@0.4.3`：
-
-```bash
-npm ci
-npm run opentui:smoke
-```
-
-默认 JavaScript 运行时是 Bun；高级诊断可通过
-`SUPERMEDICINE_OPENTUI_JS_RUNTIME` 指向受支持的运行时可执行文件。
+浏览器界面运行 `supermedicine web`。从源码启动 OpenTUI 时，先安装 Bun，在项目目录运行 `npm ci`，再执行 `supermedicine tui`。若 Bun 不在 PATH 中，将 `SUPERMEDICINE_OPENTUI_JS_RUNTIME` 设为其可执行文件路径。[桌面依赖、更新与卸载](docs/guides/INSTALL.md)
 
 <a id="quickstart"></a>
-## 快速开始
+## 不用密钥，先导入一篇论文
 
-```bash
-supermedicine --help
-supermedicine init --provider openai --base-url https://api.openai.com/v1 \
-  --api-key "$OPENAI_API_KEY" --model gpt-4o-mini
+将 `paper.pdf` 换成一份可以选中文字的 PDF：
+
+```sh
 supermedicine workspace init --workspace demo
-supermedicine run "总结证据" --workspace demo
-supermedicine tui
-supermedicine web
+supermedicine paper import ./paper.pdf --workspace demo
+supermedicine paper list --workspace demo
 ```
 
-Provider 也可通过 `SM_LLM_PROVIDER`、`SM_LLM_BASE_URL`、
-`SM_LLM_API_KEY`、`SM_LLM_MODEL` 或 `.supermedicine/config.yaml`
-配置。诊断和日志必须脱敏密钥。
-
-权限模式为 `strict`、`balanced` 和 `permissive`；所有模式均执行 hard
-limits 与显式 deny 规则。使用 `permission`、`authorize`、`revoke` 查看或
-更新策略。
+先查看索引状态，再[配置模型](docs/guides/WEB.md)，回到同一工作区提问。遇到问题可运行 `supermedicine diagnose`。
 
 <a id="documentation"></a>
 ## 文档
 
-- [文档总入口](docs/README.md)
-- [安装](docs/guides/INSTALL.md)
-- [入门](docs/guides/getting-started.md)
-- [Web 与桌面界面](docs/guides/WEB.md)
-- [架构](docs/architecture/ARCHITECTURE.md)
-- [运行管线](docs/architecture/runtime-pipeline.md)
-- [发布架构](docs/architecture/release-architecture.md)
-- [质量门](docs/maintainers/quality-gates.md)
-- [CI Workflow](docs/maintainers/ci-workflows.md)
-- [安全政策](SECURITY.md)
-- [贡献指南](CONTRIBUTING.md)
-- [更新日志](CHANGELOG.md)
-
-本地验证：
-
-```bash
-python scripts/maintainers/check_docs.py
-python scripts/maintainers/sync_release_metadata.py --check
-python -m ruff check --select=E,F,W --ignore=E501 .
-python -m mypy core permission cli plugins agents adapters installer
-python -m pytest tests -q --tb=short
-```
+[使用示例与索引](docs/README.md) · [架构](docs/architecture/ARCHITECTURE.md) · [安全政策](SECURITY.md) · [参与贡献](CONTRIBUTING.md)
 
 <a id="license"></a>
 ## 许可证
 
-SuperMedicine 使用 MIT License。捆绑依赖声明见
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+[MIT](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md)

@@ -1,35 +1,17 @@
-# Chart Selection
+# Pick a chart by question
 
-Select a chart from the analytical question, data shape, and sample size—not
-from the plotting library's defaults.
+Decide what the reader should compare. Then check the [data profile](data_profiling.md) and choose a display.
 
-## Selection Matrix
-
-| Data shape | Default chart | Avoid |
+| Question | Starting point | Watch for |
 | --- | --- | --- |
-| One continuous variable | Histogram or KDE | Pie, line |
-| One categorical variable | Sorted horizontal bar | Pie, 3D pie |
-| Categorical x continuous | Box/violin plus raw points | Mean-only bar for small n |
-| Two continuous variables | Scatter plus fit/CI when useful | Line unless x is ordered |
-| Time or dose series | Line plus uncertainty band | Bar |
-| Correlation matrix | Heatmap with centered diverging palette | Rainbow/jet |
-| Many variables | Clustered heatmap, PCA, or UMAP | Pairplot overload |
+| How are values distributed? | Histogram; raw points for small samples | Smoothing can invent structure |
+| How many per category? | Sorted horizontal bars | Pie angles are hard to compare |
+| How do groups differ? | Dot plot, box or violin with observations | Means can hide skew |
+| Are two quantities related? | Scatter plot | A fitted line needs justification |
+| How does a series change? | Ordered line with uncertainty | Never connect unrelated categories |
+| Which variables move together? | Correlation heatmap centered at zero | Color must preserve sign |
+| Is there high-dimensional structure? | Clustered heatmap, PCA or UMAP | A projection is exploratory |
 
-## Sample-Size Guidance
+For very small groups, show every point. As a working guide: fewer than 3 observations, avoid boxes and error bars; 3–9, use dots; 10–29, consider overlaying points on a distribution; 30 or more, consider summaries if they preserve the pattern.
 
-- `n < 3`: show each point; do not draw box/violin/error bars.
-- `3 <= n < 10`: use dot/strip/beeswarm plots.
-- `10 <= n < 30`: use box/violin with raw point overlay.
-- `n >= 30`: box, violin, or summarized error plots can be reasonable.
-
-## Split the Figure When
-
-- more than 6 legend items are needed;
-- more than 8 x-axis categories collide;
-- the y-axis spans orders of magnitude and a log scale is unsuitable;
-- the figure is trying to make two different arguments.
-
-## Review Boundary
-
-Figure helpers provide research-support guidance. They do not validate study
-design, statistical correctness, clinical meaning, or journal acceptance.
+Split crowded labels, long legends or unrelated claims into panels. These are design suggestions, not statistical rules. [Plot examples](plot_recipes.md)

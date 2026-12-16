@@ -1,15 +1,22 @@
-# References
+# Research references
 
-This directory contains maintained reference material for research helpers and
-plugin workflows. References support implementation and review; they do not
-establish clinical validity or replace current external standards.
+Use these notes to plan a review. They do not certify compliance or replace a journal's instructions, an official checklist or qualified human review.
 
-## Reference Areas
+## Figures
 
-- [figure](figure/chart_selection.md): figure selection, profiling, layout, and
-  publication checks.
-- [rag](rag/provider-interface.md): RAG provider interface notes.
-- [standards](standards/consort-checklist.md): medical writing checklist
-  references.
+[Profile the table](figure/data_profiling.md) → [choose a chart](figure/chart_selection.md) → [plan the plot](figure/plot_recipes.md) → [review the export](figure/visual_review.md)
 
-Reference files are guidance, not clinical or regulatory advice.
+Before submission, check [common mistakes](figure/viz_pitfalls.md), [journal requirements](figure/journal_specs.md) and the [publication checklist](figure/publication_checklist.md).
+
+## Reporting
+
+| Study type | Working checklist |
+| --- | --- |
+| Randomized trial | [CONSORT](standards/consort-checklist.md) |
+| Observational study | [STROBE](standards/strobe-checklist.md) |
+| Systematic review | [PRISMA](standards/prisma-checklist.md) |
+| Diagnostic accuracy | [STARD](standards/stard-checklist.md) |
+
+## Retrieval
+
+[Provider interface](rag/provider-interface.md) · [Workspace search settings](../guides/getting-started.md)
