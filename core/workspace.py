@@ -21,7 +21,7 @@ from core.path_safety import (
     resolve_project_root,
     validate_path_in_project_root,
 )
-from core.secure_files import atomic_write
+from core.secure_files import atomic_write, read_snapshot
 from core.time_utils import utc_now
 
 
@@ -262,7 +262,7 @@ class WorkspaceManager:
                 f"Workspace metadata not found: {metadata_file}"
             )
 
-        data = yaml.safe_load(metadata_file.read_text(encoding="utf-8")) or {}
+        data = yaml.safe_load(read_snapshot(metadata_file)) or {}
         if not isinstance(data, dict):
             raise WorkspaceError(
                 f"Workspace metadata must be a mapping: {metadata_file}"
@@ -343,7 +343,7 @@ class WorkspaceManager:
         state_path = self.session_state_path(workspace_id)
         if not state_path.is_file():
             return None
-        data = yaml.safe_load(state_path.read_text(encoding="utf-8")) or {}
+        data = yaml.safe_load(read_snapshot(state_path)) or {}
         if not isinstance(data, dict):
             raise WorkspaceError(
                 f"Workspace session state must be a mapping: {state_path}"

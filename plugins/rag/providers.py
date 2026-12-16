@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from permission.redaction import redact_sensitive
-from plugins.rag.storage import atomic_json_write, exclusive_writer
+from plugins.rag.storage import atomic_json_write, exclusive_writer, read_snapshot
 
 
 @dataclass(frozen=True)
@@ -209,8 +209,7 @@ class LocalRAGProvider(RAGProvider):
     @staticmethod
     def _read_index(index: Path) -> list[dict[str, Any]]:
         try:
-            with index.open(encoding="utf-8") as handle:
-                documents = json.load(handle)
+            documents = json.loads(read_snapshot(index))
         except FileNotFoundError:
             return []
         if not isinstance(documents, list) or any(
@@ -427,10 +426,10 @@ class LocalRAGProvider(RAGProvider):
     def retrieve_context(self, key: str) -> Any | None:
         """检索项目上下文"""
         context_file = self._context_file_for_key(key)
-        if not context_file.exists():
+        try:
+            return json.loads(read_snapshot(context_file))
+        except FileNotFoundError:
             return None
-        with open(context_file, encoding="utf-8") as f:
-            return json.load(f)
 
     def _context_file_for_key(self, key: str) -> Path:
         """Return a context JSON path for a restricted safe key.

@@ -2,15 +2,41 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from typing import TypeVar
 
 IS_POSIX = os.name == "posix"
+_T = TypeVar("_T")
+
+
+def _retry_snapshot_access(operation: Callable[[], _T]) -> _T:
+    """Bound Windows sharing retries on both sides of an atomic replacement."""
+    for attempt in range(13):
+        try:
+            return operation()
+        except OSError as exc:
+            # Windows open() can report plain CRT EACCES without a winerror.
+            # Never reinterpret an explicit unrelated code or a POSIX denial.
+            code = getattr(exc, "winerror", None)
+            sharing = code in {5, 32, 33} or (
+                code is None and not IS_POSIX and exc.errno == errno.EACCES
+            )
+            if not sharing or attempt == 12:
+                raise
+            time.sleep(min(0.004 * 2**attempt, 0.1))
+    raise AssertionError("unreachable")
+
+
+def read_snapshot(path: Path) -> str:
+    """Close the file before parsing, minimizing time blocking other writers."""
+    return _retry_snapshot_access(lambda: path.read_text(encoding="utf-8"))
 
 
 @contextmanager
@@ -52,14 +78,7 @@ def atomic_write(path: Path, content: bytes) -> None:
         # Windows readers can briefly prevent replacing their open destination.
         # Retain the same fsynced file and the caller's writer lock while waiting;
         # never delete the previous snapshot, even on a persistent denial.
-        for attempt in range(13):
-            try:
-                temporary_path.replace(path)
-                break
-            except OSError as exc:
-                if getattr(exc, "winerror", None) not in {5, 32, 33} or attempt == 12:
-                    raise
-                time.sleep(min(0.004 * 2**attempt, 0.1))
+        _retry_snapshot_access(lambda: temporary_path.replace(path))
     finally:
         temporary_path.unlink(missing_ok=True)
 

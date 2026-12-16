@@ -14,7 +14,7 @@ import yaml
 
 from permission.redaction import redact_sensitive
 from core.llm_providers.config import LLMProviderConfig, sanitized_headers
-from core.secure_files import atomic_write, exclusive_writer, secure_config_permissions
+from core.secure_files import atomic_write, exclusive_writer, read_snapshot, secure_config_permissions
 from permission.access_mode import AccessMode, AccessModePolicy, normalize_access_mode
 
 
@@ -185,7 +185,7 @@ class ConfigCenter:
         self._config_path.parent.mkdir(parents=True, exist_ok=True)
         path = self._config_path.resolve()
         with exclusive_writer(path.with_name(f".{path.name}.lock")):
-            current_text = path.read_text(encoding="utf-8") if path.exists() else None
+            current_text = read_snapshot(path) if path.exists() else None
             if current_text == self._loaded_text:
                 current = self._snapshot
                 merged = self._config
@@ -215,7 +215,7 @@ class ConfigCenter:
         self._loaded_text = None
         if self._config_path.exists():
             try:
-                self._loaded_text = self._config_path.read_text(encoding="utf-8")
+                self._loaded_text = read_snapshot(self._config_path)
                 loaded = yaml.safe_load(self._loaded_text)
                 if loaded is None:
                     loaded = {}

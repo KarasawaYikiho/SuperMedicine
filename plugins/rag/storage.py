@@ -6,7 +6,11 @@ import json
 from pathlib import Path
 from typing import Any
 
-from core.secure_files import atomic_write as atomic_write, exclusive_writer as exclusive_writer
+from core.secure_files import (
+    atomic_write as atomic_write,
+    exclusive_writer as exclusive_writer,
+    read_snapshot as read_snapshot,
+)
 
 
 def atomic_json_write(path: Path, data: Any) -> None:

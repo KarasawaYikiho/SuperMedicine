@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import multiprocessing
 import shutil
@@ -455,6 +456,65 @@ def test_explicit_workspace_does_not_mix_in_previous_tool_context(kernel, tmp_pa
     assert mismatch["status"] == "failed"
     assert mismatch["metadata"]["harness"]["finalized"]
     assert not messages_seen
+
+
+@pytest.mark.parametrize("winerror", [None, 5, 32, 33])
+def test_index_reader_retries_windows_replace_overlap(tmp_path, monkeypatch, winerror):
+    from core import secure_files
+
+    provider = LocalRAGProvider(tmp_path)
+    provider.add_document("first document")
+    index = tmp_path / "documents.json"
+    real_open = Path.open
+    attempts = []
+
+    def racing_open(path, *args, **kwargs):
+        if path == index:
+            attempts.append(path)
+            if len(attempts) <= 2:
+                # Windows io.open can expose only CRT EACCES, without winerror.
+                error = PermissionError(errno.EACCES, "Permission denied", str(path))
+                if winerror is not None:
+                    error.winerror = winerror
+                raise error
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(secure_files, "IS_POSIX", False)
+    monkeypatch.setattr(Path, "open", racing_open)
+    monkeypatch.setattr(secure_files.time, "sleep", lambda seconds: None)
+    LocalRAGProvider(tmp_path)
+    assert len(attempts) == 3
+    assert [item["snippet"] for item in provider.query("document")["items"]] == ["first document"]
+
+
+@pytest.mark.parametrize(("posix", "code", "attempts"), [(False, None, 13), (True, None, 1), (False, 123, 1)])
+def test_unreadable_index_never_becomes_empty_or_overwritten(tmp_path, monkeypatch, posix, code, attempts):
+    from core import secure_files
+
+    provider = LocalRAGProvider(tmp_path)
+    provider.add_document("preserved")
+    index = tmp_path / "documents.json"
+    original = index.read_bytes()
+    denied = PermissionError(errno.EACCES, "Permission denied", str(index))
+    if code is not None:
+        denied.winerror = code
+    real_open = Path.open
+    reads = []
+
+    def fail_index_open(path, *args, **kwargs):
+        if path == index:
+            reads.append(path)
+            raise denied
+        return real_open(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(secure_files, "IS_POSIX", posix)
+        patch.setattr(Path, "open", fail_index_open)
+        patch.setattr(secure_files.time, "sleep", lambda seconds: None)
+        with pytest.raises(PermissionError):
+            provider.add_document("never committed")
+    assert len(reads) == attempts
+    assert index.read_bytes() == original
 
 
 @pytest.mark.parametrize("code", [5, 32, 33])

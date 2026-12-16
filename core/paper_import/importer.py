@@ -21,6 +21,7 @@ from core.paper_import.contracts import (
     UnsupportedPaperFormatError,
 )
 from core.path_safety import validate_path_in_project_root
+from core.secure_files import read_snapshot
 from core.serialization import json_ready
 from core.time_utils import utc_now_datetime
 from core.workspace import WorkspaceInfo, WorkspaceManager
@@ -531,7 +532,7 @@ class PaperImporter:
             )
 
     def _load_metadata(self, metadata_path: Path) -> PaperMetadata:
-        data = json.loads(metadata_path.read_text(encoding="utf-8"))
+        data = json.loads(read_snapshot(metadata_path))
         stored_path = data.get("stored_path")
         return PaperMetadata(
             id=data.get("id"),
