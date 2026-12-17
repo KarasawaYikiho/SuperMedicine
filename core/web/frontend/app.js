@@ -132,12 +132,20 @@
                     control.placeholder = field.hint;
                     if (field.min != null) {
                         control.min = String(field.min);
-                        control.max = "2147483647";
+                        control.max = String(field.max ?? 2147483647);
                         control.step = "1";
                     }
                 }
                 label.append(control);
                 body.append(label);
+                if (field.onlyForKind) {
+                    const kind = body.elements.namedItem("tool_kind");
+                    const sync = function () {
+                        control.disabled = label.hidden = kind.value !== field.onlyForKind;
+                    };
+                    kind.addEventListener("change", sync);
+                    sync();
+                }
             }
         } else if (options.inputValue !== undefined) {
             body.value = options.inputValue || "";
@@ -237,6 +245,7 @@
             dependencies: "所需依赖",
             columns: "分析列",
             tool_kind: "分析方法",
+            clusters: "聚类数",
             n_components: "输出维数",
             n_neighbors: "邻居数",
             seed: "随机种子",
@@ -904,8 +913,10 @@
     }
 
     async function viewPaper(wsId, paperId) {
+        const revision = paperRevision;
         try {
             const paper = await apiCall("GET", "/api/v1/workspaces/" + encodeURIComponent(wsId) + "/papers/" + encodeURIComponent(paperId));
+            if (revision !== paperRevision || wsId !== currentWorkspaceId) return;
             await showJsonDetails("论文详情", paper);
         } catch (error) {
             showToast("读取论文失败：" + error.message, "error");
@@ -913,10 +924,12 @@
     }
 
     async function editPaper(wsId, paperId) {
+        const revision = paperRevision;
         try {
             const paper = await apiCall("GET", "/api/v1/workspaces/" + encodeURIComponent(wsId) + "/papers/" + encodeURIComponent(paperId));
+            if (revision !== paperRevision || wsId !== currentWorkspaceId) return;
             const title = await requestTextInput("编辑论文标题", paper.title || "");
-            if (title === false || title === null) return;
+            if (title === false || title === null || revision !== paperRevision || wsId !== currentWorkspaceId) return;
             await apiCall(
                 "PATCH",
                 "/api/v1/workspaces/" + encodeURIComponent(wsId) + "/papers/" + encodeURIComponent(paperId),
@@ -931,6 +944,7 @@
 
     async function deletePaper(wsId, paperId) {
         if (!await requestConfirmation("删除该论文？", "删除论文")) return;
+        if (!wsId || wsId !== currentWorkspaceId) return;
         try {
             await apiCall(
                 "DELETE",
@@ -948,6 +962,7 @@
         if (!wsId || !paperId) return;
         try {
             if (!await requestConfirmation("将论文内容发送给已配置的模型，提取元数据？", "确认模型充实")) return;
+            if (wsId !== currentWorkspaceId) return;
             const result = await apiCall("POST", "/api/v1/workspaces/" + encodeURIComponent(wsId) + "/papers/" + encodeURIComponent(paperId) + "/enrich", { confirm_enrich: true });
             if (result.status === "enriched") showToast("论文元数据已更新", "success");
             else showToast("未更新元数据，请检查模型与权限配置。", "warning");
@@ -1046,8 +1061,10 @@
     }
 
     async function viewExperience(wsId, experienceId) {
+        const revision = experienceRevision;
         try {
             const item = await apiCall("GET", "/api/v1/workspaces/" + encodeURIComponent(wsId) + "/experiences/" + encodeURIComponent(experienceId));
+            if (revision !== experienceRevision || wsId !== currentWorkspaceId) return;
             await showJsonDetails("经验详情", item);
         } catch (error) {
             showToast("读取经验失败：" + error.message, "error");
@@ -1055,14 +1072,16 @@
     }
 
     async function editExperience(wsId, experienceId, scope) {
+        const revision = experienceRevision;
         try {
             const item = await apiCall("GET", "/api/v1/workspaces/" + encodeURIComponent(wsId) + "/experiences/" + encodeURIComponent(experienceId));
+            if (revision !== experienceRevision || wsId !== currentWorkspaceId) return;
             const summary = await requestTextInput(
                 "编辑经验摘要",
                 item.summary || "",
                 { multiline: true, rows: 7 }
             );
-            if (summary === false || summary === null) return;
+            if (summary === false || summary === null || revision !== experienceRevision || wsId !== currentWorkspaceId) return;
             await apiCall(
                 "PATCH",
                 "/api/v1/workspaces/" + encodeURIComponent(wsId) + "/experiences/" + encodeURIComponent(experienceId),
@@ -1178,8 +1197,10 @@
     }
 
     async function viewTool(wsId, language, toolId) {
+        const revision = toolRevision;
         try {
             const tool = await apiCall("GET", "/api/v1/workspaces/" + encodeURIComponent(wsId) + "/tools/" + encodeURIComponent(language) + "/" + encodeURIComponent(toolId));
+            if (revision !== toolRevision || wsId !== currentWorkspaceId) return;
             await showJsonDetails("工具详情", tool);
         } catch (error) {
             showToast("读取工具失败：" + error.message, "error");
@@ -1187,6 +1208,7 @@
     }
 
     async function prepareTool(wsId, language, toolId) {
+        const revision = toolRevision;
         try {
             const fields = [
                 { name: "input_path", label: "工作区内输入文件", hint: "例如 data/matrix.csv" },
@@ -1200,7 +1222,8 @@
                     ["hierarchical-clustering", "层次聚类摘要"], ["time-series", "时间序列"],
                     ["t-test", "前后两半比较"], ["chi-square", "卡方检验"], ["anova", "方差分析"],
                     ["random-forest", "随机森林依赖检查"], ["gradient-boosting", "梯度提升依赖检查"]
-                ] }, { name: "columns", label: "分析列（英文逗号分隔）", hint: "例如 x1,x2" });
+                ] }, { name: "columns", label: "分析列（英文逗号分隔）", hint: "例如 x1,x2" },
+                { name: "clusters", label: "聚类数", hint: "默认 2，最多 256", min: 2, max: 256, onlyForKind: "kmeans" });
             } else if (["umap", "r-umap"].includes(toolId)) {
                 fields.push(
                     { name: "n_neighbors", label: "邻居数", hint: "默认 15，小于行数", min: 2 },
@@ -1212,10 +1235,11 @@
                 title: "检查工具参数 · " + toolId, fields: fields, acceptLabel: "检查",
                 message: "只预览命令，不运行脚本，也不检查文件内容。内置工具未指定输入时使用示例数据。"
             });
-            if (!values || wsId !== currentWorkspaceId) return;
+            if (!values || revision !== toolRevision || wsId !== currentWorkspaceId) return;
             const request = { dry_run: true, parameters: {} };
             for (const field of fields) {
-                const value = values[field.name].trim();
+                if (field.onlyForKind && values.tool_kind !== field.onlyForKind) continue;
+                const value = (values[field.name] || "").trim();
                 if (!value) continue;
                 if (field.name.endsWith("_path")) request[field.name] = value;
                 else request.parameters[field.name] = field.min == null ? value : Number(value);
@@ -1225,7 +1249,7 @@
                 "/api/v1/workspaces/" + encodeURIComponent(wsId) + "/tools/" + encodeURIComponent(language) + "/" + encodeURIComponent(toolId) + "/prepare",
                 request
             );
-            if (wsId !== currentWorkspaceId) return;
+            if (revision !== toolRevision || wsId !== currentWorkspaceId) return;
             await showJsonDetails("工具检查结果", {
                 tool_id: result.tool_id,
                 status: "命令已准备，未执行",
@@ -1235,7 +1259,7 @@
                 ...request.parameters
             });
         } catch (error) {
-            showToast("检查工具失败：" + error.message, "error");
+            if (wsId === currentWorkspaceId) showToast("检查工具失败：" + error.message, "error");
         }
     }
 
@@ -1875,7 +1899,7 @@
                 "<td>" + escapeHtml(item.instruction || "-") + "</td>" +
                 "<td><span class=\"status-badge " + (item.status === "success" ? "success" : item.status === "error" ? "error" : "info") + "\">" + escapeHtml(localizeStatus(item.status || "pending")) + "</span></td>" +
                 "<td>" +
-                (item.status === "pending"
+                (item.status === "pending" || item.status === "failed"
                     ? "<button class=\"btn btn-sm btn-primary\" data-action=\"confirm-artifact\" data-id=\"" + escapeAttribute(item.id) + "\">确认生成</button> "
                     : "") +
                 "<button class=\"btn btn-sm btn-secondary\" data-action=\"view-artifact\" data-id=\"" + escapeAttribute(item.id) + "\">查看</button> " +
@@ -1900,7 +1924,7 @@
                 type: artifactType,
                 workspace_id: currentWorkspaceId
             });
-            showToast("已加入待人工确认列表", "success");
+            showToast(data.status === "success" ? "该制品已生成" : "已加入待人工确认列表", "success");
             loadSelfEvolution();
             document.getElementById("self-evolution-form").classList.add("hidden");
             document.getElementById("se-instruction").value = "";
@@ -1919,11 +1943,11 @@
     }
 
     async function deleteArtifact(id) {
-        if (!await requestConfirmation("确定要删除此制品吗？", "删除制品")) return;
+        if (!await requestConfirmation("删除这条候选记录？已生成的文件会保留。", "删除候选记录")) return;
         try {
             var data = await apiCall("DELETE", "/api/v1/self-evolution/" + encodeURIComponent(id));
             if (data.success) {
-                showToast("制品删除成功", "success");
+                showToast("已删除候选记录", "success");
                 loadSelfEvolution();
             } else {
                 showToast(data.error || "删除制品失败", "error");

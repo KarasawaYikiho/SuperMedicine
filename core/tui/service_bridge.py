@@ -422,6 +422,31 @@ def _add_provider(value: str, paths: RuntimePaths) -> dict[str, Any]:
     return ServiceResult.failure("invalid_provider_input", "请检查提供方参数。").to_dict()
 
 
+def _preview_tool(tools: ExperimentToolService, workspace: str, value: str) -> dict[str, Any]:
+    """Parse a tool ID and an optional JSON object. Never accept shell input."""
+    target, *tail = value.removeprefix("check:").strip().split(maxsplit=1) or [""]
+    language, _, tool_id = target.partition("/")
+    try:
+        options = json.loads(tail[0]) if tail else {}
+        if not isinstance(options, dict) or language not in {"python", "r"} or not tool_id:
+            raise ValueError
+    except (ValueError, RecursionError):
+        return ServiceResult.failure("invalid_tool_candidate", "请检查工具 ID 和 JSON 参数。").to_dict()
+    result = tools.prepare_tool(
+        workspace, language, tool_id, dry_run=True,
+        input_path=options.pop("input_path", None), output_path=options.pop("output_path", None),
+        parameters=options,
+    )
+    if not result.ok or not result.data:
+        return ServiceResult.failure(
+            result.error.code if result.error else "tool_error", "请检查工具和参数。"
+        ).to_dict()
+    # Do not send local paths, file contents or arbitrary commands to the terminal.
+    return ServiceResult.success({
+        key: result.data[key] for key in ("tool_id", "language", "status", "dry_run", "missing_runtime")
+    }).to_dict()
+
+
 def perform_action(route: str, value: str, target: Any) -> dict[str, Any]:
     """Execute the primary business action exposed by each TUI page."""
     paths = _paths(target)
@@ -500,6 +525,8 @@ def perform_action(route: str, value: str, target: Any) -> dict[str, Any]:
                 meta={"service": "opentui", "route": route},
             ).to_dict()
         tools = _tools(paths)
+        if value.startswith("check:"):
+            return _preview_tool(tools, workspace_id, value)
         if value == "init":
             return tools.initialize_tools(workspace_id).to_dict()
         if value.startswith("add:"):

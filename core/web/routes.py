@@ -80,8 +80,11 @@ def register_status_routes(app: Any, runtime: WebRuntime) -> None:
     async def chat(request: dict[str, Any]) -> dict[str, Any]:
         """Send a message to the Kernel and return the response."""
         message = request.get("message", "")
-        workspace_id = request.get("workspace_id") or None
-        agent_mode = request.get("agent_mode") or None
+        workspace_id = request.get("workspace_id")
+        agent_mode = request.get("agent_mode")
+        if workspace_id is not None and not isinstance(workspace_id, str):
+            return web_error("Invalid workspace id", 400, code="invalid_workspace_id")
+        workspace_id = workspace_id or None
         if not isinstance(message, str) or not message.strip():
             return web_error("No message provided", 400)
         if agent_mode not in (None, "single", "multi"):
@@ -121,22 +124,22 @@ def register_workspace_paper_routes(app: Any, runtime: WebRuntime) -> None:
         return application_data(runtime.application.list_workspaces())
 
     @app.post("/api/v1/workspaces")
-    async def workspace_create(request: dict[str, Any]) -> dict[str, Any]:
+    def workspace_create(request: dict[str, Any]) -> dict[str, Any]:
         """Initialize a new workspace."""
         workspace_id = request.get("id", "")
-        if not workspace_id:
+        if not isinstance(workspace_id, str) or not workspace_id.strip():
             return web_error("No workspace id provided", 400)
         return application_data(
             runtime.application.create_workspace(workspace_id, name=request.get("name"))
         )
 
     @app.get("/api/v1/workspaces/{workspace_id}")
-    async def workspace_get(workspace_id: str) -> dict[str, Any]:
+    def workspace_get(workspace_id: str) -> dict[str, Any]:
         """Show one workspace by id."""
         return application_data(runtime.application.get_workspace(workspace_id))
 
     @app.delete("/api/v1/workspaces/{workspace_id}")
-    async def workspace_remove(
+    def workspace_remove(
         workspace_id: str, request: dict[str, Any] | None = None
     ) -> dict[str, Any]:
         """Delete a workspace after confirmation."""
@@ -187,7 +190,7 @@ def register_workspace_paper_routes(app: Any, runtime: WebRuntime) -> None:
         )
 
     @app.get("/api/v1/workspaces/{workspace_id}/papers/{paper_id}")
-    async def paper_get(workspace_id: str, paper_id: str) -> dict[str, Any]:
+    def paper_get(workspace_id: str, paper_id: str) -> dict[str, Any]:
         """Show one paper by id."""
         return service_data(
             runtime.service("paper_rag").show_paper(workspace_id, paper_id)
@@ -241,7 +244,7 @@ def register_experience_tool_routes(app: Any, runtime: WebRuntime) -> None:
         )
 
     @app.post("/api/v1/workspaces/{workspace_id}/experiences")
-    async def experience_create(
+    def experience_create(
         workspace_id: str, request: dict[str, Any]
     ) -> dict[str, Any]:
         """Add a new experience."""
@@ -262,7 +265,7 @@ def register_experience_tool_routes(app: Any, runtime: WebRuntime) -> None:
         )
 
     @app.get("/api/v1/workspaces/{workspace_id}/experiences/{experience_id}")
-    async def experience_get(workspace_id: str, experience_id: str) -> dict[str, Any]:
+    def experience_get(workspace_id: str, experience_id: str) -> dict[str, Any]:
         """View one experience by id."""
         return service_data(
             runtime.service("experience_evolution").view_experience(
@@ -271,7 +274,7 @@ def register_experience_tool_routes(app: Any, runtime: WebRuntime) -> None:
         )
 
     @app.post("/api/v1/workspaces/{workspace_id}/experiences/suggest")
-    async def experience_suggest(
+    def experience_suggest(
         workspace_id: str, request: dict[str, Any]
     ) -> dict[str, Any]:
         """Suggest a safe scope and tags before persisting an experience."""
@@ -288,7 +291,7 @@ def register_experience_tool_routes(app: Any, runtime: WebRuntime) -> None:
         )
 
     @app.patch("/api/v1/workspaces/{workspace_id}/experiences/{experience_id}")
-    async def experience_update(
+    def experience_update(
         workspace_id: str, experience_id: str, request: dict[str, Any]
     ) -> dict[str, Any]:
         """Edit one experience without exposing its backing file."""
@@ -339,7 +342,7 @@ def register_experience_tool_routes(app: Any, runtime: WebRuntime) -> None:
         }
 
     @app.delete("/api/v1/workspaces/{workspace_id}/experiences/{experience_id}")
-    async def experience_remove(
+    def experience_remove(
         workspace_id: str, experience_id: str, request: dict[str, Any]
     ) -> dict[str, Any]:
         """Delete one experience after confirmation."""
@@ -376,14 +379,14 @@ def register_experience_tool_routes(app: Any, runtime: WebRuntime) -> None:
         )
 
     @app.post("/api/v1/workspaces/{workspace_id}/tools/initialize")
-    async def tool_initialize(workspace_id: str) -> dict[str, Any]:
+    def tool_initialize(workspace_id: str) -> dict[str, Any]:
         """Create the workspace tool layout."""
         return service_data(
             runtime.service("experiment_tool").initialize_tools(workspace_id)
         )
 
     @app.get("/api/v1/workspaces/{workspace_id}/tools/{language}/{tool_id}")
-    async def tool_get(
+    def tool_get(
         workspace_id: str, language: str, tool_id: str
     ) -> dict[str, Any]:
         """Show one tool using safe service data."""
@@ -398,6 +401,8 @@ def register_experience_tool_routes(app: Any, runtime: WebRuntime) -> None:
         workspace_id: str, language: str, tool_id: str, request: dict[str, Any]
     ) -> dict[str, Any]:
         """Validate and prepare a tool invocation."""
+        if request.keys() - {"dry_run", "input_path", "output_path", "parameters"}:
+            return web_error("Unknown tool preparation option", 422, code="tool_error")
         return service_data(
             runtime.service("experiment_tool").prepare_tool(
                 workspace_id,
@@ -421,14 +426,14 @@ def register_experience_tool_routes(app: Any, runtime: WebRuntime) -> None:
 def register_llm_permission_routes(app: Any, runtime: WebRuntime) -> None:
 
     @app.get("/api/v1/settings")
-    async def settings_get() -> Any:
+    def settings_get() -> Any:
         """Return all persistent settings through one discoverable endpoint."""
         return service_data(
             runtime.service("permission_log_system").settings()
         )
 
     @app.post("/api/v1/settings/application-log")
-    async def settings_application_log(
+    def settings_application_log(
         request: dict[str, Any],
     ) -> Any:
         """Update the total historical application-log size limit."""
@@ -442,14 +447,14 @@ def register_llm_permission_routes(app: Any, runtime: WebRuntime) -> None:
         )
 
     @app.get("/api/v1/llm/providers")
-    async def llm_providers() -> Any:
+    def llm_providers() -> Any:
         """List configured LLM providers."""
         return llm_provider_list_response(
             service_data(runtime.service("llm").list_providers())
         )
 
     @app.post("/api/v1/llm/providers")
-    async def llm_provider_create(request: dict[str, Any]) -> dict[str, Any]:
+    def llm_provider_create(request: dict[str, Any]) -> dict[str, Any]:
         """Add or update one LLM provider."""
         provider = request.get("provider") or request.get("name") or ""
         if not isinstance(provider, str) or not provider.strip():
@@ -479,17 +484,17 @@ def register_llm_permission_routes(app: Any, runtime: WebRuntime) -> None:
         )
 
     @app.get("/api/v1/llm/providers/{name}")
-    async def llm_provider_get(name: str) -> dict[str, Any]:
+    def llm_provider_get(name: str) -> dict[str, Any]:
         """Show one LLM provider."""
         return service_data(runtime.service("llm").show_provider(name))
 
     @app.delete("/api/v1/llm/providers/{name}")
-    async def llm_provider_delete(name: str) -> dict[str, Any]:
+    def llm_provider_delete(name: str) -> dict[str, Any]:
         """Delete one configured provider."""
         return service_data(runtime.service("llm").delete_provider(name))
 
     @app.post("/api/v1/llm/switch")
-    async def llm_switch(request: dict[str, Any]) -> dict[str, Any]:
+    def llm_switch(request: dict[str, Any]) -> dict[str, Any]:
         """Switch the active LLM provider."""
         provider = request.get("provider", "")
         if not isinstance(provider, str) or not provider.strip():
@@ -499,14 +504,14 @@ def register_llm_permission_routes(app: Any, runtime: WebRuntime) -> None:
     # ---- Permission endpoints ---------------------------------------------
 
     @app.get("/api/v1/permissions")
-    async def permission_status() -> dict[str, Any]:
+    def permission_status() -> dict[str, Any]:
         """Show current permission status."""
         return service_data(
             runtime.service("permission_log_system").permission_status()
         )
 
     @app.post("/api/v1/permissions/mode")
-    async def permission_set_mode(request: dict[str, Any]) -> dict[str, Any]:
+    def permission_set_mode(request: dict[str, Any]) -> dict[str, Any]:
         """Set the permission mode."""
         mode = request.get("mode", "")
         if not mode:
@@ -518,7 +523,7 @@ def register_llm_permission_routes(app: Any, runtime: WebRuntime) -> None:
         )
 
     @app.post("/api/v1/permissions/authorize")
-    async def permission_authorize(request: dict[str, Any]) -> dict[str, Any]:
+    def permission_authorize(request: dict[str, Any]) -> dict[str, Any]:
         """Authorize an external path."""
         path = request.get("path", "")
         if not path:
@@ -528,7 +533,7 @@ def register_llm_permission_routes(app: Any, runtime: WebRuntime) -> None:
         )
 
     @app.post("/api/v1/permissions/revoke")
-    async def permission_revoke(request: dict[str, Any]) -> dict[str, Any]:
+    def permission_revoke(request: dict[str, Any]) -> dict[str, Any]:
         """Revoke an authorized external path."""
         path = request.get("path", "")
         if not path:
@@ -538,7 +543,7 @@ def register_llm_permission_routes(app: Any, runtime: WebRuntime) -> None:
         )
 
     @app.post("/api/v1/permissions/check")
-    async def permission_check(request: dict[str, Any]) -> dict[str, Any]:
+    def permission_check(request: dict[str, Any]) -> dict[str, Any]:
         """Check whether the current mode allows one path operation."""
         path = request.get("path", "")
         if not path:
@@ -552,13 +557,13 @@ def register_llm_permission_routes(app: Any, runtime: WebRuntime) -> None:
 
 def register_multi_agent_routes(app: Any, runtime: WebRuntime) -> None:
     @app.get("/api/v1/multi-agent")
-    async def multi_agent_status() -> Any:
+    def multi_agent_status() -> Any:
         return service_data(
             runtime.service("permission_log_system").multi_agent_status()
         )
 
     @app.post("/api/v1/multi-agent")
-    async def multi_agent_set(request: dict[str, Any]) -> Any:
+    def multi_agent_set(request: dict[str, Any]) -> Any:
         enabled = request.get("enabled")
         if not isinstance(enabled, bool):
             return web_error("enabled must be a boolean", 400)
@@ -595,7 +600,7 @@ def register_log_experiment_routes(app: Any, runtime: WebRuntime) -> None:
     # ---- Experiment endpoints ---------------------------------------------
 
     @app.get("/api/v1/experiments")
-    async def experiment_list(session_file: str | None = None) -> Any:
+    def experiment_list(session_file: str | None = None) -> Any:
         """List protocols or show one persisted experiment session in full."""
         try:
             if session_file:
@@ -610,14 +615,14 @@ def register_log_experiment_routes(app: Any, runtime: WebRuntime) -> None:
             return web_error(str(exc), 400)
 
     @app.get("/api/v1/experiments/context")
-    async def experiment_context(protocol: str | None = None) -> dict[str, Any]:
+    def experiment_context(protocol: str | None = None) -> dict[str, Any]:
         """Return the selected protocol context used by the model."""
         return service_data(
             runtime.service("experiment_tool").experiment_context(protocol)
         )
 
     @app.post("/api/v1/experiments/configs")
-    async def experiment_config_create(request: dict[str, Any]) -> dict[str, Any]:
+    def experiment_config_create(request: dict[str, Any]) -> dict[str, Any]:
         """Create a reviewed experiment configuration."""
         return service_data(
             runtime.service("experiment_tool").add_experiment_config(
@@ -629,7 +634,7 @@ def register_log_experiment_routes(app: Any, runtime: WebRuntime) -> None:
         )
 
     @app.post("/api/v1/experiments")
-    async def experiment_create(request: dict[str, Any]) -> dict[str, Any]:
+    def experiment_create(request: dict[str, Any]) -> dict[str, Any]:
         """Start a new experiment."""
         protocol = request.get("protocol", "")
         if not protocol:
@@ -641,7 +646,7 @@ def register_log_experiment_routes(app: Any, runtime: WebRuntime) -> None:
         )
 
     @app.post("/api/v1/experiments/{session_file}/submit")
-    async def experiment_submit(
+    def experiment_submit(
         session_file: str, request: dict[str, Any]
     ) -> dict[str, Any]:
         """Submit data for an experiment step."""
@@ -685,7 +690,7 @@ def register_agent_evolution_routes(app: Any, runtime: WebRuntime) -> None:
         )
 
     @app.post("/api/v1/self-evolution/generate")
-    async def self_evolution_generate(request: dict[str, Any]) -> dict[str, Any]:
+    def self_evolution_generate(request: dict[str, Any]) -> dict[str, Any]:
         """Generate a self evolution artifact."""
         instruction = request.get("instruction", "")
         artifact_type = request.get("type", "markdown")
@@ -701,21 +706,21 @@ def register_agent_evolution_routes(app: Any, runtime: WebRuntime) -> None:
         )
 
     @app.post("/api/v1/self-evolution/{artifact_id}/confirm")
-    async def self_evolution_confirm(artifact_id: str) -> dict[str, Any]:
+    def self_evolution_confirm(artifact_id: str) -> dict[str, Any]:
         """Confirm and generate one queued recommendation."""
         return service_data(
             runtime.service("experience_evolution").confirm_evolution(artifact_id)
         )
 
     @app.get("/api/v1/self-evolution/{artifact_id}")
-    async def self_evolution_get(artifact_id: str) -> dict[str, Any]:
+    def self_evolution_get(artifact_id: str) -> dict[str, Any]:
         """View one self evolution artifact."""
         return service_data(
             runtime.service("experience_evolution").get_evolution_artifact(artifact_id)
         )
 
     @app.delete("/api/v1/self-evolution/{artifact_id}")
-    async def self_evolution_delete(artifact_id: str) -> dict[str, Any]:
+    def self_evolution_delete(artifact_id: str) -> dict[str, Any]:
         """Delete one self evolution artifact."""
         return service_data(
             runtime.service("experience_evolution").delete_evolution_artifact(
@@ -910,8 +915,12 @@ def register_websocket_routes(app: Any, runtime: WebRuntime) -> None:
                     await websocket.send_json({"type": "error", "content": "No message provided"})
                     continue
                 message = data.get("message", "")
-                workspace_id = data.get("workspace_id") or None
-                agent_mode = data.get("agent_mode") or None
+                workspace_id = data.get("workspace_id")
+                if workspace_id is not None and not isinstance(workspace_id, str):
+                    await websocket.send_json({"type": "error", "content": "无效的工作区。"})
+                    continue
+                workspace_id = workspace_id or None
+                agent_mode = data.get("agent_mode")
                 if agent_mode not in (None, "single", "multi"):
                     await websocket.send_json({"type": "error", "content": "无效的 Agent 模式。"})
                     continue
@@ -990,7 +999,7 @@ def register_static_routes(app: Any, runtime: WebRuntime) -> None:
         app.mount("/static", StaticFiles(directory=str(frontend_dir)), name="static")
 
         @app.get("/", response_class=HTMLResponse)
-        async def index() -> str:
+        def index() -> str:
             """Serve the frontend index page."""
             index_file = frontend_dir / "index.html"
             if index_file.exists():

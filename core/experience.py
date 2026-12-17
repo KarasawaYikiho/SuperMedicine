@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 import json
@@ -9,7 +10,7 @@ import tempfile
 import uuid
 from typing import Any, Literal
 
-from core.secure_files import atomic_write, exclusive_writer
+from core.secure_files import atomic_write, exclusive_writer, state_path
 from core.time_utils import utc_now
 from core.workspace import WorkspaceManager
 
@@ -202,23 +203,25 @@ class ExperienceStore:
 
     @property
     def general_confirmed_path(self) -> Path:
-        return (
-            Path(tempfile.gettempdir())
-            / GENERAL_EXPERIENCE_DIRNAME
-            / "general-experience"
-            / CONFIRMED_EXPERIENCE_FILENAME
+        return state_path(
+            Path(tempfile.gettempdir()), GENERAL_EXPERIENCE_DIRNAME,
+            "general-experience", CONFIRMED_EXPERIENCE_FILENAME,
         )
 
     def workspace_confirmed_path(self, workspace_id: str) -> Path:
         workspace = self.workspace_manager.get_workspace(workspace_id)
-        return (
-            workspace.path
-            / ".supermedicine"
-            / "rag"
-            / "local"
-            / "experience"
-            / CONFIRMED_EXPERIENCE_FILENAME
+        return state_path(
+            workspace.path, ".supermedicine", "rag", "local", "experience",
+            CONFIRMED_EXPERIENCE_FILENAME,
         )
+
+    def _scope_path(self, workspace_id: str, scope: ExperienceScope) -> Path:
+        if scope == "workspace":
+            return self.workspace_confirmed_path(workspace_id)
+        if scope == "general":
+            self.workspace_manager.get_workspace(workspace_id)
+            return self.general_confirmed_path
+        raise ExperienceValidationError("Experience scope must be workspace or general")
 
     def store_confirmed_experience(
         self, record: ExperienceRecord | dict[str, Any]
@@ -361,7 +364,6 @@ class ExperienceStore:
     ) -> list[ExperienceRecord]:
         """List records visible from the explicit workspace context."""
 
-        self.workspace_manager.get_workspace(workspace_id)
         records = self.list_workspace_experiences(workspace_id)
         if include_general:
             records.extend(self.list_general_experiences())
@@ -377,15 +379,13 @@ class ExperienceStore:
     ) -> ExperienceRecord:
         """Get a visible record by id from a caller-supplied workspace context."""
 
-        candidates: list[ExperienceRecord] = []
-        if scope in (None, "workspace"):
-            candidates.extend(self.list_workspace_experiences(workspace_id))
-        if (scope in (None, "general")) and include_general:
-            self.workspace_manager.get_workspace(workspace_id)
-            candidates.extend(self.list_general_experiences())
-        for record in candidates:
-            if record.id == record_id:
-                return record
+        scopes: tuple[ExperienceScope, ...] = ("workspace", "general") if scope is None else (scope,)
+        for current in scopes:
+            if current == "general" and not include_general:
+                continue
+            for record in self._iter_jsonl(self._scope_path(workspace_id, current)):
+                if record.id == record_id:
+                    return record
         raise ExperienceValidationError(f"Experience record not found: {record_id}")
 
     def edit_experience(
@@ -400,14 +400,9 @@ class ExperienceStore:
     ) -> ExperienceRecord:
         """Edit one record in its explicit scope while preserving privacy rules."""
 
-        self.workspace_manager.get_workspace(workspace_id)
-        path = (
-            self.general_confirmed_path
-            if scope == "general"
-            else self.workspace_confirmed_path(workspace_id)
-        )
+        path = self._scope_path(workspace_id, scope)
         path.parent.mkdir(parents=True, exist_ok=True)
-        with exclusive_writer(path.with_suffix(".lock")):
+        with exclusive_writer(state_path(path.parent, path.with_suffix(".lock").name)):
             records = self._read_jsonl(path)
             updated: ExperienceRecord | None = None
             rewritten: list[ExperienceRecord] = []
@@ -441,14 +436,9 @@ class ExperienceStore:
     ) -> ExperienceRecord:
         """Delete one record from its explicit scope and return the deleted record."""
 
-        self.workspace_manager.get_workspace(workspace_id)
-        path = (
-            self.general_confirmed_path
-            if scope == "general"
-            else self.workspace_confirmed_path(workspace_id)
-        )
+        path = self._scope_path(workspace_id, scope)
         path.parent.mkdir(parents=True, exist_ok=True)
-        with exclusive_writer(path.with_suffix(".lock")):
+        with exclusive_writer(state_path(path.parent, path.with_suffix(".lock").name)):
             records = self._read_jsonl(path)
             deleted: ExperienceRecord | None = None
             remaining: list[ExperienceRecord] = []
@@ -490,7 +480,7 @@ class ExperienceStore:
     def _append_jsonl(self, path: Path, record: ExperienceRecord) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         line = json.dumps(record.to_dict(), ensure_ascii=False, sort_keys=True) + "\n"
-        with exclusive_writer(path.with_suffix(".lock")):
+        with exclusive_writer(state_path(path.parent, path.with_suffix(".lock").name)):
             with path.open("a", encoding="utf-8", newline="\n") as handle:
                 handle.write(line)
 
@@ -502,9 +492,11 @@ class ExperienceStore:
         atomic_write(path, content.encode("utf-8"))
 
     def _read_jsonl(self, path: Path) -> list[ExperienceRecord]:
+        return list(self._iter_jsonl(path))
+
+    def _iter_jsonl(self, path: Path) -> Iterator[ExperienceRecord]:
         if not path.is_file():
-            return []
-        records: list[ExperienceRecord] = []
+            return
         with path.open("r", encoding="utf-8") as handle:
             for line in handle:
                 stripped = line.strip()
@@ -515,8 +507,7 @@ class ExperienceStore:
                     raise ExperienceValidationError(
                         "Experience JSONL rows must be objects"
                     )
-                records.append(ExperienceRecord.from_dict(loaded))
-        return records
+                yield ExperienceRecord.from_dict(loaded)
 
     def _records_to_markdown(self, records: list[ExperienceRecord]) -> str:
         lines = ["# Experience Export", ""]

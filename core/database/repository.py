@@ -7,6 +7,7 @@ for sessions and agents, following the repository pattern for clean data access.
 from __future__ import annotations
 
 import json
+import math
 from abc import ABC, abstractmethod
 from datetime import datetime, timezone
 from typing import Any, Generic, TypeVar
@@ -130,10 +131,12 @@ class SessionRepository(Repository[dict[str, Any]]):
         now = datetime.now(timezone.utc).isoformat()
         data = json.dumps(entity.get("data", {}))
 
-        self._db.execute(
+        cursor = self._db.execute(
             "UPDATE sessions SET data = ?, updated_at = ? WHERE id = ?",
             (data, now, entity["id"])
         )
+        if not cursor.rowcount:
+            raise ValueError("Session no longer exists")
 
         entity["updated_at"] = now
         return entity
@@ -181,11 +184,14 @@ class SessionRepository(Repository[dict[str, Any]]):
         Returns:
             List of sessions within age limit
         """
+        if isinstance(max_age_seconds, bool) or not math.isfinite(max_age_seconds) or max_age_seconds < 0:
+            raise ValueError("max_age_seconds must be finite and nonnegative")
         cutoff = datetime.now(timezone.utc).timestamp() - max_age_seconds
         cutoff_iso = datetime.fromtimestamp(cutoff, tz=timezone.utc).isoformat()
 
         rows = self._db.fetchall(
-            "SELECT id, data, created_at, updated_at FROM sessions WHERE created_at > ?",
+            "SELECT id, data, created_at, updated_at FROM sessions "
+            "WHERE julianday(created_at) > julianday(?) ORDER BY created_at DESC",
             (cutoff_iso,)
         )
         return [
@@ -303,10 +309,12 @@ class AgentRepository(Repository[dict[str, Any]]):
         now = datetime.now(timezone.utc).isoformat()
         state = json.dumps(entity.get("state", {}))
 
-        self._db.execute(
+        cursor = self._db.execute(
             "UPDATE agents SET state = ?, updated_at = ? WHERE id = ?",
             (state, now, entity["id"])
         )
+        if not cursor.rowcount:
+            raise ValueError("Agent no longer exists")
 
         entity["updated_at"] = now
         return entity
@@ -354,7 +362,7 @@ class AgentRepository(Repository[dict[str, Any]]):
         """
         rows = self._db.fetchall(
             "SELECT id, name, state, created_at, updated_at FROM agents "
-            "WHERE json_extract(state, '$.enabled') = 1 OR json_extract(state, '$.enabled') IS NULL"
+            "WHERE COALESCE(json_extract(state, '$.enabled'), 1) = 1 ORDER BY name"
         )
         return [
             {

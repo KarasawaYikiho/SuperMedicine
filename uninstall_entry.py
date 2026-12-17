@@ -111,10 +111,6 @@ def _safe_display(path: Path, project_dir: Path) -> str:
         return "<outside-project>"
 
 
-def _is_within(path: Path, root: Path) -> bool:
-    return path.resolve().is_relative_to(root.resolve())
-
-
 def _load_install_record(project_dir: Path) -> dict[str, Any]:
     record_path = project_dir / INSTALL_RECORD
     if record_path.resolve() != record_path or not record_path.is_file():
@@ -234,7 +230,10 @@ def _payload_paths(
         return
     installed = record.get("installed_components")
     definitions = manifest.get("components")
-    if not isinstance(installed, list) or not isinstance(definitions, dict):
+    if (
+        not isinstance(installed, list) or not isinstance(definitions, dict)
+        or any(not isinstance(name, str) or not isinstance(definitions.get(name), dict) for name in installed)
+    ):
         skipped.append("missing-component-inventory")
         return
     requested = []
@@ -243,20 +242,33 @@ def _payload_paths(
             requested.append(name)
         else:
             skipped.append(f"component-not-installed:{name}")
+    remaining = [name for name in installed if name not in requested]
+    for name in remaining:
+        dependencies = definitions[name].get("dependencies", [])
+        if not isinstance(dependencies, list) or any(dep in requested for dep in dependencies):
+            skipped.append(f"component-required-by:{name}")
+            return
+    if not requested:
+        return
     selectors = [
         _resolve_candidate(project_dir, entry)
         for entry in _iter_component_file_paths(definitions, requested)
     ]
-    other_trees = [
+    other_selectors = [
         _resolve_candidate(project_dir, entry)
-        for entry in _iter_component_file_paths(definitions, [name for name in installed if name not in requested and isinstance(name, str)])
-        if entry.endswith("/")
+        for entry in _iter_component_file_paths(definitions, remaining)
     ]
     for raw_path in inventory:
         path = _resolve_candidate(project_dir, raw_path)
+        # This selector is shared by every installed component, even when
+        # only the first one explicitly lists it in the manifest.
+        if path == project_dir / INSTALL_MANIFEST:
+            if not remaining:
+                yield raw_path
+            continue
         if any(
             path.is_relative_to(selector)
-            and not any(folder.is_relative_to(selector) and path.is_relative_to(folder) for folder in other_trees)
+            and not any(folder.is_relative_to(selector) and path.is_relative_to(folder) for folder in other_selectors)
             for selector in selectors
         ):
             yield raw_path
@@ -412,9 +424,10 @@ def _delete_path(path: Path) -> None:
 
 def _prune_empty_parent_directories(path: Path, project_dir: Path) -> None:
     """Remove only empty parents of an owned file, never the install root."""
-    current = path.parent.resolve()
-    root = project_dir.resolve()
-    while current != root and _is_within(current, root):
+    current = path.parent
+    while current != project_dir and current.is_relative_to(project_dir):
+        if current.resolve() != current:
+            break
         try:
             current.rmdir()
         except OSError:
@@ -596,22 +609,35 @@ def _cleanup_registry_keys(
     return cleaned, residuals
 
 
-def _retire_payload_paths(project: Path, removed: list[str]) -> None:
+def _retire_payload_paths(
+    project: Path, removed: list[str], completed: tuple[str, ...] | None,
+) -> None:
     """Do not reclaim a user's replacement files on a later uninstall/update."""
-    if not removed:
-        return
     record = _load_install_record(project)
     if record.get("name") != PROJECT_MARKER:
         return
-    removed_paths = {Path(name) for name in removed}
+    removed_paths = {project / name for name in removed}
     changed = False
     for source in (record, record.get("artifacts")):
-        if not isinstance(source, dict) or not isinstance(source.get("payload_files"), list):
+        if not isinstance(source, dict):
             continue
-        prior = source["payload_files"]
-        remaining = [p for p in prior if not isinstance(p, str) or Path(p) not in removed_paths]
-        if remaining != prior:
-            source["payload_files"] = remaining
+        for key in ("payload_files", "binaries"):
+            prior = source.get(key)
+            if not isinstance(prior, list):
+                continue
+            remaining = [
+                p for p in prior
+                if not isinstance(p, str) or _resolve_candidate(project, p) not in removed_paths
+            ]
+            if remaining != prior:
+                source[key] = remaining
+                changed = True
+        installed = source.get("installed_components")
+        if isinstance(installed, list) and (completed is None or completed):
+            retained = [name for name in installed if completed is not None and name not in completed]
+            if retained == installed:
+                continue
+            source["installed_components"] = retained
             changed = True
     if changed:
         # The installed Python modules may already have been removed.
@@ -645,23 +671,34 @@ def uninstall(
         preserve_user_data,
     )
     # A component-only removal must not change global PATH, services or registry.
-    record = _load_install_record(project_dir) if components is None else {}
+    selected = None if components is None else tuple(components)
+    record = _load_install_record(project_dir) if selected is None else {}
     candidates, skipped = collect_removal_candidates(
         project_dir,
         explicit_targets,
         preserve_user_data=preserve_user_data,
-        components=components,
+        components=selected,
     )
-    existing = [
-        candidate
-        for candidate in candidates
-        if candidate.path.exists() or candidate.path.is_symlink()
-    ]
+    if selected == ():
+        skipped.append("empty-component-selection")
+    blockers = [s for s in skipped if s.startswith((
+        "component-required-by:", "missing-component-inventory",
+        "empty-component-selection", "component-not-installed:",
+    ))]
+    if blockers:
+        logger.error("Cannot uninstall components: %s", ", ".join(blockers))
+        return {"status": "blocked", "planned": [], "removed": [], "skipped": skipped}
+    existing = []
+    missing: list[str] = []
+    for candidate in candidates:
+        if candidate.path.exists() or candidate.path.is_symlink():
+            existing.append(candidate)
+        elif candidate.recorded:
+            missing.append(candidate.path.relative_to(project_dir).as_posix())
     # Component removal relies on the manifest to select inventoried files.
     # Keep it until the end in case an executable is still open on Windows.
     manifest_path = project_dir / INSTALL_MANIFEST
-    if components is not None:
-        existing.sort(key=lambda item: item.path == manifest_path)
+    existing.sort(key=lambda item: item.path == manifest_path)
 
     if not dry_run and not yes and not (force and preserve_user_data):
         marker = PROJECT_MARKER if preserve_user_data else PURGE_MARKER
@@ -699,11 +736,13 @@ def uninstall(
     removed: list[str] = []
     residuals: list[Residual] = []
     planned: list[dict[str, str]] = []
+    prunable: dict[Path, Path] = {}
     for candidate in existing:
-        relative = _safe_display(candidate.path, project_dir)
+        # The plan already holds canonical paths; check again before deletion.
+        relative = candidate.path.relative_to(project_dir).as_posix()
         planned.append({"path": relative, "reason": candidate.reason})
         if not dry_run:
-            if components is not None and candidate.path == manifest_path and residuals:
+            if candidate.path == manifest_path and residuals:
                 skipped.append("manifest-retained-for-retry")
                 continue
             try:
@@ -719,7 +758,7 @@ def uninstall(
                 ):
                     raise OSError("Path changed since the removal plan was built")
                 _delete_path(candidate.path)
-                _prune_empty_parent_directories(candidate.path, project_dir)
+                prunable[candidate.path.parent] = candidate.path
                 removed.append(relative)
             except OSError as exc:
                 logger.error(
@@ -729,9 +768,15 @@ def uninstall(
                 )
                 residuals.append(_residual("file", relative, str(exc)))
 
-    if preserve_user_data and removed:
+    for path in prunable.values():
+        _prune_empty_parent_directories(path, project_dir)
+    if preserve_user_data and not dry_run:
         try:
-            _retire_payload_paths(project_dir, removed)
+            incomplete = residuals or any(
+                s.startswith(("payload-not-file:", "linked-path:", "outside-project:"))
+                for s in skipped
+            )
+            _retire_payload_paths(project_dir, removed + missing, () if incomplete else selected)
         except OSError as exc:
             residuals.append(_residual("file", INSTALL_RECORD, str(exc)))
 

@@ -155,62 +155,62 @@ class RAGService:
                 "Local RAG index is unavailable; generation was blocked.",
                 {"reason": type(exc).__name__},
             ) from exc
-        candidates = [
-            item
-            for item in response.get("items", [])
-            if isinstance(item, dict) and float(item.get("score", 0.0)) >= minimum
-        ]
-        errors: list[dict[str, Any]] = []
-        status = "used" if candidates else "empty"
-        if remaining and not local_only and settings["provider"] in {"hybrid", "pubmed"}:
+        seen: set[tuple[str, str, str]] = set()
+        sources: list[dict[str, Any]] = []
+
+        def append_sources(items: list[dict[str, Any]]) -> None:
+            nonlocal remaining
+            for item in items:
+                if not remaining or len(sources) >= top_k:
+                    break
+                if not isinstance(item, dict) or float(item.get("score", 0.0)) < minimum:
+                    continue
+                identity = (
+                    str(item.get("source", "")),
+                    str(item.get("id", "")),
+                    str(item.get("content_hash", "")),
+                )
+                if identity in seen:
+                    continue
+                snippet = str(item.get("snippet") or "")[:remaining]
+                if not snippet.strip():
+                    continue
+                seen.add(identity)
+                remaining -= len(snippet)
+                sources.append({**item, "snippet": snippet})
+
+        append_sources(response.get("items", []))
+        # Only optional hybrid calls can be elided. Required external checks
+        # must still fail closed even when the local ranking fills the budget.
+        required = settings["external_fallback"] == "error"
+        provider_name = settings["provider"]
+        if (
+            not local_only and settings["max_context_chars"] and (
+                provider_name == "pubmed"
+                or (provider_name == "hybrid" and (required or (remaining and len(sources) < top_k)))
+            )
+        ):
             external = PubmedRAGProvider(
                 timeout_seconds=settings["timeout_seconds"],
                 permission_engine=self._permission_engine,
                 agent_id=self._agent_id if agent_id is None else agent_id,
             ).query(query, top_k=top_k)
-            external_items = external.get("items", [])
+            external_items = external.get("items")
             if external.get("status") == "success" and isinstance(external_items, list):
-                candidates.extend(
-                    item for item in external_items
-                    if isinstance(item, dict) and float(item.get("score", 0.0)) >= minimum
+                append_sources(external_items)
+            elif required:
+                raise RuntimeInvariantError(
+                    "rag_external_unavailable",
+                    "External retrieval was required but unavailable; generation was blocked.",
+                    {"provider": settings["external_provider"]},
                 )
-                if external_items:
-                    status = "used"
             else:
-                if settings["external_fallback"] == "error":
-                    raise RuntimeInvariantError(
-                        "rag_external_unavailable",
-                        "External retrieval was required but unavailable; generation was blocked.",
-                        {"provider": settings["external_provider"]},
-                    )
-                status = "degraded"
-                raw_errors = external.get("errors", [])
-                if isinstance(raw_errors, list):
-                    errors.extend(item for item in raw_errors if isinstance(item, dict))
-        seen: set[tuple[str, str, str]] = set()
-        bounded_sources: list[dict[str, Any]] = []
-        for candidate in candidates:
-            if remaining <= 0 or len(bounded_sources) >= top_k:
-                break
-            identity = (
-                str(candidate.get("source", "")),
-                str(candidate.get("id", "")),
-                str(candidate.get("content_hash", "")),
-            )
-            if identity in seen:
-                continue
-            source = dict(candidate)
-            snippet = str(source.get("snippet") or "")[:remaining]
-            if not snippet.strip():
-                continue
-            seen.add(identity)
-            source["snippet"] = snippet
-            remaining -= len(snippet)
-            bounded_sources.append(source)
-        sources = tuple(bounded_sources)
-        if status != "degraded":
-            status = "used" if sources else "empty"
-        return RAGContext(status, sources, tuple(errors))
+                errors = external.get("errors")
+                return RAGContext(
+                    "degraded", tuple(sources),
+                    tuple(e for e in errors if isinstance(e, dict)) if isinstance(errors, list) else (),
+                )
+        return RAGContext("used" if sources else "empty", tuple(sources))
 
     @staticmethod
     def index_workspace_document(

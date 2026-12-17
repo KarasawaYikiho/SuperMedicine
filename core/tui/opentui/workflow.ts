@@ -115,6 +115,12 @@ export function createUiWorkflow(callUi) {
       const value = input.trim()
       const response = await request({ operation: "action", route, value })
       if (route === "tool") {
+        if (value.startsWith("check:")) {
+          const plan = response.data
+          if (plan?.status !== "prepared" || plan.dry_run !== true || !plan.tool_id) throw invalidResponse()
+          const runtime = plan.missing_runtime ? "未找到运行环境。" : "依赖未检查。"
+          return { message: safeUiText(plan.tool_id) + " 命令已准备，未执行。" + runtime }
+        }
         if (value === "init") return afterAction(route, "工具目录已初始化。")
         if (value.startsWith("add:")) return afterAction(route, toolNotice(response.data))
         return toolCandidates(response)

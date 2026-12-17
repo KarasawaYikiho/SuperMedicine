@@ -52,9 +52,10 @@ class ConfiguredLLMClient(LLMClient):
         """Apply the same constraints to stored defaults and one-off overrides."""
         options = {**self.config.generation, **{k: v for k, v in overrides.items() if v is not None}}
         api_format = str(options.pop("api_format", self.config.api_format)).strip().lower()
-        if api_format in {"openai_responses", "responses"} and "max_output_tokens" in options:
-            options["max_tokens"] = options.pop("max_output_tokens")
+        if overrides.get("max_output_tokens") is not None and overrides.get("max_tokens") is None:
+            options.pop("max_tokens", None)
         options.update(provider_options(options, api_format))
+        options.pop("max_output_tokens", None)
         return api_format, options
 
     def chat(self, messages: list[dict[str, str]], **kwargs: Any) -> dict[str, Any]:

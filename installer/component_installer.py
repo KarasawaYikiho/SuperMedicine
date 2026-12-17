@@ -26,6 +26,7 @@ import json
 import logging
 import os
 import shutil
+import stat
 import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -258,13 +259,23 @@ def _check_relative(entry: str) -> Path:
 
 def checked_target(root: Path, relative: Path) -> Path:
     """Reject file/parent links (including Windows junctions) and hardlinks."""
-    root = root.resolve()
+    return _target_info(root.resolve(), relative)[0]
+
+
+def _target_info(root: Path, relative: Path) -> tuple[Path, os.stat_result | None]:
+    """Resolve every target against the *original* canonical installation root."""
     path = root / relative
     if relative.anchor or ".." in relative.parts or path.resolve() != path:
         raise ComponentError(f"Unsafe install path: {relative}")
-    if path.is_file() and path.stat().st_nlink > 1:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return path, None
+    if stat.S_ISLNK(info.st_mode):
+        raise ComponentError(f"Unsafe install path: {relative}")
+    if stat.S_ISREG(info.st_mode) and info.st_nlink > 1:
         raise ComponentError(f"Shared install target: {relative}")
-    return path
+    return path, info
 
 
 def manifest_for_root(root: Path) -> Path:
@@ -275,12 +286,13 @@ def manifest_for_root(root: Path) -> Path:
 def _iter_source_files(
     source_root: Path,
     relative_entry: str,
+    *,
+    wheel: bool,
 ) -> list[tuple[Path, Path]]:
     """Expand a source, frozen payload or namespaced wheel entry."""
     relative = _check_relative(relative_entry)
     source = source_root / relative
     packaged = source_root / _WHEEL_RESOURCES
-    wheel = (packaged / "install.json").is_file()
     if wheel and not relative_entry.endswith("/"):
         if relative_entry == "package-lock.json":
             source = source_root / "core/tui" / relative
@@ -339,6 +351,8 @@ def get_component_files(
 
     root = Path(source_root).resolve() if source_root else Path.cwd()
     seen: dict[Path, Path] = {}
+    wheel = (root / _WHEEL_RESOURCES / "install.json").is_file()
+    scanned: set[str] = set()
 
     # A nested tree with its own component (e.g. core/web/) follows that
     # component's selection instead of leaking through the parent core/ tree.
@@ -355,7 +369,10 @@ def get_component_files(
             logger.warning("未知组件 '%s'，跳过", name)
             continue
         for entry in comp.files:
-            pairs = _iter_source_files(root, entry)
+            if entry in scanned:
+                continue
+            scanned.add(entry)
+            pairs = _iter_source_files(root, entry, wheel=wheel)
             if strict and not pairs:
                 raise ComponentError(f"Missing installation component: {entry}")
             for source, relative in pairs:
@@ -374,9 +391,9 @@ def get_component_files(
 # ---------------------------------------------------------------------------
 
 
-def _same_payload(source: Path, target: Path) -> bool:
+def _same_payload(source: Path, target: Path, right: os.stat_result) -> bool:
     """Skip unchanged upgrades without trusting timestamps or caching file data."""
-    left, right = source.stat(), target.stat()
+    left = source.stat()
     if left.st_size != right.st_size or left.st_mode != right.st_mode:
         return False
     with source.open("rb") as a, target.open("rb") as b:
@@ -440,24 +457,22 @@ def install_components(
         result.update({"status": "in-place", "file_count": 0, "payload_files": []})
         return result
 
-    for _, relative in files:
-        destination = checked_target(target_dir, relative)
-        if destination.exists() and not destination.is_file():
-            raise ComponentError(f"Target is not a regular file: {relative}")
-        if (
-            owned is not None
-            and destination.exists()
-            and relative.as_posix() not in owned
-        ):
-            raise ComponentError(f"Unmanaged file already exists: {relative}")
+    # There cannot be a conflict below an absent root. Still validate every
+    # destination immediately before writing, including on a fresh install.
+    existing: list[Path] = []
+    if target_dir.exists():
+        for _, relative in files:
+            destination, info = _target_info(target_dir, relative)
+            if info is None:
+                continue
+            if not stat.S_ISREG(info.st_mode):
+                raise ComponentError(f"Target is not a regular file: {relative}")
+            if owned is not None and relative.as_posix() not in owned:
+                raise ComponentError(f"Unmanaged file already exists: {relative}")
+            existing.append(destination)
 
     # Check for existing files when overwrite is False
     if not overwrite:
-        existing = [
-            target_dir / relative
-            for _, relative in files
-            if (target_dir / relative).exists()
-        ]
         if existing:
             result.update(
                 {
@@ -495,20 +510,31 @@ def install_components(
     try:
         try:
             for source, relative in files:
-                target = checked_target(target_dir, relative)
-                if target.is_file():
+                target, info = _target_info(target_dir, relative)
+                if info is not None:
+                    if not stat.S_ISREG(info.st_mode):
+                        raise ComponentError(f"Target is not a regular file: {relative}")
                     if not overwrite or (owned is not None and relative.as_posix() not in owned):
                         raise ComponentError(f"Unmanaged file already exists: {relative}")
-                    if _same_payload(source, target):
+                    if _same_payload(source, target, info):
                         continue
                 target.parent.mkdir(parents=True, exist_ok=True)
                 temporary = stage / "next"
                 shutil.copy2(source, temporary)
                 backup = None
-                if target.is_file():
+                if info is not None:
+                    # An upgrade can spend seconds staging an EXE. Never
+                    # claim a new or edited file as the old owned version.
+                    _, current = _target_info(target_dir, relative)
+                    if (current is None or not os.path.samestat(info, current)
+                            or info.st_mtime_ns != current.st_mtime_ns
+                            or info.st_size != current.st_size):
+                        raise ComponentError(f"Target changed during install: {relative}")
                     backup = stage / "backup" / relative
                     backup.parent.mkdir(parents=True, exist_ok=True)
                     os.replace(target, backup)
+                elif target.exists() or target.is_symlink():
+                    raise ComponentError(f"Target appeared during install: {relative}")
                 changes.append((target, backup))
                 os.replace(temporary, target)
                 copied += 1

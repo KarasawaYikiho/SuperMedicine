@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 import json
-import os
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 from typing import Any
+
+from permission.state_files import atomic_write, read_snapshot, state_path
 
 SENSITIVE_KEYS = {
     "api_key",
@@ -61,24 +61,36 @@ class CheckpointRepository:
     def task_ids(self) -> list[str]:
         if not self.base_dir.exists():
             return []
-        return sorted(path.name for path in self.base_dir.iterdir() if path.is_dir())
+        tasks = []
+        for path in self.base_dir.iterdir():
+            try:
+                if state_path(self.base_dir, path.name).is_dir():
+                    tasks.append(path.name)
+            except ValueError:
+                continue
+        return sorted(tasks)
+
+    def status_path(self, task_id: str, step: int) -> Path:
+        if isinstance(step, bool) or not isinstance(step, int) or step < 0:
+            raise ValueError("Checkpoint step must be a non-negative integer")
+        return state_path(self.base_dir, task_id, f"step-{step}", "status.json")
 
     def read(self, task_id: str, step: int) -> dict[str, Any] | None:
-        status_file = self.base_dir / task_id / f"step-{step}" / "status.json"
-        if not status_file.exists():
+        status_file = self.status_path(task_id, step)
+        if not status_file.is_file():
             return None
-        loaded = json.loads(status_file.read_text(encoding="utf-8"))
+        loaded = json.loads(read_snapshot(status_file))
         return loaded if isinstance(loaded, dict) else None
 
     def step_numbers(self, task_id: str) -> list[int]:
         """Include incomplete steps so an append never overwrites their evidence."""
-        task_dir = self.base_dir / task_id
+        task_dir = state_path(self.base_dir, task_id)
         if not task_dir.is_dir():
             return []
         numbers = []
         for path in task_dir.iterdir():
             suffix = path.name.removeprefix("step-")
-            if path.name.startswith("step-") and suffix.isascii() and suffix.isdigit() and path.is_dir():
+            if path.name.startswith("step-") and suffix.isascii() and suffix.isdigit():
                 numbers.append(int(suffix))
         return numbers
 
@@ -87,14 +99,14 @@ class CheckpointRepository:
         for number in sorted(self.step_numbers(task_id), reverse=True):
             try:
                 snapshot = self.read(task_id, number)
-            except (UnicodeError, json.JSONDecodeError):
+            except (ValueError, NotADirectoryError):
                 continue
             if snapshot is not None:
                 return number, snapshot
         return None
 
     def scan(self, task_id: str) -> CheckpointScan:
-        task_dir = self.base_dir / task_id
+        task_dir = state_path(self.base_dir, task_id)
         if not task_dir.exists():
             return CheckpointScan(task_id, [], [], "Task directory not found")
         if not task_dir.is_dir():
@@ -102,21 +114,25 @@ class CheckpointRepository:
         steps: list[dict[str, Any]] = []
         warnings: list[dict[str, Any]] = []
         for step_dir in task_dir.iterdir():
-            if not step_dir.is_dir() or not step_dir.name.startswith("step-"):
+            if not step_dir.name.startswith("step-"):
                 continue
-            try:
-                step = int(step_dir.name.removeprefix("step-"))
-            except ValueError:
+            suffix = step_dir.name.removeprefix("step-")
+            if not (suffix.isascii() and suffix.isdigit() and str(int(suffix)) == suffix):
                 warnings.append(
                     self._warning(
                         step_dir,
                         "invalid_step_name",
-                        "step directory suffix must be an integer",
+                        "step directory suffix must be a canonical non-negative integer",
                     )
                 )
                 continue
-            status_file = step_dir / "status.json"
-            if not status_file.exists():
+            step = int(suffix)
+            try:
+                status_file = state_path(task_dir, step_dir.name, "status.json")
+            except (ValueError, NotADirectoryError):
+                warnings.append(self._warning(step_dir, "unsafe_step", "invalid checkpoint path", step=step))
+                continue
+            if not status_file.is_file():
                 warnings.append(
                     self._warning(
                         step_dir, "missing_status", "step directory has no status.json"
@@ -124,7 +140,7 @@ class CheckpointRepository:
                 )
                 continue
             try:
-                data = json.loads(status_file.read_text(encoding="utf-8"))
+                data = json.loads(read_snapshot(status_file))
             except (UnicodeError, json.JSONDecodeError) as exc:
                 warnings.append(
                     self._warning(status_file, "malformed_json", str(exc), step=step)
@@ -176,7 +192,8 @@ class CheckpointManager:
         not_recoverable_reason: str | None = None,
         stage_history: list[dict[str, Any]] | None = None,
     ) -> Path:
-        step_dir = self.base_dir / task_id / f"step-{step}"
+        status_file = self.repository.status_path(task_id, step)
+        step_dir = status_file.parent
         step_dir.mkdir(parents=True, exist_ok=True)
         safe_result = sanitize_for_checkpoint(result or {})
         checkpoint = {
@@ -200,19 +217,7 @@ class CheckpointManager:
         }
         # Publish only a complete checkpoint; a failed serialization or write
         # must not erase the last usable status for this step.
-        temp_path: Path | None = None
-        try:
-            with NamedTemporaryFile(
-                mode="w", encoding="utf-8", dir=step_dir, suffix=".tmp", delete=False
-            ) as stream:
-                temp_path = Path(stream.name)
-                json.dump(checkpoint, stream, ensure_ascii=False, indent=2)
-                stream.flush()
-                os.fsync(stream.fileno())
-            temp_path.replace(step_dir / "status.json")
-        finally:
-            if temp_path is not None:
-                temp_path.unlink(missing_ok=True)
+        atomic_write(status_file, json.dumps(checkpoint, ensure_ascii=False).encode("utf-8"))
         return step_dir
 
     def load(self, task_id: str, step: int) -> dict[str, Any] | None:

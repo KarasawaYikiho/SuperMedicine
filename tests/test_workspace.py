@@ -1591,6 +1591,37 @@ def test_workspace_runner_checks_categorical_and_numerical_inputs():
         run("logistic-regression", binary, "x,y")
 
 
+def test_analysis_preserves_ties_categories_and_real_time_gaps():
+    from plugins.tools.python_data_analysis.runner import _ranks, run
+
+    assert _ranks([5, 1, 1, 2, 5, 5]) == [5, 1.5, 1.5, 3, 5, 5]
+    rows = [{"a": a, "b": b} for a, b in [("a|b", "c"), ("a", "b|c")]]
+    summary = run("all-light", rows, None)
+    assert len(summary["chi-square"]["observed"]) == 2
+    assert summary["correlation"]["status"] == "unavailable"
+    rows = [{"a": a} for a in ("1", "2", "NA", "8", "12", "inf", " 13 ")]
+    series = run("time-series", rows, "a")
+    assert series["n"] == 5 and series["adjacent_pairs"] == 2
+    assert series["first_difference_mean"] == 2.5
+    assert run("time-series", [{"a": "1"}] * 3, None)["lag1_autocorrelation"] is None
+    assert run("time-series", rows[:1], None)["first_difference_mean"] is None
+
+
+def test_analysis_clusters_and_input_limits():
+    from plugins.tools.python_data_analysis.runner import run
+
+    data = [{"x": str(n), "y": str(2 * n)} for n in (1, 10, 20, 2, 9, 21)]
+    result = run("kmeans", data, "x,y", clusters=3)
+    assert result["k"] == 3 and result["labels"] == [0, 1, 2, 0, 1, 2]
+    for clusters in [True, 1, 3.5, 7, 257]:
+        with pytest.raises(ValueError):
+            run("kmeans", data, None, clusters=clusters)
+    with pytest.raises(ValueError):
+        run("pca", data, None, clusters=2)
+    with pytest.raises(ValueError):
+        run("time-series", data, "x,y")
+
+
 def test_builtin_tools_install_runnable_resources_and_preserve_notes(tmp_path, monkeypatch):
     import shutil
 

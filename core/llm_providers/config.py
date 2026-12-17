@@ -18,12 +18,23 @@ def provider_options(values: Mapping[str, Any], api_format: str) -> dict[str, in
     if api_format not in {"openai", "openai_responses", "responses", "anthropic", "openrouter"}:
         raise ValueError("Unsupported api_format")
     result: dict[str, int | float] = {}
-    for name in ("timeout", "temperature", "top_p", "max_tokens"):
+    if "top_k" in values and api_format != "anthropic":
+        raise ValueError("top_k requires anthropic format")
+    if "max_output_tokens" in values:
+        if api_format not in {"openai_responses", "responses"}:
+            raise ValueError("max_output_tokens requires responses format")
+        if "max_tokens" in values:
+            raise ValueError("Specify only one output token limit")
+        values = {**values, "max_tokens": values["max_output_tokens"]}
+    for name in (
+        "timeout", "temperature", "top_p", "max_tokens", "top_k",
+        "frequency_penalty", "presence_penalty",
+    ):
         if name not in values:
             continue
         try:
             raw = str(values[name])
-            value = int(raw) if name == "max_tokens" else float(raw)
+            value = int(raw) if name in {"max_tokens", "top_k"} else float(raw)
             valid = math.isfinite(value)
         except (ValueError, OverflowError):
             raise ValueError(f"Invalid provider option: {name}") from None
@@ -31,6 +42,8 @@ def provider_options(values: Mapping[str, Any], api_format: str) -> dict[str, in
             valid = valid and 0 <= value <= (1 if api_format == "anthropic" else 2)
         elif name == "top_p":
             valid = valid and 0 < value <= 1
+        elif name in {"frequency_penalty", "presence_penalty"}:
+            valid = valid and api_format in {"openai", "openrouter"} and -2 <= value <= 2
         else:
             valid = valid and value > 0
         if not valid:

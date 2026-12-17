@@ -181,6 +181,40 @@ def test_external_limits_fallback_and_local_only_are_enforced(tmp_path, monkeypa
     assert seen == [7]
 
 
+def test_optional_hybrid_avoids_unusable_external_queries(tmp_path, monkeypatch):
+    from core.config_center import ConfigCenter
+    from core.runtime_capabilities import RuntimeInvariantError
+    from plugins.rag.pubmed_provider import PubmedRAGProvider
+
+    config = ConfigCenter(tmp_path / "config.yaml")
+    rag = RAGService(config, tmp_path / "config.yaml")
+    LocalRAGProvider(tmp_path / "rag/local").add_document("test text", {"id": "a"})
+    query = Mock(return_value={"status": "error"})
+    monkeypatch.setattr(PubmedRAGProvider, "query", query)
+    for limit in [{"top_k": 1}, {"max_context_chars": 1}, {"max_context_chars": 0}]:
+        config.set("rag", {"provider": "hybrid", **limit})
+        result = rag.retrieve("test")
+        assert result.status == ("empty" if limit.get("max_context_chars") == 0 else "used")
+    query.assert_not_called()
+    config.set("rag", {"top_k": 1, "provider": "hybrid", "external_fallback": "error"})
+    with pytest.raises(RuntimeInvariantError) as error:
+        rag.retrieve("test")
+    assert error.value.code == "rag_external_unavailable"
+    query.assert_called_once()
+
+
+def test_explicit_minimum_filters_all_rag_views_before_returning(tmp_path):
+    params = {"query": "sample", "storage_dir": str(tmp_path), "documents": ["sample one"]}
+    out = rag_plugin.execute("rag.query", {**params, "min_score": 20})["output"]
+    assert all(out[key] == [] for key in ("items", "results", "relevance_scores", "source_metadata"))
+    for invalid in ("nan", -1, True):
+        result = rag_plugin.execute("rag.query", {
+            **params, "min_score": invalid, "documents": ["not inserted"],
+        })
+        assert result["status"] == "plugin_error"
+    assert not LocalRAGProvider(tmp_path).query("inserted")["items"]
+
+
 def test_reimport_repairs_failed_index_from_original_without_replacing_curated_metadata(
     tmp_path, monkeypatch
 ):
@@ -569,7 +603,7 @@ def test_explicit_workspace_does_not_mix_in_previous_tool_context(kernel, tmp_pa
 
 @pytest.mark.parametrize("winerror", [None, 5, 32, 33])
 def test_index_reader_retries_windows_replace_overlap(tmp_path, monkeypatch, winerror):
-    from core import secure_files
+    from permission import state_files as secure_files
 
     provider = LocalRAGProvider(tmp_path)
     provider.add_document("first document")
@@ -598,7 +632,7 @@ def test_index_reader_retries_windows_replace_overlap(tmp_path, monkeypatch, win
 
 @pytest.mark.parametrize(("posix", "code", "attempts"), [(False, None, 13), (True, None, 1), (False, 123, 1)])
 def test_unreadable_index_never_becomes_empty_or_overwritten(tmp_path, monkeypatch, posix, code, attempts):
-    from core import secure_files
+    from permission import state_files as secure_files
 
     provider = LocalRAGProvider(tmp_path)
     provider.add_document("preserved")

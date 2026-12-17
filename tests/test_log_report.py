@@ -85,6 +85,28 @@ def test_readable_application_log_one_shot_suffix_and_oldest_pruning(
     assert not first.path.exists()
 
 
+def test_application_log_tail_is_bounded_redacted_and_preserves_physical_lines(tmp_path):
+    from core.logs.session import ApplicationLogError
+    manager = ApplicationLogManager(tmp_path)
+    manager.log_dir.mkdir(parents=True)
+    path = manager.log_dir / "supermedicine-20260101-000000.log"
+    path.write_text(
+        "[date] [INFO] [CLI] [session.demo] a\n"
+        "unstructured line\n[date] [INFO] [CLI] [other] [session.demo] ignore\n"
+        "[date] [INFO] [WEB] [session.demo] api_key=private-value\n",
+        encoding="utf-8",
+    )
+    snapshot = manager.follow_snapshot(session_id="demo", max_entries=1)
+    assert snapshot["entry_count"] == 2
+    assert [e["line"] for e in snapshot["entries"]] == [4]
+    assert manager.list()[0]["entry_count"] == 3
+    for view in (snapshot, manager.list(), manager.show(path.name), manager.list_entries()):
+        assert "private-value" not in str(view)
+    for bad in (True, 1.5, 0, -1):
+        with pytest.raises(ApplicationLogError):
+            manager.follow_snapshot(max_entries=bad)
+
+
 def test_log_directory_is_created_and_isolated_log_is_redacted(tmp_path):
     store = LogReportStore(tmp_path)
 

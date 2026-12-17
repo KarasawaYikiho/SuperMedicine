@@ -98,13 +98,21 @@ class TrackedLLMClient(LLMClient):
         self, messages: list[dict[str, str]], **kwargs: Any
     ) -> Generator[dict[str, Any], None, None]:
         """代理底层 client 的流式 chat，流结束后记录 usage。"""
-        last_usage: dict[str, Any] = {}
+        # Some providers emit input and output counters in separate events.
+        # They are snapshots, not increments. Keep the latest of each.
+        usage: dict[str, Any] = {}
+        model = None
         for chunk in self._wrapped.chat_stream(messages, **kwargs):
-            if chunk.get("usage"):
-                last_usage = chunk
+            if chunk.get("model"):
+                model = chunk["model"]
+            current = chunk.get("usage")
+            if isinstance(current, dict):
+                for key, alias in (("prompt_tokens", "input_tokens"), ("completion_tokens", "output_tokens")):
+                    if key in current or alias in current:
+                        usage[key] = current.get(key, current.get(alias))
             yield chunk
-        if last_usage:
-            self._record_usage(last_usage)
+        if usage:
+            self._record_usage({"model": model, "usage": usage})
 
     def complete(self, prompt: str, **kwargs: Any) -> dict[str, Any]:
         response = self._wrapped.complete(prompt, **kwargs)

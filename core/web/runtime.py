@@ -94,8 +94,16 @@ def service_data(result: ServiceResult[Any]) -> Any:
         "system_error": 500,
         "agent_harness_error": 400,
     }.get(code, 500)
+    # Tool exceptions can contain absolute filesystem paths or raw manifest
+    # values. Only the stable error code and a public hint belong in HTTP.
+    hints = {
+        "tool_error": "工具参数或路径无效，请检查输入、输出和选项。",
+        "invalid_tool_candidate": "无法导入该工具，请重新扫描并检查工具清单。",
+        "invalid_tool_manifest": "工具清单不完整或无效。",
+        "tool_not_found": "工作区中未找到指定工具。",
+    }
     return web_error(
-        error.message if error else "Service failed", status_code, code=public_code
+        hints.get(code, error.message if error else "Service failed"), status_code, code=public_code
     )
 
 

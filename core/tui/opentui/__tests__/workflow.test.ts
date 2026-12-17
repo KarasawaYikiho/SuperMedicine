@@ -114,6 +114,21 @@ test("search shows selectable remote candidates and refreshes the visible local 
   }
 })
 
+test("tool checks only accept dry-run acknowledgements, never commands", async () => {
+  const input = 'check:python/python-data-analysis {"tool_kind":"kmeans","clusters":3}'
+  const calls = []
+  const workflow = createUiWorkflow(async request => {
+    calls.push(request)
+    return { ok: true, data: { tool_id: "python-data-analysis", status: "prepared",
+      dry_run: calls.length === 1, command: ["private-path"] } }
+  })
+  const result = await workflow.onAction("tool", input)
+  expect(result.message).toContain("未执行")
+  expect(result.message).not.toContain("private-path")
+  expect(calls).toEqual([{ operation: "action", route: "tool", value: input }])
+  await expect(workflow.onAction("tool", input)).rejects.toThrow()
+})
+
 test("filtered tool scans import the selected language/id, not its transient row number", async () => {
   const { renderer, mockInput, renderOnce, captureCharFrame } = await createTestRenderer({ width: 105, height: 30 })
   const requests = []

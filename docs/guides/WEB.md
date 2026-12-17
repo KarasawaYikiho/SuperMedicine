@@ -34,8 +34,10 @@ Windows 命令行可用安装目录下的 `.\dist\SuperMedicine.exe` 代替 `sup
 | --- | --- |
 | 模型 | 已有名称可切换；新增示例：`add:demo https://api.example.com/v1 model DEMO_API_KEY timeout=60 max_tokens=2048`，先替换示例值 |
 | 论文 | `search:关键词` 或 `search:crossref:关键词`，选中候选项再导入 |
-| 工具 | `python` 或 `r` 扫描；`add:python/heatmap` 导入，不自动执行 |
+| 工具 | `python` 或 `r` 扫描；`add:python/heatmap` 导入；`check:python/heatmap` 只检查 |
 | 权限 | `multi:on` 或 `multi:off` 切换四角色工作流 |
+
+在已导入工具的工作区，可在工具 ID 后加一个 JSON 对象，例如 `check:python/python-data-analysis {"tool_kind":"kmeans","columns":"x1,x2","clusters":3}`。路径用 `input_path` 和 `output_path`，UMAP 参数用 `n_neighbors`、`n_components` 和 `seed`。KMeans 默认分两组，Web 的「聚类数」和 CLI 的 `--clusters` 均可设为 2–256，且不能超过不同完整观测的数量。
 
 ## 数据、更新与移除
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,7 @@ ACTION_CONTRACTS: dict[str, dict[str, Any]] = {
         "required_params": {"query": "str"},
         "optional_params": {
             "top_k": "int",
+            "min_score": "float",
             "provider": "local|mock_external|pubmed",
             "timeout_seconds": "float",
             "scope": "str",
@@ -55,7 +57,16 @@ def execute(
 
     try:
         if action == "rag.query":
+            minimum = float(str(params.get("min_score", 0)))
+            if not math.isfinite(minimum) or minimum < 0:
+                raise ValueError("min_score must be finite and nonnegative")
             output = _execute_query(params, context)
+            if minimum and output.get("status") == "success":
+                # Filter all parallel result views with one mask. The provider
+                # already normalized and redacted these records.
+                keep = [i for i, item in enumerate(output["items"]) if item["score"] >= minimum]
+                for key in ("items", "results", "source_metadata", "relevance_scores"):
+                    output[key] = [output[key][i] for i in keep]
         elif action in {"rag.context.store", "rag.context.retrieve"}:
             output = _execute_context(action, params)
         else:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from hashlib import sha256
 from functools import partial
 from pathlib import Path
@@ -28,7 +29,8 @@ from core.paper_import.contracts import (
 from core.paper_import.enrichment import PaperEnricher, PaperEnrichmentResult
 from core.paper_import.importer import PaperImporter
 from core.paper_import.online import OnlinePaperClient, OnlinePaperError
-from core.path_safety import validate_destructive_path
+from core.path_safety import reject_sensitive_content, validate_destructive_path
+from core.secure_files import atomic_write, exclusive_writer, read_snapshot, state_path
 from core.self_evolution import ARTIFACT_TYPE_WHITELIST, SelfEvolutionService
 from core.time_utils import utc_now
 from core.workspace import (
@@ -878,18 +880,24 @@ class ExperienceEvolutionService:
         """Queue a safe preview recommendation for explicit human confirmation."""
 
         def action() -> dict[str, Any]:
-            normalized = instruction.strip()
-            if not normalized:
+            if not isinstance(instruction, str) or not instruction.strip():
                 raise ValueError("self-evolution recommendation is empty")
+            normalized = instruction.strip()
+            reject_sensitive_content(normalized)
+            if workspace_id is not None and (not isinstance(workspace_id, str) or "\0" in workspace_id):
+                raise ValueError("invalid recommendation workspace")
             if artifact_type not in ARTIFACT_TYPE_WHITELIST:
                 raise ValueError("unsupported self-evolution artifact type")
-            digest = sha256(
-                f"{workspace_id or 'global'}\0{normalized}".encode("utf-8")
-            ).hexdigest()[:16]
+            # Preserve existing Markdown queue keys. Distinguish a workspace
+            # literally named "global" from the project-wide queue.
+            if artifact_type == "markdown" and workspace_id != "global":
+                key = f"{workspace_id or 'global'}\0{normalized}"
+            else:
+                key = json.dumps([workspace_id or None, artifact_type, normalized])
+            digest = sha256(key.encode("utf-8")).hexdigest()[:16]
             artifact_id = f"recommendation-{digest}"
-            directory = self.state_root / "self-evolution" / "recommendations"
-            directory.mkdir(parents=True, exist_ok=True)
-            path = directory / f"{artifact_id}.json"
+            path = self._artifact_path(artifact_id)
+            path.parent.mkdir(parents=True, exist_ok=True)
             payload = {
                 "id": artifact_id,
                 "type": artifact_type,
@@ -898,16 +906,16 @@ class ExperienceEvolutionService:
                 "workspace_id": workspace_id,
                 "source": source or {"kind": "manual"},
                 "created_at": utc_now(),
-                "output": f"self_evolution/generated/{artifact_id}.md",
+                "output": self._artifact_output(artifact_id, artifact_type),
             }
-            if path.is_file():
-                existing = json.loads(path.read_text(encoding="utf-8"))
-                if isinstance(existing, dict):
+            with exclusive_writer(state_path(path.parent, ".queue.lock")):
+                if path.is_file():
+                    existing = self._read_artifact(path)
+                    if (existing["type"] != artifact_type or existing["instruction"] != normalized
+                            or (existing.get("workspace_id") or None) != (workspace_id or None)):
+                        raise ValueError("Recommendation already exists with different parameters")
                     return existing
-            path.write_text(
-                json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
-                encoding="utf-8",
-            )
+                self._save_artifact(path, payload)
             return payload
 
         return self._call("recommend_evolution", action)
@@ -919,15 +927,21 @@ class ExperienceEvolutionService:
 
         def action() -> dict[str, Any]:
             path = self._artifact_path(artifact_id)
-            payload = json.loads(path.read_text(encoding="utf-8"))
-            if not isinstance(payload, dict):
-                raise ValueError("invalid self-evolution recommendation")
+            if not path.is_file():
+                raise FileNotFoundError("Recommendation not found")
+            with exclusive_writer(state_path(path.parent, ".queue.lock")):
+                return confirm(path)
+
+        def confirm(path: Path) -> dict[str, Any]:
+            payload = self._read_artifact(path)
             if payload.get("status") == "success":
                 return payload
+            # Never let an edited queue file redirect a confirmed write.
+            payload["output"] = self._artifact_output(artifact_id, payload["type"])
             result = self.evolution.generate(
-                user_intent=str(payload.get("instruction") or ""),
-                artifact_type=str(payload.get("type") or "markdown"),
-                output_path=str(payload.get("output") or ""),
+                user_intent=payload["instruction"],
+                artifact_type=payload["type"],
+                output_path=payload["output"],
                 workspace_id=(
                     str(payload["workspace_id"])
                     if payload.get("workspace_id")
@@ -942,24 +956,21 @@ class ExperienceEvolutionService:
             payload["status"] = result.get("status", "failed")
             payload["result"] = result
             payload["confirmed_at"] = utc_now()
-            path.write_text(
-                json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
-                encoding="utf-8",
-            )
+            self._save_artifact(path, payload)
             return payload
 
         return self._call("confirm_evolution", action)
 
     def list_evolution_artifacts(self) -> ServiceResult[list[dict[str, Any]]]:
         def action() -> list[dict[str, Any]]:
-            directory = self.state_root / "self-evolution" / "recommendations"
+            directory = state_path(self.state_root, "self-evolution", "recommendations")
             if not directory.is_dir():
                 return []
             artifacts = []
             for path in sorted(directory.glob("*.json")):
                 try:
-                    data = json.loads(path.read_text(encoding="utf-8"))
-                except (OSError, json.JSONDecodeError):
+                    data = self._read_artifact(state_path(directory, path.name))
+                except (OSError, ValueError):
                     continue
                 artifacts.append(
                     {
@@ -967,7 +978,7 @@ class ExperienceEvolutionService:
                         "type": data.get("type", "unknown"),
                         "instruction": data.get("instruction", ""),
                         "status": data.get("status", "pending"),
-                        "path": str(path),
+                        "workspace_id": data.get("workspace_id"),
                     }
                 )
             return artifacts
@@ -979,30 +990,50 @@ class ExperienceEvolutionService:
     ) -> ServiceResult[dict[str, Any]]:
         return self._call(
             "get_evolution_artifact",
-            lambda: json.loads(self._artifact_path(artifact_id).read_text(encoding="utf-8")),
+            lambda: self._read_artifact(self._artifact_path(artifact_id)),
         )
 
     def delete_evolution_artifact(
         self, artifact_id: str
     ) -> ServiceResult[dict[str, Any]]:
         def action() -> dict[str, Any]:
-            self._artifact_path(artifact_id).unlink()
+            path = self._artifact_path(artifact_id)
+            if not path.is_file():
+                raise FileNotFoundError("Recommendation not found")
+            with exclusive_writer(state_path(path.parent, ".queue.lock")):
+                self._read_artifact(path)
+                path.unlink()
             return {"success": True, "message": f"Artifact {artifact_id} deleted"}
 
         return self._call("delete_evolution_artifact", action)
 
     def _artifact_path(self, artifact_id: str) -> Path:
-        if not artifact_id or Path(artifact_id).name != artifact_id:
+        if not isinstance(artifact_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", artifact_id):
             raise ValueError("invalid self-evolution artifact id")
-        path = (
-            self.state_root
-            / "self-evolution"
-            / "recommendations"
-            / f"{artifact_id}.json"
+        return state_path(
+            self.state_root, "self-evolution", "recommendations", f"{artifact_id}.json"
         )
+
+    @staticmethod
+    def _artifact_output(artifact_id: str, kind: str) -> str:
+        suffix = {"markdown": ".md", "python_tool": ".py", "r_tool": ".R"}[kind]
+        return f"self_evolution/generated/{artifact_id}{suffix}"
+
+    @staticmethod
+    def _read_artifact(path: Path) -> dict[str, Any]:
         if not path.is_file():
-            raise FileNotFoundError(f"Artifact not found: {artifact_id}")
-        return path
+            raise FileNotFoundError("Recommendation not found")
+        payload = json.loads(read_snapshot(path))
+        if (not isinstance(payload, dict) or payload.get("id") != path.stem
+                or payload.get("type") not in ARTIFACT_TYPE_WHITELIST
+                or not isinstance(payload.get("instruction"), str)
+                or payload.get("status") not in ("pending", "success", "failed")):
+            raise ValueError("Invalid self-evolution recommendation")
+        return payload
+
+    @staticmethod
+    def _save_artifact(path: Path, payload: dict[str, Any]) -> None:
+        atomic_write(path, (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
 
     def _call(self, operation: str, action: Callable[[], Any]) -> ServiceResult[Any]:
         try:

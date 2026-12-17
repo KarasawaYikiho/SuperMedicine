@@ -863,6 +863,7 @@ class Kernel:
                 try:
                     settings = self._config.validated_rag_config()
                     params.setdefault("top_k", settings["top_k"])
+                    params.setdefault("min_score", settings["min_score"])
                     params.setdefault("timeout_seconds", settings["timeout_seconds"])
                 except (TypeError, ValueError, OverflowError) as exc:
                     raise RuntimeInvariantError(

@@ -119,6 +119,13 @@ def test_missing_data_never_uses_demo_without_explicit_opt_in():
     assert execute("stats.descriptive", {"demo": True, "data": [1]})["status"] == "plugin_error"
 
 
+def test_centered_regression_retains_fit_for_large_offsets():
+    x = [10**15 + i for i in range(5)]
+    result = regression(x, [i * 0.1 for i in range(5)])
+    assert result["slope"] == 0.1
+    assert result["r_squared"] == 1.0
+
+
 def test_welch_and_anova_use_distribution_tails_for_small_samples():
     import pytest
 

@@ -86,7 +86,7 @@ Close the apps first. Back up `workspaces` and `.supermedicine`, including exter
 - **With Python:** in the installed directory, preview `python uninstall_entry.py --dry-run`, then run `python uninstall_entry.py` and confirm. The separate `--purge-user-data` option is irreversible; preview with `--dry-run` first.
 - **Python package:** `python -m pip uninstall supermedicine` removes the package from the active environment, not your checkout or research data.
 
-Normal removal keeps workspaces and configuration.
+Normal removal keeps workspaces and configuration. To remove selected components, preview the exact list first: `python uninstall_entry.py --components gui,web --dry-run`. Use only installed names. Remove dependents together (GUI needs Web; Web and TUI need CLI). If a file is in use, close the app and retry; keep the installation record and manifest in place.
 
 ## Troubleshooting
 

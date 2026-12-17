@@ -30,6 +30,31 @@ from permission.engine import PermissionEngine
 class TestDatabaseContextManager:
     """Tests for Database context manager lifecycle."""
 
+    def test_reconnect_cannot_commit_an_open_transaction(self, tmp_path):
+        with Database(tmp_path / "sessions.db") as db:
+            with pytest.raises(RuntimeError, match="active database transaction"):
+                with db.transaction():
+                    SessionRepository(db).create({"test": "pending"})
+                    db.connect()
+            assert SessionRepository(db).list_all() == []
+
+    def test_active_session_list_includes_persisted_records_and_honors_deletion(self, tmp_path):
+        with Database(tmp_path / "sessions.db") as db:
+            first = SessionManager(db=db).create()
+            first.set("name", "example")
+            manager = SessionManager(db=db, ttl_seconds=600)
+            second = manager.create()
+            rows = {s.session_id: s for s in manager.list_active()}
+            assert rows[second.session_id] is second
+            assert rows[first.session_id].get("name") == "example"
+            assert SessionRepository(db).delete(first.session_id)
+            with pytest.raises(ValueError, match="no longer exists"):
+                rows[first.session_id].set("name", "not saved")
+            assert rows[first.session_id].is_dirty
+            assert manager.list_active() == [second]
+            with pytest.raises(ValueError, match="no longer exists"):
+                AgentRepository(db).update({"id": "missing", "state": {}})
+
     def test_context_manager_connects_and_disconnects(self, tmp_path):
         db_path = tmp_path / "test.db"
         with Database(db_path=db_path) as db:

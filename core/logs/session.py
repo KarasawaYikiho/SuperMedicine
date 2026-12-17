@@ -210,8 +210,7 @@ class ApplicationLogManager:
             )
             suffix = f"-{suffix_value}" if suffix_value else ""
         base_name = f"supermedicine-{local_log_timestamp()}{suffix}"
-        path = self._unique_path(base_name)
-        path.touch(exist_ok=False)
+        path = self._reserve_path(base_name)
         os.environ[ACTIVE_LOG_ENV] = str(path)
         os.environ[ACTIVE_LOG_SURFACE_ENV] = normalized_surface
         session = ApplicationLogSession(
@@ -289,10 +288,9 @@ class ApplicationLogManager:
         reports: builtins.list[dict[str, Any]] = []
         active = self._active_path()
         for path in self._paths():
-            count = 0
-            latest: dict[str, Any] = {}
-            for count, latest in enumerate(self._iter_entries(path), start=1):
-                pass
+            recent: deque[tuple[int, str]] = deque(maxlen=1)
+            count = self._scan_tail(path, None, recent)
+            latest = self._entry(*recent[0]) if recent else {}
             stat = path.stat()
             reports.append(
                 {
@@ -318,12 +316,12 @@ class ApplicationLogManager:
         path = self._safe_path(file_name)
         if not path.is_file():
             raise ApplicationLogError(f"log not found: {file_name}")
-        content = path.read_text(encoding="utf-8", errors="replace")
+        content = str(redact_sensitive(path.read_text(encoding="utf-8", errors="replace")))
         entries = list(self._parse_entries(content.splitlines()))
         return {
             "file": path.name,
             "path": redact_path_for_display(str(path)),
-            "content": str(redact_sensitive(content)),
+            "content": content,
             "entries": entries,
             "entry_count": len(entries),
             "size_bytes": path.stat().st_size,
@@ -400,17 +398,19 @@ class ApplicationLogManager:
             current = current or next(iter(self._paths()), None)
             paths = [current] if current else []
             selected = current.name if current else None
-        recent: deque[dict[str, Any]] = deque(maxlen=self._positive_int(max_entries, "max_entries"))
+        limit = self._positive_int(max_entries, "max_entries")
+        line_limit = self._positive_int(max_lines, "max_lines") if max_lines is not None else None
+        recent: deque[tuple[int, str]] = deque(maxlen=limit)
         count = 0
         for path in paths:
-            for entry in self._iter_entries(path, module):
+            matched = self._scan_tail(path, module, recent)
+            if matched:
                 selected = path.name
-                count += 1
-                recent.append(entry)
-        tail = list(recent)
+                count += matched
+        tail = [self._entry(index, raw) for index, raw in recent]
         lines = [str(entry.get("display", "")) for entry in tail]
-        if max_lines is not None:
-            lines = lines[-self._positive_int(max_lines, "max_lines") :]
+        if line_limit is not None:
+            lines = lines[-line_limit:]
         return {
             "mode": "follow_snapshot",
             "file": selected,
@@ -476,26 +476,60 @@ class ApplicationLogManager:
             return None
         return candidate if candidate.is_file() else None
 
-    def _unique_path(self, base_name: str) -> Path:
-        candidate = self.log_dir / f"{base_name}.log"
-        index = 2
-        while candidate.exists():
-            candidate = self.log_dir / f"{base_name}-{index}.log"
-            index += 1
-        return candidate
+    def _reserve_path(self, base_name: str) -> Path:
+        # Concurrent one-shot processes can choose the same timestamp.
+        index = 1
+        while True:
+            suffix = "" if index == 1 else f"-{index}"
+            candidate = self.log_dir / f"{base_name}{suffix}.log"
+            try:
+                candidate.touch(exist_ok=False)
+                return candidate
+            except FileExistsError:
+                index += 1
 
     def _safe_path(self, file_name: str) -> Path:
         if not _SAFE_LOG_FILE.fullmatch(str(file_name)):
             raise ApplicationLogError("file must be a safe SuperMedicine .log name")
-        path = (self.log_dir / str(file_name)).resolve()
-        if path.parent != self.log_dir.resolve():
+        root = self.log_dir.resolve()
+        path = root / str(file_name)
+        if path.resolve() != path:
             raise ApplicationLogError("unsafe application log path")
         return path
+
+    @staticmethod
+    def _scan_tail(
+        path: Path, module: str | None, recent: deque[tuple[int, str]],
+    ) -> int:
+        """Keep exact counts and physical line numbers without building every entry."""
+        count = 0
+        needle = f"[{module}] " if module else None
+        try:
+            stream = path.open(encoding="utf-8", errors="replace")
+        except FileNotFoundError:
+            return 0
+        with stream:
+            for index, raw in enumerate(stream, 1):
+                if needle and needle not in raw:
+                    continue
+                match = _LOG_LINE.match(raw)
+                if match and (not module or match["module"] == module):
+                    count += 1
+                    recent.append((index, raw))
+        return count
+
+    @staticmethod
+    def _entry(index: int, raw: str) -> dict[str, Any]:
+        line = str(redact_sensitive(raw.rstrip("\r\n")))
+        match = _LOG_LINE.fullmatch(line)
+        if match is None:
+            raise ApplicationLogError("Invalid log line")
+        return {**match.groupdict(), "line": index, "display": line}
 
     def _iter_entries(self, path: Path, module: str | None = None) -> Iterator[dict[str, Any]]:
         if path.is_file():
             with path.open(encoding="utf-8", errors="replace") as handle:
-                yield from self._parse_entries(handle, module)
+                yield from self._parse_entries((str(redact_sensitive(line)) for line in handle), module)
 
     @staticmethod
     def _parse_entries(lines: Iterable[str], module: str | None = None) -> Iterator[dict[str, Any]]:
@@ -512,8 +546,8 @@ class ApplicationLogManager:
     @staticmethod
     def _positive_int(value: Any, name: str) -> int:
         try:
-            parsed = int(value)
-        except (TypeError, ValueError) as exc:
+            parsed = int(str(value))
+        except (TypeError, ValueError, OverflowError) as exc:
             raise ApplicationLogError(f"{name} must be a positive integer") from exc
         if parsed <= 0:
             raise ApplicationLogError(f"{name} must be a positive integer")

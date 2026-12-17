@@ -245,6 +245,50 @@ def test_root_payload_does_not_authorize_unrelated_bytecode_removal(tmp_path):
     assert other_cache.is_file() and nested_cache.is_file()
 
 
+def test_component_uninstall_checks_reverse_dependencies_and_retires_missing_files(tmp_path):
+    cli = _put(tmp_path, "core/app.py")
+    web = _put(tmp_path, "core/web/main.js")
+    manifest = _put(tmp_path, "install.json", json.dumps({"components": {
+        "cli": {"files": ["install.json", "core/"]},
+        "web": {"files": ["core/web/"], "dependencies": ["cli"]},
+    }}))
+    inventory = dict(installed_components=["cli", "web"], payload_files=[
+        "install.json", "core/app.py", "core/web/main.js", "core/web/absent.js",
+    ])
+    _record(tmp_path, name="supermedicine", artifacts=inventory, **inventory)
+    for selection in ([], ["web", "unknown"]):
+        assert entry.uninstall(tmp_path, components=selection, yes=True)["status"] == "blocked"
+    assert entry.uninstall(tmp_path, components=["cli"], yes=True)["status"] == "blocked"
+    assert all(p.exists() for p in (cli, web, manifest))
+    record = tmp_path / entry.INSTALL_RECORD
+    before = record.read_bytes()
+    entry.uninstall(tmp_path, components=["web"], dry_run=True)
+    assert record.read_bytes() == before
+    result = entry.uninstall(tmp_path, components=iter(["web"]), yes=True)
+    assert result["removed"] == ["core/web/main.js"]
+    after = json.loads(record.read_text(encoding="utf-8"))
+    for source in (after, after["artifacts"]):
+        assert source["installed_components"] == ["cli"]
+        assert set(source["payload_files"]) == {"install.json", "core/app.py"}
+    note = _put(tmp_path, "core/web/absent.js")
+    entry.uninstall(tmp_path, yes=True)
+    assert note.exists() and not cli.exists() and not manifest.exists()
+
+
+def test_shared_file_and_manifest_live_until_final_component_is_removed(tmp_path):
+    files = ["install.json", "shared.py", "a.py", "b.py"]
+    for path in files[1:]:
+        _put(tmp_path, path)
+    _put(tmp_path, "install.json", json.dumps({"components": {
+        "a": {"files": ["install.json", "a.py", "shared.py"]},
+        "b": {"files": ["b.py", "shared.py"]},
+    }}))
+    _record(tmp_path, name="supermedicine", installed_components=["a", "b"], payload_files=files)
+    assert entry.uninstall(tmp_path, components=["a"], yes=True)["removed"] == ["a.py"]
+    result = entry.uninstall(tmp_path, components=["b"], yes=True)
+    assert set(result["removed"]) == {"install.json", "shared.py", "b.py"}
+
+
 @pytest.mark.parametrize("preserve", [True, False])
 def test_uninstall_does_not_follow_directory_link(tmp_path, preserve):
     real = _put(tmp_path, "unrelated/notes.md")

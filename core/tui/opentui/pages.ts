@@ -25,7 +25,7 @@ const FORM_ROUTES = Object.freeze({
   workspace: ["工作区名称", "输入工作区名称"],
   paper: ["论文：本地路径 / search:关键词 / search:crossref:关键词", "路径、检索词或 pubmed:ID / crossref:DOI"],
   experience: ["经验摘要", "输入可复用的研究经验"],
-  tool: ["工具：留空扫描全部，或输入 python / r", "init 初始化目录，add:语言/工具ID 直接导入"],
+  tool: ["留空扫描全部，或输入 python / r；init 初始化", "add:语言/工具ID 导入；check:语言/工具ID 仅检查"],
   llm: ["模型提供方：名称切换，add:名称 地址 模型 密钥环境变量名", "可附加 max_tokens=4096 等选项，勿输入密钥"],
   permission: ["Multi-Agent：multi:on 开启，multi:off 关闭", "留空刷新权限状态"],
   experiment: ["实验协议", "输入协议名称"],

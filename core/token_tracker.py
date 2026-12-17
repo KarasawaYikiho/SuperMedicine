@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
@@ -38,6 +38,8 @@ class TokenTracker:
         completion_tokens: int,
     ) -> None:
         """Append a new token usage record."""
+        if any(type(n) is not int or n < 0 for n in (prompt_tokens, completion_tokens)):
+            raise ValueError("Token counts must be nonnegative integers")
         rec = TokenRecord(
             timestamp=utc_now(),
             provider=provider,
@@ -98,4 +100,4 @@ class TokenTracker:
         """Append a single record to the JSONL file."""
         self._path.parent.mkdir(parents=True, exist_ok=True)
         with self._path.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(asdict(record), ensure_ascii=False) + "\n")
+            f.write(json.dumps(vars(record), ensure_ascii=False, separators=(",", ":")) + "\n")

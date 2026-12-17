@@ -72,15 +72,20 @@ def _runner_options(manifest: ToolManifest, parameters: dict[str, Any] | None) -
     if not isinstance(options, dict):
         raise WorkspaceToolError("Tool parameters must be an object")
     if manifest.id in {"python-data-analysis", "r-data-analysis"}:
-        if options.keys() - {"tool_kind", "columns"}:
+        if options.keys() - {"tool_kind", "columns", "clusters"}:
             raise WorkspaceToolError("Unsupported analysis parameter")
         kind = options.get("tool_kind", "all-light")
         if not isinstance(kind, str) or kind not in _ANALYSIS_KINDS:
             raise WorkspaceToolError("Unknown analysis action")
         flags = ["--tool-kind", kind]
+        if "clusters" in options:
+            clusters = options["clusters"]
+            if kind != "kmeans" or type(clusters) is not int or not 2 <= clusters <= 256:
+                raise WorkspaceToolError("KMeans clusters must be an integer from 2 to 256")
+            flags.extend(["--clusters", str(clusters)])
         if "columns" in options:
             columns = options["columns"]
-            if not isinstance(columns, str) or columns.lstrip().startswith("-"):
+            if not isinstance(columns, str) or columns.lstrip().startswith("-") or "\x00" in columns:
                 raise WorkspaceToolError("Expected comma-separated column names")
             names = [part.strip() for part in columns.split(",")]
             if not all(names) or len(set(names)) != len(names):
@@ -90,6 +95,12 @@ def _runner_options(manifest: ToolManifest, parameters: dict[str, Any] | None) -
                 pairs.update(("pca", "kmeans"))
             if kind in pairs and len(names) != 2:
                 raise WorkspaceToolError("This analysis requires exactly two columns")
+            if kind in {"time-series", "t-test"} and len(names) != 1:
+                raise WorkspaceToolError("This analysis requires exactly one column")
+            if kind in {"correlation", "hierarchical-clustering", "pca"} and len(names) < 2:
+                raise WorkspaceToolError("This analysis requires at least two columns")
+            if kind in {"random-forest", "gradient-boosting"}:
+                raise WorkspaceToolError("Dependency checks do not accept columns")
             flags.extend(["--columns", ",".join(names)])
         return flags
     if manifest.id in {"umap", "r-umap"}:
@@ -245,19 +256,19 @@ class WorkspaceToolService:
     ) -> Path | None:
         if path is None:
             return None
-        if not isinstance(path, (str, Path)) or not str(path).strip():
+        if not isinstance(path, (str, Path)) or not str(path).strip() or "\x00" in str(path):
             raise WorkspaceToolError("Tool path must be a non-empty string")
         workspace = self.workspace_path(workspace_id)
         candidate = Path(path).expanduser()
         if not candidate.is_absolute():
             candidate = workspace / candidate
-        resolved = validate_path_in_project_root(candidate, self.project_root)
         try:
+            resolved = validate_path_in_project_root(candidate, self.project_root)
             resolved.relative_to(workspace)
         except ValueError as exc:
-            raise WorkspaceToolError(
-                f"Path resolves outside workspace: {path}"
-            ) from exc
+            raise WorkspaceToolError("Path resolves outside workspace") from exc
+        if resolved.is_dir():
+            raise WorkspaceToolError("Tool paths must identify files, not directories")
         return resolved
 
     def add_builtin_tool(
@@ -615,7 +626,7 @@ class WorkspaceToolService:
                 if root.exists()
                 else []
             ):
-                if not entry.is_dir():
+                if entry.name.startswith(".") or not entry.is_dir():
                     continue
                 try:
                     manifest = self.load_manifest(workspace_id, lang, entry.name)
@@ -663,8 +674,11 @@ class WorkspaceToolService:
         )
         resolved_input = self.resolve_within_workspace(workspace_id, input_path)
         resolved_output = self.resolve_within_workspace(workspace_id, output_path)
-        if resolved_output and resolved_output in (resolved_input, entrypoint):
-            raise WorkspaceToolError("Tool output must differ from input and entrypoint")
+        if resolved_output and (
+            resolved_output in (resolved_input, entrypoint)
+            or (resolved_output.exists() and resolved_output.stat().st_nlink > 1)
+        ):
+            raise WorkspaceToolError("Tool output must not replace the input, entrypoint or a shared file")
         command = self._command_for_manifest(
             manifest, entrypoint, resolved_input, resolved_output
         )

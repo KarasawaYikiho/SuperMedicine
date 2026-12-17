@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from core.path_safety import validate_path_in_project_root
+from core.secure_files import exclusive_writer, state_path
 from core.time_utils import utc_now
 from core.workspace import WorkspaceManager
 
@@ -108,12 +108,9 @@ class DialogHistoryStore:
     def history_path(self, workspace_id: str, session_id: str = "default") -> Path:
         workspace = self.workspace_manager.get_workspace(workspace_id)
         safe_session_id = _safe_session_id(session_id)
-        return validate_path_in_project_root(
-            workspace.path
-            / ".supermedicine"
-            / "sessions"
-            / f"{safe_session_id}-{DIALOG_HISTORY_FILENAME}",
-            self.workspace_manager.project_root,
+        return state_path(
+            workspace.path, ".supermedicine", "sessions",
+            f"{safe_session_id}-{DIALOG_HISTORY_FILENAME}",
         )
 
     def append_event(
@@ -131,8 +128,10 @@ class DialogHistoryStore:
         payload = history_event.to_dict()
         path = self.history_path(workspace_id, session_id)
         path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8", newline="\n") as handle:
-            handle.write(json.dumps(payload, ensure_ascii=False, sort_keys=True) + "\n")
+        line = json.dumps(payload, ensure_ascii=False, sort_keys=True) + "\n"
+        with exclusive_writer(state_path(path.parent, path.with_suffix(".lock").name)):
+            with path.open("a", encoding="utf-8", newline="\n") as handle:
+                handle.write(line)
         return history_event
 
     def load_events(
@@ -155,6 +154,8 @@ class DialogHistoryStore:
 
 
 def _safe_session_id(session_id: str) -> str:
-    if not session_id or "\\" in session_id or "/" in session_id or ".." in session_id:
+    if not isinstance(session_id, str) or not session_id.strip() or ".." in session_id or any(
+        ch in ":\\/" or ord(ch) < 32 for ch in session_id
+    ):
         raise ValueError("session_id 只能是简单会话名称")
     return session_id

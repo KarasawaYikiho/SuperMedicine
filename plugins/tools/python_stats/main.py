@@ -71,7 +71,7 @@ def descriptive(data: list[float]) -> dict[str, float]:
     if n == 0:
         return {"count": 0, "mean": 0, "std": 0, "min": 0, "max": 0, "median": 0}
 
-    mean = sum(data) / n
+    mean = math.fsum(data) / n
     sorted_data = sorted(data)
     if n % 2 == 0:
         median = (sorted_data[n // 2 - 1] + sorted_data[n // 2]) / 2
@@ -85,8 +85,8 @@ def descriptive(data: list[float]) -> dict[str, float]:
         "count": n,
         "mean": round(mean, 4),
         "std": round(std, 4),
-        "min": min(data),
-        "max": max(data),
+        "min": sorted_data[0],
+        "max": sorted_data[-1],
         "median": round(median, 4),
     }
 
@@ -97,8 +97,8 @@ def ttest(group1: list[float], group2: list[float]) -> dict[str, float | str]:
     if n1 < 2 or n2 < 2:
         return {"statistic": 0, "p_value": 1.0, "error": "样本量不足"}
 
-    mean1 = sum(group1) / n1
-    mean2 = sum(group2) / n2
+    mean1 = math.fsum(group1) / n1
+    mean2 = math.fsum(group2) / n2
     var1 = sum((x - mean1) ** 2 for x in group1) / (n1 - 1)
     var2 = sum((x - mean2) ** 2 for x in group2) / (n2 - 1)
 
@@ -134,17 +134,16 @@ def anova(*groups: list[float]) -> dict[str, float | str]:
     if k < 2 or any(not group for group in groups):
         return {"error": "ANOVA requires at least two non-empty groups"}
 
-    all_data = [x for g in groups for x in g]
-    grand_mean = sum(all_data) / len(all_data)
-    n_total = len(all_data)
+    totals = [math.fsum(group) for group in groups]
+    n_total = sum(map(len, groups))
+    grand_mean = math.fsum(totals) / n_total
 
     # 组间平方和
-    ss_between = sum(len(g) * (sum(g) / len(g) - grand_mean) ** 2 for g in groups)
-
-    # 组内平方和
+    ss_between = 0.0
     ss_within = 0.0
-    for g in groups:
-        g_mean = sum(g) / len(g)
+    for g, total in zip(groups, totals):
+        g_mean = total / len(g)
+        ss_between += len(g) * (g_mean - grand_mean) ** 2
         ss_within += sum((x - g_mean) ** 2 for x in g)
 
     df_between = k - 1
@@ -180,10 +179,10 @@ def regression(x: list[float], y: list[float]) -> dict[str, float | str]:
     if n < 2:
         return {"error": "样本量不足"}
 
-    mean_x = sum(x) / n
-    mean_y = sum(y) / n
+    mean_x = math.fsum(x) / n
+    mean_y = math.fsum(y) / n
 
-    ss_xy = sum((xi - mean_x) * (yi - mean_y) for xi, yi in zip(x, y))
+    ss_xy = math.fsum((xi - mean_x) * (yi - mean_y) for xi, yi in zip(x, y))
     ss_xx = sum((xi - mean_x) ** 2 for xi in x)
     ss_yy = sum((yi - mean_y) ** 2 for yi in y)
 
@@ -193,9 +192,9 @@ def regression(x: list[float], y: list[float]) -> dict[str, float | str]:
     slope = ss_xy / ss_xx
     intercept = mean_y - slope * mean_x
 
-    # R²
-    ss_res = sum((yi - (slope * xi + intercept)) ** 2 for xi, yi in zip(x, y))
-    r_squared = 1 - ss_res / ss_yy if ss_yy > 0 else 0
+    # With an intercept, R² equals the squared centered correlation. Avoid
+    # reconstructing fitted values at a potentially very large x offset.
+    r_squared = min(1.0, slope * (ss_xy / ss_yy)) if ss_yy > 0 else 0
 
     return {
         "slope": round(slope, 4),

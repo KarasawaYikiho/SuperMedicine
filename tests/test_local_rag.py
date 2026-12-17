@@ -225,6 +225,29 @@ def test_pubmed_denial_uses_local_results_as_degraded_without_http(tmp_path, mon
 class TestPubmedRAGProvider:
     """测试 PubMed RAG Provider"""
 
+    def test_malformed_search_and_fetch_are_not_empty_successes(self):
+        provider = PubmedRAGProvider(
+            permission_engine=_pubmed_engine_for("alpha", True), agent_id="alpha"
+        )
+        for payload in ({}, {"esearchresult": {"idlist": "456"}}, {"esearchresult": {"idlist": ["?"]}}):
+            with patch.object(provider, "_get", return_value=payload):
+                assert provider.query("sample")["status"] == "error"
+        ids = {"esearchresult": {"idlist": ["123", "123", "456"]}}
+        for payload in ("<PubmedArticleSet>", "<error/>"):
+            with patch.object(provider, "_get", side_effect=[ids, payload]):
+                assert provider.query("sample")["status"] == "error"
+        article = """<PubmedArticleSet><PubmedArticle><MedlineCitation>
+            <PMID>123</PMID><Article><ArticleTitle>Test <i>title</i></ArticleTitle>
+            <Abstract><AbstractText>Before <b>and</b> after</AbstractText></Abstract>
+            </Article></MedlineCitation><PubmedData><ArticleIdList>
+            <ArticleId IdType="doi">10.0000/example</ArticleId>
+            </ArticleIdList></PubmedData></PubmedArticle></PubmedArticleSet>"""
+        with patch.object(provider, "_get", side_effect=[ids, article]) as get:
+            item = provider.query("sample", top_k=1)["items"][0]
+            assert item["title"] == "Test title" and item["snippet"] == "Before and after"
+            assert item["doi"] == "10.0000/example"
+            assert "456" not in get.call_args.args[0]
+
     def test_query_empty_result_on_failure(self):
         """API 失败时返回空结果"""
         provider = PubmedRAGProvider(

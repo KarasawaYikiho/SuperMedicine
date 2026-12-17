@@ -58,6 +58,23 @@ def test_independent_editors_and_appends_preserve_all_experiences(tmp_path, monk
     ]
 
 
+def test_single_lookup_stops_at_match_and_invalid_scope_never_mutates(tmp_path, monkeypatch):
+    _prepare_workspace(tmp_path, monkeypatch)
+    store = ExperienceStore(tmp_path)
+    record = store.store_confirmed_workspace_experience(workspace_id="study-a", title="A", summary="prior")
+    path = store.workspace_confirmed_path("study-a")
+    before = path.read_bytes()
+    for action in (store.edit_experience, store.delete_experience):
+        with pytest.raises(ExperienceValidationError, match="scope"):
+            action(record.id, workspace_id="study-a", scope="unknown")
+    assert path.read_bytes() == before
+    with path.open("a", encoding="utf-8") as stream:
+        stream.write("[]\n")
+    assert store.get_experience(record.id, workspace_id="study-a") == record
+    with pytest.raises(ExperienceValidationError, match="objects"):
+        store.list_workspace_experiences("study-a")
+
+
 def test_failed_experience_rewrite_preserves_confirmed_file(tmp_path, monkeypatch):
     _prepare_workspace(tmp_path, monkeypatch)
     store = ExperienceStore(tmp_path)

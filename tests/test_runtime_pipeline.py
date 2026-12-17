@@ -24,6 +24,30 @@ def test_harness_runtime_finalizes_a_run_once_and_records_performance(tmp_path):
     assert monitor.get_stats("alpha")["alpha"]["total"] == 1
 
 
+def test_checkpoint_rejects_ambiguous_names_and_linked_status(tmp_path):
+    checkpoints = CheckpointManager(tmp_path / "checkpoints")
+    for name in ("..", "a/b", "a\\b", "C:other", "", "bad\0id", "NUL", "other."):
+        with pytest.raises(ValueError):
+            checkpoints.save(name, 1, "running")
+        with pytest.raises(ValueError):
+            checkpoints.load_latest(name)
+    for step in (False, -1, 1.2, "0/other"):
+        with pytest.raises(ValueError):
+            checkpoints.save("run", step, "running")
+    checkpoints.save("run", 1, "running")
+    broken = tmp_path / "checkpoints" / "run" / "step-2"
+    broken.mkdir()
+    previous = tmp_path / "outside.json"
+    previous.write_text('{"state":"outside"}', encoding="utf-8")
+    (broken / "status.json").hardlink_to(previous)
+    assert checkpoints.next_step("run") == 3
+    assert checkpoints.load_latest("run")["step"] == 1
+    assert checkpoints.repository.scan("run").warnings[0]["code"] == "unsafe_step"
+    with pytest.raises(ValueError):
+        checkpoints.save("run", 2, "completed")
+    assert previous.read_text(encoding="utf-8") == '{"state":"outside"}'
+
+
 def test_checkpoint_publish_failure_preserves_previous_step(tmp_path, monkeypatch):
     from pathlib import Path
 

@@ -46,6 +46,7 @@ class SearchSnapshot:
         self._lock = Lock()
         self._db: sqlite3.Connection | None = None
         self._weights: dict[str, float] = {}
+        self._last: tuple[frozenset[str], int, list[tuple[float, dict[str, Any]]]] | None = None
 
     def _scan(self, terms: set[str], limit: int) -> list[tuple[float, dict[str, Any]]]:
         """One-shot CLI lookups should not pay to index unrelated words."""
@@ -56,8 +57,16 @@ class SearchSnapshot:
             tokens = doc["tokens"]
             if terms.isdisjoint(tokens):
                 continue
-            for token, tf in Counter(t for t in tokens if t in terms).items():
-                postings.setdefault(token, []).append((index, tf))
+            if len(terms) <= 3:
+                # Small queries dominate one-shot CLI lookups. list.count
+                # avoids a Python callback for every token in a matching chunk.
+                for term in terms:
+                    tf = tokens.count(term)
+                    if tf:
+                        postings.setdefault(term, []).append((index, tf))
+            else:
+                for token, tf in Counter(t for t in tokens if t in terms).items():
+                    postings.setdefault(token, []).append((index, tf))
         scores: dict[int, float] = {}
         for term in sorted(postings):
             entries = postings[term]
@@ -104,11 +113,17 @@ class SearchSnapshot:
     def rank(self, terms: set[str], limit: int) -> list[tuple[float, dict[str, Any]]]:
         if not terms or not self.documents:
             return []
+        limit = min(limit, len(self.documents))
         with self._lock:
+            if self._last is not None and self._last[0] == terms and limit <= self._last[1]:
+                return self._last[2][:limit]
             try:
                 if self._first_query or not self._reusable:
                     self._first_query = False
-                    return self._scan(terms, limit)
+                    ranked = self._scan(terms, limit)
+                    if self._reusable and len(terms) <= 128 and limit <= 128:
+                        self._last = (frozenset(terms), limit, ranked.copy())
+                    return ranked
                 if self._db is None:
                     self._db = self._build()
                 db = self._db
@@ -124,17 +139,33 @@ class SearchSnapshot:
                         """SELECT p.doc, SUM(q.weight * (p.tf * 2.5) / (p.tf + p.norm)) AS score
                            FROM query_terms q CROSS JOIN postings p ON p.term = q.term
                            GROUP BY p.doc ORDER BY score DESC, p.doc ASC LIMIT ?""",
-                        (min(limit, len(self.documents)),),
+                        (limit,),
                     ).fetchall()
             except (sqlite3.Error, UnicodeError) as exc:
                 raise ValueError("Local RAG ranking failed") from exc
-        return [(score, self.documents[index]) for index, score in rows]
+            ranked = [(score, self.documents[index]) for index, score in rows]
+            if len(terms) <= 128 and limit <= 128:
+                self._last = (frozenset(terms), limit, ranked.copy())
+            return ranked
+
+
+class _IndexSlot:
+    """One validated snapshot per workspace; compare bytes without hashing the corpus."""
+
+    def __init__(self) -> None:
+        self._lock = Lock()
+        self._current: tuple[bytes, SearchSnapshot] | None = None
+
+    def load(self, raw: bytes) -> SearchSnapshot:
+        with self._lock:
+            if self._current is None or raw != self._current[0]:
+                self._current = (raw, SearchSnapshot(raw))
+            return self._current[1]
 
 
 @lru_cache(maxsize=2)
-def _snapshot(path: Path, raw: bytes) -> SearchSnapshot:
-    # Identity includes both workspace and exact contents, not mtime/size.
-    return SearchSnapshot(raw)
+def _slot(path: Path) -> _IndexSlot:
+    return _IndexSlot()
 
 
 def search_snapshot(index: Path) -> SearchSnapshot:
@@ -144,4 +175,4 @@ def search_snapshot(index: Path) -> SearchSnapshot:
         raw = b"[]"
     if len(raw) > 16 * 1024 * 1024:
         return SearchSnapshot(raw, reusable=False)
-    return _snapshot(index.resolve(), raw)
+    return _slot(index.resolve()).load(raw)

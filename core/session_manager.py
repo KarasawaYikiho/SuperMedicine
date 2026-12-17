@@ -111,18 +111,19 @@ class SessionManager:
         if self._session_repo is not None:
             db_session = self._session_repo.get(session_id)
             if db_session is not None:
-                on_dirty = self.persist
-                session = Session(db_session["id"], on_dirty=on_dirty)
-                session._data = db_session.get("data", {})
-                if "created_at" in db_session:
-                    session.created_at = datetime.fromisoformat(db_session["created_at"])
-                if self._ttl_seconds is not None and session.age_seconds > self._ttl_seconds:
-                    return None
-                session.mark_clean()
-                self._sessions[session.session_id] = session
-                return session
+                return self._restore(db_session)
 
         return None
+
+    def _restore(self, row: dict[str, Any]) -> Session | None:
+        session = Session(row["id"], on_dirty=self.persist)
+        if "created_at" in row:
+            session.created_at = datetime.fromisoformat(row["created_at"])
+        if self._ttl_seconds is not None and session.age_seconds > self._ttl_seconds:
+            return None
+        session._data = row.get("data", {})
+        self._sessions[session.session_id] = session
+        return session
 
     def persist(self, session: Session) -> None:
         """Persist a dirty session to the database (no-op when db=None)."""
@@ -153,6 +154,21 @@ class SessionManager:
 
     def list_active(self) -> list[Session]:
         """列出所有未过期会话"""
+        if self._session_repo is not None:
+            # A restarted manager has an empty cache. Fetch the live set in
+            # one query, without one get() per row or replacing live handles.
+            rows = (
+                self._session_repo.list_all() if self._ttl_seconds is None
+                else self._session_repo.get_by_age(self._ttl_seconds)
+            )
+            active = []
+            for row in rows:
+                session = self._sessions.get(row["id"]) or self._restore(row)
+                if session is not None and (
+                    self._ttl_seconds is None or session.age_seconds <= self._ttl_seconds
+                ):
+                    active.append(session)
+            return active
         if self._ttl_seconds is None:
             return list(self._sessions.values())
         return [

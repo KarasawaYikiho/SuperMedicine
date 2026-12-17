@@ -475,6 +475,19 @@ def test_stream_multiline_sse_trailing_usage_and_generation_limits(monkeypatch):
     tracker.record.assert_called_once_with("demo", "local", prompt_tokens=3, completion_tokens=2)
 
 
+def test_partial_usage_updates_merge_without_double_counting():
+    wrapped, tracker = Mock(), Mock()
+    wrapped.chat_stream.return_value = [
+        {"model": "fixture", "usage": {"input_tokens": 11}},
+        {"usage": {"completion_tokens": 3}},
+        {"usage": {"output_tokens": 7}},
+        {"finish_reason": "stop"},
+    ]
+    client = TrackedLLMClient(wrapped, "demo", tracker)
+    assert len(list(client.chat_stream([]))) == 4
+    tracker.record.assert_called_once_with("demo", "fixture", prompt_tokens=11, completion_tokens=7)
+
+
 @pytest.mark.parametrize(("api", "stream", "code"), [
     ("openai", b'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n', "incomplete_response"),
     ("openai", b'data: {"choices":[{"finish_reason":"length"}]}\n\n', "incomplete_response"),
@@ -515,6 +528,9 @@ def test_provider_edit_is_validated_before_mutation_and_reaches_responses_payloa
 @pytest.mark.parametrize("options", [
     {"api_format": "invalid"}, {"temperature": True}, {"api_format": "anthropic", "temperature": 1.2},
     {"max_tokens": 3.2}, {"api_format": "responses", "max_output_tokens": -1}, {"timeout": 0},
+    {"api_format": "responses", "max_output_tokens": 2, "max_tokens": 5},
+    {"top_k": 8}, {"api_format": "anthropic", "top_k": False},
+    {"frequency_penalty": "nan"}, {"presence_penalty": 3},
 ])
 def test_one_off_invalid_options_fail_before_request(options):
     client = OpenRouterClient(api_key="fixture")
@@ -523,6 +539,20 @@ def test_one_off_invalid_options_fail_before_request(options):
         assert client.chat(messages, **options)["error"]["code"] == "invalid_provider_options"
         assert list(client.chat_stream(messages, **options))[0]["error"]["code"] == "invalid_provider_options"
         post.assert_not_called()
+
+
+def test_stored_and_override_options_share_validation_without_echoing_input():
+    from core.llm_providers.config import LLMProviderConfig
+
+    cfg = LLMProviderConfig.from_mapping("demo", api_format="responses", max_output_tokens=77)
+    assert cfg.generation == {"max_tokens": 77}
+    client = ConfiguredLLMClient(cfg)
+    assert client._request_options({"max_output_tokens": 82})[1] == {"max_tokens": 82}
+    for api, name in (("anthropic", "top_k"), ("openai", "presence_penalty")):
+        cfg = LLMProviderConfig.from_mapping("demo", api_format=api, **{name: "private-text"})
+        assert cfg.option_error and "private-text" not in cfg.option_error
+        with pytest.raises(ValueError, match=f"^Invalid provider option: {name}$"):
+            client._request_options({"api_format": api, name: "private-text"})
 
 
 def test_request_timeout_is_scoped_and_response_errors_are_sanitized(monkeypatch):

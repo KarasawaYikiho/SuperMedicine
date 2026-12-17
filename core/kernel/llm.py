@@ -236,7 +236,7 @@ def _stream_chat(
     execution.emit("assistant_start", "")
     execution.emit("status", "正在接收回复。")
     parts: list[str] = []
-    thinking_parts: list[str] = []
+    thinking_started = False
     thinking_done = False
     response_metadata: dict[str, Any] = {}
     excluded = {
@@ -260,25 +260,25 @@ def _stream_chat(
                 or ""
             )
             if thinking_delta and not thinking_done:
-                thinking_parts.append(thinking_delta)
+                thinking_started = True
                 execution.emit(
                     "thinking_content", thinking_delta, content=thinking_delta
                 )
             delta = str(
                 chunk.get("delta") or chunk.get("content") or chunk.get("text") or ""
             )
-            if delta and thinking_parts and not thinking_done:
-                execution.emit("thinking_done", "")
-                thinking_done = True
-            response_metadata.update(
-                {key: value for key, value in chunk.items() if key not in excluded}
-            )
+            for key, value in chunk.items():
+                if key not in excluded:
+                    response_metadata[key] = value
         else:
             delta = str(chunk or "")
         if delta:
+            if thinking_started and not thinking_done:
+                execution.emit("thinking_done", "")
+                thinking_done = True
             parts.append(delta)
             execution.emit("assistant_delta", delta, content=delta)
-    if thinking_parts and not thinking_done:
+    if thinking_started and not thinking_done:
         execution.emit("thinking_done", "")
     if response_metadata.get("error"):
         return response_metadata

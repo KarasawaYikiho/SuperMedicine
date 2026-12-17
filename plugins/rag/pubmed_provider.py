@@ -38,7 +38,9 @@ class PubmedRAGProvider(RAGProvider):
     ):
         self._email = email
         self._tool = tool
-        self._timeout_seconds = max(1.0, min(float(timeout_seconds), 120.0))
+        self._timeout_seconds = float(str(timeout_seconds))
+        if not 1.0 <= self._timeout_seconds <= 120.0:
+            raise ValueError("timeout_seconds must be between 1 and 120")
         self._permission_engine = permission_engine
         self._agent_id = agent_id
 
@@ -69,6 +71,8 @@ class PubmedRAGProvider(RAGProvider):
         denied = self._permission_denied()
         if denied is not None:
             return denied
+        if type(top_k) is not int or top_k < 1 or not isinstance(query_text, str) or not query_text.strip():
+            raise ValueError("Expected a non-empty query and positive integer top_k")
 
         try:
             # Step 1: Esearch — 获取匹配的 PubMed IDs
@@ -177,7 +181,13 @@ class PubmedRAGProvider(RAGProvider):
         }
         url = f"{self.BASE_URL}/esearch.fcgi?{urllib.parse.urlencode(params)}"
         data = self._get(url, parse_json=True)
-        return data.get("esearchresult", {}).get("idlist", [])
+        result = data.get("esearchresult") if isinstance(data, dict) else None
+        ids = result.get("idlist") if isinstance(result, dict) else None
+        if not isinstance(ids, list) or any(
+            not isinstance(item, str) or not item.isascii() or not item.isdecimal() for item in ids
+        ):
+            raise ValueError("Invalid PubMed search response")
+        return list(dict.fromkeys(ids))[:max_results]
 
     def _fetch(self, ids: list[str]) -> list[dict[str, Any]]:
         """Efetch: 获取文献摘要和元数据"""
@@ -196,14 +206,13 @@ class PubmedRAGProvider(RAGProvider):
     def _parse_articles(self, xml_text: str) -> list[dict[str, Any]]:
         """解析 PubMed XML 响应"""
         articles = []
-        try:
-            root = ET.fromstring(xml_text)
-            for article_elem in root.findall(".//PubmedArticle"):
-                article = self._parse_article(article_elem)
-                if article:
-                    articles.append(article)
-        except ET.ParseError:
-            pass
+        root = ET.fromstring(xml_text)
+        if root.tag != "PubmedArticleSet" or root.find(".//ERROR") is not None:
+            raise ValueError("Invalid PubMed article response")
+        for article_elem in root.findall(".//PubmedArticle"):
+            article = self._parse_article(article_elem)
+            if article:
+                articles.append(article)
         return articles
 
     def _parse_article(self, elem) -> dict[str, Any] | None:
@@ -219,7 +228,8 @@ class PubmedRAGProvider(RAGProvider):
             if article_elem is None:
                 return None
 
-            title = article_elem.findtext("ArticleTitle", "")
+            title_node = article_elem.find("ArticleTitle")
+            title = "".join(title_node.itertext()) if title_node is not None else ""
 
             # 作者列表
             authors = []
@@ -248,7 +258,7 @@ class PubmedRAGProvider(RAGProvider):
                 parts = []
                 for at in abstract_elem.findall("AbstractText"):
                     label = at.get("Label", "")
-                    text = at.text or ""
+                    text = "".join(at.itertext())
                     parts.append(f"{label}: {text}" if label else text)
                 abstract = " ".join(parts)
 
@@ -257,6 +267,8 @@ class PubmedRAGProvider(RAGProvider):
             for eid in article_elem.findall(".//ELocationID"):
                 if eid.get("EIdType") == "doi":
                     doi = eid.text or ""
+            if not doi:
+                doi = elem.findtext(".//ArticleId[@IdType='doi']", "")
 
             return {
                 "pmid": pmid,

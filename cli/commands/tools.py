@@ -247,7 +247,7 @@ def log_follow(
             "log follow accepts either --file or --session-id, not both"
         )
     try:
-        refresh_interval = float(interval)
+        refresh_interval = float(str(interval))
     except (TypeError, ValueError) as exc:
         raise ValueError("--interval must be a non-negative number") from exc
     if not math.isfinite(refresh_interval) or refresh_interval < 0:
@@ -256,7 +256,7 @@ def log_follow(
         iterations = 1
     if iterations is not None:
         try:
-            iterations = int(iterations)
+            iterations = int(str(iterations))
         except (TypeError, ValueError) as exc:
             raise ValueError("--iterations must be a positive integer") from exc
         if iterations <= 0:

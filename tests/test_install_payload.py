@@ -177,6 +177,29 @@ def test_component_manifest_rejects_non_payload_paths(tmp_path, entry):
         )
 
 
+def test_changed_target_is_not_claimed_while_staging_an_update(tmp_path, monkeypatch):
+    import shutil
+
+    target = tmp_path / "target"
+    target.mkdir()
+    (tmp_path / "app.txt").write_bytes(b"new")
+    current = target / "app.txt"
+    current.write_bytes(b"old")
+    copy = shutil.copy2
+
+    def concurrent_edit(src, dst):
+        copy(src, dst)
+        current.write_bytes(b"user edit")
+
+    monkeypatch.setattr(shutil, "copy2", concurrent_edit)
+    with pytest.raises(ComponentError, match="changed during install"):
+        install_components(
+            {"app": ComponentDef("app", "Test", files=("app.txt",))},
+            ["app"], target, tmp_path, overwrite=True, owned={"app.txt"},
+        )
+    assert current.read_bytes() == b"user edit"
+
+
 def test_metadata_failure_rolls_back_installed_and_new_files(tmp_path, monkeypatch):
     source = tmp_path / "source"
     destination = tmp_path / "installed"
@@ -342,3 +365,19 @@ def test_failed_desktop_update_does_not_truncate_the_installed_app(tmp_path, mon
         exe_release.release_exe_to_desktop(exe_path=source, desktop_dir=desktop, overwrite=True)
     assert target.read_bytes() == b"working version"
     assert list(desktop.iterdir()) == [target]
+
+
+def test_legacy_local_inventory_survives_record_update_without_reviving_retired_files(tmp_path):
+    target = tmp_path / "installed"
+    record = target / ".supermedicine/install-record.json"
+    record.parent.mkdir(parents=True)
+    original = {
+        "name": "supermedicine", "install_dir": str(target.resolve()),
+        "artifacts": {"payload_files": ["old.py"], "installed_components": ["cli"]},
+    }
+    record.write_text(json.dumps(original), encoding="utf-8")
+    upgraded = entrypoint.write_install_record(target, artifacts={"payload_files": ["new.py"]})
+    assert upgraded["payload_files"] == ["old.py", "new.py"]
+    assert upgraded["installed_components"] == ["cli"]
+    record.write_text(json.dumps({**original, "payload_files": []}), encoding="utf-8")
+    assert entrypoint.write_install_record(target)["payload_files"] == []

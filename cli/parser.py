@@ -564,6 +564,7 @@ def _add_tool_commands(subparsers):
     )
     tool_run_parser.add_argument("--tool-kind", help="数据分析动作，例如 correlation")
     tool_run_parser.add_argument("--columns", help="分析列名，使用英文逗号分隔")
+    tool_run_parser.add_argument("--clusters", type=int, help="KMeans 聚类数（2–256，默认 2）")
     tool_run_parser.add_argument("--n-components", type=int, help="UMAP 输出维数")
     tool_run_parser.add_argument("--n-neighbors", type=int, help="UMAP 邻居数")
     tool_run_parser.add_argument("--seed", type=int, help="UMAP 随机种子")
@@ -1143,7 +1144,7 @@ def _dispatch_tool_command(args, cli, parsers) -> bool:
                 output_path=args.output,
                 parameters={
                     key: getattr(args, key)
-                    for key in ("tool_kind", "columns", "n_components", "n_neighbors", "seed")
+                    for key in ("tool_kind", "columns", "clusters", "n_components", "n_neighbors", "seed")
                     if getattr(args, key) is not None
                 },
             ),

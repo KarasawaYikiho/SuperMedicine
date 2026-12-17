@@ -110,6 +110,8 @@ class Database:
     def connect(self) -> None:
         """Establish database connection and create tables."""
         with self._lock:
+            if getattr(self._local, "transaction_depth", 0):
+                raise RuntimeError("Cannot initialize schema during an active database transaction")
             self._init_schema(self._get_connection())
 
     def disconnect(self) -> None:
@@ -198,7 +200,7 @@ class Database:
         with self._lock:
             cursor = self.execute(sql, params)
             try:
-                return [dict(row) for row in cursor.fetchall()]
+                return [dict(row) for row in cursor]
             finally:
                 cursor.close()
 

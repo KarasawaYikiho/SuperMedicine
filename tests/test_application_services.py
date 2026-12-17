@@ -478,6 +478,63 @@ def test_evolution_recommendations_use_config_state_but_outputs_stay_in_project(
     assert not (project / "self_evolution" / f"{queued.data['id']}.json").exists()
 
 
+def test_evolution_queue_is_typed_and_confirmed_once(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from core.services import ExperienceEvolutionService
+
+    config = tmp_path / "state" / "config.yaml"
+    service = ExperienceEvolutionService(tmp_path, config_path=config)
+    kinds = {"markdown": ".md", "python_tool": ".py", "r_tool": ".R"}
+    records = [service.recommend_evolution("Format an example", artifact_type=k).data for k in kinds]
+    assert len({r["id"] for r in records}) == len(kinds)
+    assert all(r["output"].endswith(kinds[r["type"]]) for r in records)
+    assert not (tmp_path / "self_evolution").exists()
+    queue = config.parent / "self-evolution" / "recommendations"
+    (queue / "corrupt.json").write_text("[]", encoding="utf-8")
+    assert len(service.list_evolution_artifacts().data) == 3
+    assert not service.recommend_evolution("api_key=not-a-real-key").ok
+    assert not service.recommend_evolution(["invalid"]).ok
+    key = records[1]["id"]
+    calls = []
+
+    def generate(**kwargs):
+        calls.append(kwargs)
+        return {"status": "success"}
+
+    monkeypatch.setattr(type(service.evolution), "generate", staticmethod(generate))
+
+    def confirm(_):
+        return ExperienceEvolutionService(tmp_path, config_path=config).confirm_evolution(key)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        responses = list(pool.map(confirm, range(8)))
+    assert all(r.ok and r.data["status"] == "success" for r in responses)
+    assert len(calls) == 1 and calls[0]["access_mode"] == "sandbox" and calls[0]["confirmed"]
+    assert calls[0]["output_path"] == records[1]["output"]
+    assert service.delete_evolution_artifact(key).ok
+    assert not service.confirm_evolution(key).ok
+    assert len(calls) == 1
+
+
+def test_dialog_summaries_are_serialized_per_session(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from core.dialog_history import DialogHistoryStore
+    from core.services import WorkspaceService
+
+    WorkspaceService(tmp_path).create("trial-1")
+    store = DialogHistoryStore(tmp_path)
+    for name in ("other:stream", "..", "nested/name", "bad\0id"):
+        with pytest.raises(ValueError):
+            store.history_path("trial-1", name)
+
+    def write(index):
+        store.append_event("trial-1", event="done", summary=str(index))
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(write, range(12)))
+    assert sorted(int(e.summary) for e in store.load_events("trial-1")) == list(range(12))
+
+
 def test_agent_harness_service_owns_dialog_history(tmp_path):
     from core.services import AgentHarnessService, WorkspaceService
 

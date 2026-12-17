@@ -55,6 +55,54 @@ def test_tool_prepare_validates_parameters_without_executing_scripts(client, tmp
         assert rejected.status_code == 422 and rejected.json()["error"]["code"] == "tool_error"
 
 
+def test_web_and_terminal_use_the_same_audited_cluster_preview(client, tmp_path, monkeypatch):
+    import json
+    from core.tui import service_bridge
+
+    base = "/api/v1/workspaces/demo/tools"
+    assert client.post("/api/v1/workspaces", json={"id": "demo"}).status_code == 200
+    tool = "python/python-data-analysis"
+    assert client.post(base, json={"selections": [tool]}).json()["status"] == "imported"
+    endpoint = f"{base}/{tool}/prepare"
+    params = {"tool_kind": "kmeans", "columns": "x,y", "clusters": 3}
+    request = {"dry_run": True, "output_path": "out.json", "parameters": params}
+    result = client.post(endpoint, json=request).json()
+    assert result["command"][-4:] == ["--clusters", "3", "--columns", "x,y"]
+    monkeypatch.setattr(service_bridge, "_runtime_workspace", lambda paths: "demo")
+
+    def preview(options):
+        return service_bridge.bridge_request({
+            "operation": "action", "route": "tool",
+            "value": f"check:{tool} " + json.dumps(options),
+        }, tmp_path)
+
+    plan = preview({**params, "output_path": "out.json"})
+    assert plan["ok"] and plan["data"]["dry_run"] and plan["data"]["status"] == "prepared"
+    assert "command" not in plan["data"] and str(tmp_path) not in str(plan)
+    for bad in ({"clusters": True}, {"clusters": 1}, {"tool_kind": "anova"},
+                {"tool_kind": "time-series"}, {"columns": "x,x"}, {"seed": 42}):
+        options = {**params, **bad}
+        assert client.post(endpoint, json={**request, "parameters": options}).status_code == 422
+        assert not preview(options)["ok"]
+    assert not preview({"input_path": "../../../outside"})["ok"]
+    assert not preview([])["ok"]
+    assert not (tmp_path / "workspaces/demo/out.json").exists()
+    for invalid in ({"clusters": 3}, {"input_path": "../../../private-name"}):
+        response = client.post(endpoint, json={**request, **invalid})
+        assert response.status_code == 422
+        assert "private-name" not in response.text and str(tmp_path) not in response.text
+
+
+def test_chat_rejects_wrong_workspace_and_mode_types_before_calling_runtime(client):
+    for extra in ({"workspace_id": []}, {"workspace_id": True}, {"agent_mode": 0}):
+        result = client.post("/api/v1/chat", json={"message": "test", **extra})
+        assert result.status_code == 400
+    with client.websocket_connect("/ws/chat") as socket:
+        for extra in ({"workspace_id": {}}, {"agent_mode": False}):
+            socket.send_json({"message": "test", **extra})
+            assert socket.receive_json()["type"] == "error"
+
+
 @pytest.mark.parametrize(("key", "bad"), [
     ("max_tokens", 1.5), ("max_tokens", False), ("temperature", 2.1),
     ("top_p", 0), ("timeout", "nan"), ("timeout", -1), ("api_format", "unknown"),

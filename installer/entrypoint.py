@@ -385,9 +385,19 @@ def write_install_record(
     }
     # A later desktop-only copy must not detach the existing payload from
     # the uninstaller. Carry forward only previously recorded ownership.
+    previous_artifacts = previous.get("artifacts")
     for key in ("payload_files", "installed_components", "binaries", "user_data_paths"):
-        if isinstance(previous.get(key), list):
-            record[key] = previous[key]
+        prior_values = previous.get(key)
+        # Migrate a legacy inventory only for this exact installation. An
+        # explicit empty list means ownership was retired, not missing.
+        if (
+            key not in previous and isinstance(previous_artifacts, dict)
+            and previous.get("name") == INSTALL_RECORD_NAME
+            and previous.get("install_dir") == str(project_dir)
+        ):
+            prior_values = previous_artifacts.get(key)
+        if isinstance(prior_values, list):
+            record[key] = prior_values
     if artifacts:
         merged = dict(
             record["artifacts"] if isinstance(record["artifacts"], dict) else {}
@@ -526,11 +536,14 @@ def install_selected_payload(
             raise ComponentError("安装记录无效，未覆盖现有文件。")
         previous = record
     artifacts = previous.get("artifacts", {})
-    recorded = previous.get("payload_files", artifacts.get("payload_files", []) if isinstance(artifacts, dict) else [])
+    recorded = previous.get("payload_files", artifacts.get("payload_files", []) if (
+        isinstance(artifacts, dict) and previous.get("install_dir") == str(root)
+    ) else [])
     owned = {name for name in recorded if isinstance(name, str)} if isinstance(recorded, list) else set()
     if (
         not owned
         and "payload_files" not in previous
+        and not (isinstance(artifacts, dict) and "payload_files" in artifacts)
         and previous.get("installed_components") == ["cli"]
         and previous.get("install_dir") == str(root)
         and "cli" in selected

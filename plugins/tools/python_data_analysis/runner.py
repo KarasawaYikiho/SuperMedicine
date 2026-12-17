@@ -12,7 +12,7 @@ import statistics
 import sys
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 
 MISSING = {"", "na", "n/a", "nan", "null", "none", "."}
@@ -64,10 +64,14 @@ def _is_missing(value: Any) -> bool:
 
 
 def _float(value: Any) -> float | None:
-    if _is_missing(value):
+    # float() already accepts whitespace. Avoid normalizing every numeric
+    # cell twice; reject non-numbers and non-finite values identically.
+    if not isinstance(value, str):
+        value = str(value)
+    if not value or (value[0].isalpha() and value[0].isascii()):
         return None
     try:
-        result = float(str(value).strip())
+        result = float(value)
     except ValueError:
         return None
     return result if math.isfinite(result) else None
@@ -75,14 +79,19 @@ def _float(value: Any) -> float | None:
 
 def _numeric_columns(
     rows: list[dict[str, str]], requested: str | None, *, aligned: bool = False,
-    limit: int | None = None,
+    limit: int | None = None, parsed: dict[str, list[float | None]] | None = None,
 ) -> dict[str, list[float]]:
     names = [name.strip() for name in requested.split(",")] if requested else list(rows[0])
     if len(set(names)) != len(names) or any(name not in rows[0] for name in names):
         raise ValueError("unknown or duplicate column name")
     selected: dict[str, list[float | None]] = {}
     for name in names:
-        values = [_float(row[name]) for row in rows]
+        if parsed is not None and name in parsed:
+            values = parsed[name]
+        else:
+            values = [_float(row[name]) for row in rows]
+            if parsed is not None:
+                parsed[name] = values
         if any(value is not None for value in values):
             selected[name] = values
         elif requested:
@@ -91,6 +100,10 @@ def _numeric_columns(
             break
     if not selected:
         raise ValueError("no numeric columns found for analysis")
+    if all(None not in col for col in selected.values()):
+        if aligned and len(rows) < 2:
+            raise ValueError("at least two complete numeric rows are required")
+        return cast(dict[str, list[float]], selected)
     if not aligned:
         return {name: [v for v in values if v is not None] for name, values in selected.items()}
 
@@ -132,10 +145,10 @@ def descriptive(cols: dict[str, list[float]]) -> dict[str, Any]:
     }
 
 
-def missing(rows: list[dict[str, str]]) -> dict[str, Any]:
+def missing(rows: list[dict[str, str]], names: list[str] | None = None) -> dict[str, Any]:
     total = len(rows)
     result = {}
-    for name in rows[0]:
+    for name in names if names is not None else rows[0]:
         count = sum(_is_missing(row[name]) for row in rows)
         result[name] = {"missing": count, "missing_rate": count / total}
     return result
@@ -164,16 +177,29 @@ def _pearson(a: list[float], b: list[float]) -> float:
 def _ranks(values: list[float]) -> list[float]:
     order = sorted(range(len(values)), key=values.__getitem__)
     ranks = [0.0] * len(values)
-    i = 0
-    while i < len(order):
-        j = i
-        while j + 1 < len(order) and values[order[j + 1]] == values[order[i]]:
-            j += 1
-        rank = (i + j + 2) / 2
-        for idx in order[i : j + 1]:
-            ranks[idx] = rank
-        i = j + 1
+    # Most measurements are distinct. Average only actual tie runs, with
+    # no per-observation sublists or repeated scans of equal values.
+    start = 0
+    for pos, index in enumerate(order):
+        if pos and values[index] != values[order[start]]:
+            if pos - start > 1:
+                rank = (start + pos + 1) / 2
+                for i in range(start, pos):
+                    ranks[order[i]] = rank
+            start = pos
+        ranks[index] = pos + 1.0
+    if len(order) - start > 1:
+        rank = (start + len(order) + 1) / 2
+        for i in range(start, len(order)):
+            ranks[order[i]] = rank
     return ranks
+
+
+def _pair_name(a: str, b: str, separator: str) -> str:
+    """Escape delimiters so distinct pairs cannot overwrite each other."""
+    def escape(value: str) -> str:
+        return value.replace("\\", "\\\\").replace(separator, "\\" + separator)
+    return escape(a) + separator + escape(b)
 
 
 def correlation(cols: dict[str, list[float]]) -> dict[str, Any]:
@@ -182,7 +208,7 @@ def correlation(cols: dict[str, list[float]]) -> dict[str, Any]:
         raise ValueError("correlation requires at least two columns")
     ranks = {name: _ranks(cols[name]) for name in names}
     return {
-        f"{a}:{b}": {
+        _pair_name(a, b, ":"): {
             "n": len(cols[a]),
             "pearson": _pearson(cols[a], cols[b]),
             "spearman": _pearson(ranks[a], ranks[b]),
@@ -291,11 +317,13 @@ def kmeans(cols: dict[str, list[float]], k: int = 2) -> dict[str, Any]:
     if len(names) != 2:
         raise ValueError("kmeans requires two numeric columns")
     points = list(zip(cols[names[0]], cols[names[1]]))
-    if k < 1 or k > len(points):
+    if type(k) is not int or not 2 <= k <= min(len(points), 256):
         raise ValueError("invalid cluster count")
     centers: list[list[float]] = []
+    distinct: set[tuple[float, float]] = set()
     for point in points:
-        if list(point) not in centers:
+        if point not in distinct:
+            distinct.add(point)
             centers.append(list(point))
         if len(centers) == k:
             break
@@ -306,17 +334,31 @@ def kmeans(cols: dict[str, list[float]], k: int = 2) -> dict[str, Any]:
         new_labels = []
         sums = [[0.0, 0.0] for _ in centers]
         counts = [0] * k
+        x0, y0 = centers[0]
+        x1, y1 = centers[1]
+        others = centers[2:]
         for x, y in points:
+            dx, dy = x - x0, y - y0
+            nearest = dx * dx + dy * dy
+            dx, dy = x - x1, y - y1
+            second = dx * dx + dy * dy
             best = 0
-            nearest = math.inf
-            for i, (cx, cy) in enumerate(centers):
-                distance = (x - cx) ** 2 + (y - cy) ** 2
-                if distance < nearest:
-                    best, nearest = i, distance
+            if second < nearest:
+                best, nearest = 1, second
+            if others:
+                for i, (cx, cy) in enumerate(others, 2):
+                    dx, dy = x - cx, y - cy
+                    distance = dx * dx + dy * dy
+                    if distance < nearest:
+                        best, nearest = i, distance
+            if not math.isfinite(nearest):
+                raise ValueError("invalid KMeans distance; scale the input first")
             new_labels.append(best)
             sums[best][0] += x
             sums[best][1] += y
             counts[best] += 1
+        if 0 in counts:
+            raise ValueError("KMeans produced an empty cluster")
         if labels == new_labels:
             return {"columns": names, "k": k, "centers": centers, "labels": labels}
         labels = new_labels
@@ -339,17 +381,27 @@ def hierarchical(cols: dict[str, list[float]], pairs: dict[str, Any] | None = No
     }
 
 
-def time_series(cols: dict[str, list[float]]) -> dict[str, Any]:
+def time_series(
+    cols: dict[str, list[float]], original: list[float | None] | None = None,
+) -> dict[str, Any]:
     name, values = next(iter(cols.items()))
-    diffs = [b - a for a, b in zip(values, values[1:])]
+    series = original if original is not None else values
+    left, right = [], []
+    for a, b in zip(series, series[1:]):
+        if a is not None and b is not None:
+            left.append(a)
+            right.append(b)
+    try:
+        lag = _pearson(left, right) if len(left) >= 2 else None
+    except statistics.StatisticsError:
+        lag = None  # A constant sequence has undefined correlation.
     return {
         "column": name,
         "n": len(values),
         "mean": _mean(values),
-        "first_difference_mean": _mean(diffs) if diffs else 0,
-        "lag1_autocorrelation": _pearson(values[:-1], values[1:])
-        if len(values) > 2
-        else 0,
+        "adjacent_pairs": len(left),
+        "first_difference_mean": statistics.fmean(b - a for a, b in zip(left, right)) if left else None,
+        "lag1_autocorrelation": lag,
     }
 
 
@@ -395,7 +447,7 @@ def chi_square(rows: list[dict[str, str]], names: list[str]) -> dict[str, Any]:
     return {
         "test": "Pearson chi-square", "columns": names, "n": n,
         "statistic": max(0.0, stat), "df": (len(row_totals) - 1) * (len(col_totals) - 1),
-        "observed": {f"{a}|{b}": v for (a, b), v in table.items()},
+        "observed": {_pair_name(a, b, "|"): v for (a, b), v in table.items()},
     }
 
 
@@ -435,8 +487,14 @@ def optional_wrapper(kind: str) -> dict[str, Any]:
     }
 
 
-def run(kind: str, rows: list[dict[str, str]], columns: str | None) -> dict[str, Any]:
+def run(
+    kind: str, rows: list[dict[str, str]], columns: str | None, *, clusters: int | None = None,
+) -> dict[str, Any]:
+    if clusters is not None and (kind != "kmeans" or type(clusters) is not int or not 2 <= clusters <= 256):
+        raise ValueError("clusters requires kmeans and an integer from 2 to 256")
     if kind in OPTIONAL_PACKAGES:
+        if columns is not None:
+            raise ValueError("dependency checks do not accept columns")
         return optional_wrapper(kind)
     if not rows:
         raise ValueError("input has no data rows")
@@ -451,9 +509,11 @@ def run(kind: str, rows: list[dict[str, str]], columns: str | None) -> dict[str,
     }
     # This cache lives for one report only. Several actions share exactly
     # the same complete rows, but single-column summaries must not lose rows.
+    parsed: dict[str, list[float | None]] = {}
+
     @lru_cache(maxsize=4)
     def numeric(requested: str | None, aligned: bool = False, limit: int | None = None):
-        return _numeric_columns(rows, requested, aligned=aligned, limit=limit)
+        return _numeric_columns(rows, requested, aligned=aligned, limit=limit, parsed=parsed)
 
     @lru_cache(maxsize=1)
     def correlations():
@@ -461,7 +521,7 @@ def run(kind: str, rows: list[dict[str, str]], columns: str | None) -> dict[str,
 
     def analyze(action: str) -> dict[str, Any]:
         if action == "missing":
-            return {key: value for key, value in missing(rows).items() if key in names}
+            return missing(rows, names)
         paired = action in {"linear-regression", "logistic-regression", "pca", "kmeans"}
         if columns and (paired or action in {"anova", "chi-square"}) and len(names) != 2:
             raise ValueError(f"{action} expects two column names")
@@ -479,6 +539,15 @@ def run(kind: str, rows: list[dict[str, str]], columns: str | None) -> dict[str,
             return correlations()
         if action == "hierarchical-clustering":
             return hierarchical(numeric(columns, True), correlations())
+        if action in {"time-series", "t-test"}:
+            if columns and kind != "all-light" and len(names) != 1:
+                raise ValueError(f"{action} expects one column name")
+            single = numeric(columns, False, 1)
+            if action == "time-series":
+                return time_series(single, parsed[next(iter(single))])
+            return t_test(single)
+        if action == "kmeans":
+            return kmeans(numeric(columns, True, 2), k=clusters if clusters is not None else 2)
         if action == "logistic-regression" and not columns and "target" in names:
             predictor = next((name for name in numeric(None) if name != "target"), "")
             return logistic_regression(numeric(f"{predictor},target", True))
@@ -504,6 +573,7 @@ def main() -> int:
     parser.add_argument("--output", default=None)
     parser.add_argument("--tool-kind", default="all-light")
     parser.add_argument("--columns", default=None)
+    parser.add_argument("--clusters", type=int, help="KMeans clusters (2-256, default 2)")
     parser.add_argument("--check-deps", action="store_true")
     args = parser.parse_args()
     if args.check_deps:
@@ -516,11 +586,14 @@ def main() -> int:
             "status": "ok",
             "demo": not args.input,
             "tool_kind": args.tool_kind,
-            "result": run(args.tool_kind, _read_rows(args.input), args.columns),
+            "result": run(args.tool_kind, _read_rows(args.input), args.columns, clusters=args.clusters),
         }
         text = json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False)
         if args.output:
-            if args.input and Path(args.input).resolve() == Path(args.output).resolve():
+            if args.input and (
+                Path(args.input).resolve() == Path(args.output).resolve()
+                or (Path(args.output).exists() and Path(args.input).samefile(args.output))
+            ):
                 raise ValueError("output would replace the input")
             Path(args.output).parent.mkdir(parents=True, exist_ok=True)
             Path(args.output).write_text(text + "\n", encoding="utf-8")
