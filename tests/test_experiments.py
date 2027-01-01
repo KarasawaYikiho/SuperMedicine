@@ -745,6 +745,19 @@ def _plugin():
     return registry.get("experiment-wb")
 
 
+def _execute_plugin_unit(action, params):
+    # Match the registry unit-test boundary. The guide tests above exercise
+    # the real Kernel policy for both authorized and unauthorized requests.
+    context = {"security": {"permission_checked": True, "permission_entrypoint": "kernel"}}
+    return _plugin().execute(action, params, context=context)
+
+
+def test_plugin_unit_without_kernel_context_is_denied():
+    result = _plugin().execute("unregistered.action", {})
+    assert result["status"] == "denied"
+    assert result["metadata"]["security"]["permission_checked"] is False
+
+
 def test_experiment_wb_plugin_is_discovered_with_actions():
     registry = PluginRegistry("plugins")
     registry.discover()
@@ -758,7 +771,7 @@ def test_experiment_wb_plugin_is_discovered_with_actions():
 
 
 def test_normalize_loading_returns_deterministic_wb_volumes():
-    result = _plugin().execute(
+    result = _execute_plugin_unit(
         "experiment.wb.normalize_loading",
         {
             "target_protein_amount": 20,
@@ -791,7 +804,7 @@ def test_normalize_loading_returns_deterministic_wb_volumes():
 
 
 def test_antibody_dilution_returns_deterministic_reagent_volumes():
-    result = _plugin().execute(
+    result = _execute_plugin_unit(
         "experiment.wb.antibody_dilution",
         {
             "total_volume": 10000,
@@ -837,7 +850,7 @@ def test_antibody_dilution_returns_deterministic_reagent_volumes():
 def test_experiment_wb_plugin_errors_are_structured(
     action, params, expected_error_parts
 ):
-    result = _plugin().execute(action, params)
+    result = _execute_plugin_unit(action, params)
 
     assert result["status"] == "plugin_error"
     assert result["plugin"] == "experiment-wb"
