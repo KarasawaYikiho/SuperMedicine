@@ -1,24 +1,31 @@
-"""Derive public GitHub Release names from the package version."""
+"""Canonical Python, Rust and GitHub names for a SuperMedicine Beta release."""
 
 from __future__ import annotations
 
 import re
 
 
-_VERSION = re.compile(r"((?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2})(b0)?")
+_NUMBER = r"(?:0|[1-9][0-9]*)"
+_TRIPLE = rf"{_NUMBER}\.{_NUMBER}\.{_NUMBER}"
+_TAG = re.compile(rf"Beta({_TRIPLE})")
+
+
+def api_version(version: str) -> str:
+    match = re.fullmatch(rf"({_TRIPLE})b0", version)
+    if not match:
+        raise ValueError(f"unsupported release version, expected X.Y.Zb0, got {version!r}")
+    return match[1]
+
+
+def tag_order(tag: str) -> tuple[int, int, int]:
+    match = _TAG.fullmatch(tag)
+    if not match:
+        raise ValueError(f"invalid release tag: {tag!r}")
+    major, minor, patch = match[1].split(".")
+    return int(major), int(minor), int(patch)
 
 
 def release_names(version: str) -> tuple[str, str, str]:
-    match = _VERSION.fullmatch(version)
-    if match is None:
-        raise ValueError(f"unsupported release version: {version!r}")
-    api_version, beta = match.groups()
-    release_label = f"Beta{api_version}" if beta else f"v{api_version}"
-    return (
-        release_label,
-        f"Beta {api_version}" if beta else f"SuperMedicine {release_label}",
-        f"SuperMedicine.{release_label}.zip",
-    )
-
-
-__all__ = ["release_names"]
+    number = api_version(version)
+    label = f"Beta{number}"
+    return label, f"Beta {number}", f"SuperMedicine.{label}.zip"

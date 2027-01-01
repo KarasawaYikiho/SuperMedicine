@@ -3,15 +3,22 @@ from __future__ import annotations
 import ast
 import json
 import re
-import shlex
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 from runpy import run_path
 
+import pytest
+
+from scripts.ci._packaging_common import (
+    INCLUDE_FILES,
+    PAYLOAD_EXECUTABLES,
+    RELEASE_EXECUTABLES,
+    copy_executables,
+)
 from tests.conftest import _cp1252_stdio_env
-from tests.ci_workflow_contract import combined_workflow_source
+from tests.ci_workflow_contract import combined_workflow_source, load_workflow
 from core import API_VERSION, PUBLIC_VERSION, __version__
 
 
@@ -42,43 +49,7 @@ INSTALLER_EXE_RELEASE_PATHS = (
     "SuperMedicine.exe",
 )
 INSTALLER_EXE_NAME = "SuperMedicineInstaller.exe"
-CANONICAL_LOWERCASE_INSTALL = "install.py"
-RUNTIME_DEPENDENCY_INSTALL_RE = re.compile(
-    r"^\s*python\s+-m\s+pip\s+install\b[^\n]*(?:"
-    r"-e\s+['\"]?\.(?:\[[^\]\n]+\])?['\"]?|"
-    r"['\"]?\.(?:\[[^\]\n]+\])?['\"]?|"
-    r"-r\s+requirements\.txt\b|"
-    r"\bPyYAML\b|\bpyyaml\b"
-    r")",
-    re.MULTILINE,
-)
-PACKAGING_TOOLING_WITH_RUNTIME_INSTALL_RE = re.compile(
-    r"^\s*python\s+-m\s+pip\s+install\b"
-    r"(?=[^\n]*\bbuild\b)"
-    r"(?=[^\n]*\bpyinstaller\b)"
-    r"[^\n]*(?:"
-    r"-e\s+['\"]?\.(?:\[[^\]\n]+\])?['\"]?|"
-    r"['\"]?\.(?:\[[^\]\n]+\])?['\"]?|"
-    r"-r\s+requirements\.txt\b|"
-    r"\bPyYAML\b|\bpyyaml\b"
-    r")",
-    re.IGNORECASE | re.MULTILINE,
-)
-
-# Step-2 CI investigation note:
-# ``install.py`` delegates to ``install_entry.main()``, which calls
-# ``_configure_stdio_errors()`` and reconfigures stdout/stderr with
-# ``errors="backslashreplace"``.  When release-smoke subprocesses run with
-# ``PYTHONIOENCODING=cp1252`` and parent decoding also uses cp1252, user-facing
-# Chinese log text may be emitted as escaped ``\u....`` sequences instead of
-# literal readable Chinese.  The dry-run assertion near the payload extraction
-# smoke must therefore accept either the readable signal
-# ``程序文件释放 dry-run`` or its escaped representation; otherwise the failure
-# is an assertion/encoding mismatch, not a release-copy behavior failure.
-# Related production/release files for any later fix decision are
-# ``install.py``/``install_entry.py``, ``installer/entrypoint.py``,
-# ``installer/exe_release.py``, ``.github/workflows/ci.yml``, ``setup.py``, and
-# ``pyproject.toml``.
+# The installer escapes Chinese output when piped through a CP1252 console.
 PAYLOAD_DRY_RUN_SIGNAL = "程序文件释放 dry-run"
 PAYLOAD_DRY_RUN_ESCAPED_SIGNAL = PAYLOAD_DRY_RUN_SIGNAL.encode(
     "cp1252",
@@ -89,8 +60,6 @@ PAYLOAD_DRY_RUN_SIGNALS = (
     PAYLOAD_DRY_RUN_ESCAPED_SIGNAL,
 )
 
-RELEASE_LABEL = f"v{__version__}"
-PACKAGE_VERSION = __version__
 CRITICAL_RELEASE_FILES = {
     "cli_entry.py",
     "install.py",
@@ -130,40 +99,6 @@ HIGH_RISK_MODULES = {
     "adapters/opencode/adapter.py",
     "adapters/opencode/plugin.json",
 }
-
-
-# ═══ Release Smoke Helper Functions ═══
-
-
-def _extract_bash_pyinstaller_command(workflow: str, exe_name: str) -> list[str]:
-    for line in workflow.splitlines():
-        command = line.strip()
-        if (
-            command.startswith("python -m PyInstaller")
-            and f"--name {exe_name}" in command
-        ):
-            return shlex.split(command, posix=True)
-    raise AssertionError(
-        f"Could not find PyInstaller command for --name {exe_name} in CI workflow"
-    )
-
-
-def _token_value(tokens: list[str], option: str) -> str | None:
-    option_equals = f"{option}="
-    for token in tokens:
-        if token.startswith(option_equals):
-            return token.removeprefix(option_equals)
-
-    try:
-        option_index = tokens.index(option)
-    except ValueError:
-        return None
-    try:
-        return tokens[option_index + 1]
-    except IndexError as exc:
-        raise AssertionError(
-            f"CI PyInstaller command has {option} without a following value"
-        ) from exc
 
 
 def _copy_release_tree(tmp_path: Path) -> Path:
@@ -210,9 +145,6 @@ def _run_release_python(
         capture_output=True,
         check=False,
     )
-
-
-# ═══ Release Smoke Tests ═══
 
 
 def test_extracted_release_directory_installer_entrypoint_smoke(tmp_path):
@@ -295,7 +227,37 @@ def test_extracted_release_directory_installer_entrypoint_smoke(tmp_path):
     assert not (tmp_path / "Installed").exists()
 
 
-def test_ci_release_artifacts_include_standalone_installer_exe_and_shared_payload():
+@pytest.mark.parametrize("members", [PAYLOAD_EXECUTABLES, RELEASE_EXECUTABLES])
+def test_executables_keep_their_declared_layout_and_bytes(tmp_path, members):
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    target = tmp_path / "out"
+    for name in RELEASE_EXECUTABLES:
+        (dist / Path(name).name).write_bytes(name.encode())
+    (dist / "unrelated.exe").write_bytes(b"ignored")
+    copy_executables(tmp_path, target, members)
+    actual = {
+        path.relative_to(target).as_posix(): path.read_bytes()
+        for path in target.rglob("*") if path.is_file()
+    }
+    assert actual == {name: name.encode() for name in members}
+
+
+def test_missing_empty_and_unknown_executables_are_rejected(tmp_path):
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    target = tmp_path / "out"
+    with pytest.raises(ValueError, match="Unknown"):
+        copy_executables(tmp_path, target, ("../other.exe",))
+    with pytest.raises(SystemExit, match="Missing or invalid"):
+        copy_executables(tmp_path, target, PAYLOAD_EXECUTABLES)
+    (dist / "SuperMedicine.exe").touch()
+    with pytest.raises(SystemExit, match="Missing or invalid"):
+        copy_executables(tmp_path, target, PAYLOAD_EXECUTABLES)
+    assert not target.exists()
+
+
+def test_ci_release_artifacts_include_standalone_installer_exe_and_shared_payload(read_pyproject):
     """Published CI artifacts must include usable app, installer, and payload paths."""
 
     workflow = combined_workflow_source()
@@ -329,13 +291,12 @@ def test_ci_release_artifacts_include_standalone_installer_exe_and_shared_payloa
     for bundled_path in ("install.json", "core", "permission", "plugins", "adapters"):
         assert f'"{bundled_path}"' in build_installer_exe
     assert '".installer-payload-stage/release_payload"' in build_installer_exe
-    assert '"SuperMedicineGUI.exe"' in build_installer_payload
-
-    # Release zip must include the standalone installer and app exe
-    assert f"dist/{INSTALLER_EXE_NAME}" in build_release_zip
-    assert INSTALLER_EXE_NAME in build_release_zip
-    assert "dist/SuperMedicine.exe" in build_release_zip
-    assert "SuperMedicineGUI.exe" in build_release_zip
+    assert set(PAYLOAD_EXECUTABLES) == {"dist/SuperMedicine.exe", "SuperMedicineGUI.exe"}
+    assert set(RELEASE_EXECUTABLES) == {
+        *PAYLOAD_EXECUTABLES, INSTALLER_EXE_NAME, "SuperMedicineNative.exe"
+    }
+    assert "PAYLOAD_EXECUTABLES" in build_installer_payload
+    assert "RELEASE_EXECUTABLES" in build_release_zip
 
     # CI workflow must reference the app exe
     assert "dist/SuperMedicine.exe" in workflow
@@ -347,28 +308,20 @@ def test_ci_release_artifacts_include_standalone_installer_exe_and_shared_payloa
     assert "taskkill.exe /PID $web.Id /T /F" in workflow
     assert "zip-gui-self-test.json" in workflow
 
-    # CUR-DBG-010: release payload/zip must carry the logo resource used for
-    # externally visible Windows Exe icons, not only the in-app GUI icon.
+    # All Windows launchers share the packaged icon.
     assert '"assets/logo.ico"' in packaging_common
     assert '"assets"' in build_installer_exe
     assert "copy_include_files(root, stage)" in build_release_zip
 
-    # Packaging must install runtime deps
-    assert PACKAGING_TOOLING_WITH_RUNTIME_INSTALL_RE.search(workflow), (
-        "CI packaging smoke must install build tooling (build, pyinstaller) together with "
-        "runtime/project dependencies before installer entrypoint smoke commands."
-    )
-
-    # Release zip must expose the documented lowercase installer alias.
-    assert '["git", "show", ":install.py"]' in build_release_zip
-    assert f"{{release_dir_name}}/{CANONICAL_LOWERCASE_INSTALL}" in build_release_zip
-    assert "archive.writestr(lowercase_entry" in build_release_zip
+    assert [name for name in INCLUDE_FILES if name.lower() == "install.py"] == ["install.py"]
+    extras = read_pyproject["project"]["optional-dependencies"]
+    assert any(dep.startswith("pyinstaller>=") for dep in extras["desktop"])
 
     # No git archive HEAD
     assert "git archive HEAD" not in workflow
 
 
-def test_cur_dbg_010_release_icon_contract_is_packaged_and_documented():
+def test_release_icon_contract_is_packaged_and_documented():
     """Released Exes and desktop helpers must share the logo/icon contract."""
 
     workflow = combined_workflow_source()
@@ -450,32 +403,17 @@ def test_ci_standalone_installer_uses_shared_absolute_add_data_contract():
 def test_ci_packaging_smoke_installs_runtime_dependencies_before_installer_entrypoints():
     """Packaging smoke must install runtime deps, including PyYAML, before installer entrypoints."""
 
-    workflow = combined_workflow_source()
-    packaging_job = workflow[workflow.index("  packaging-smoke:") :]
+    jobs = load_workflow("_reusable-windows-package.yml")["jobs"]
+    packaging_job = "\n".join(step.get("run", "") for step in jobs["compatibility"]["steps"])
 
-    installer_smoke_markers = ["python scripts/ci/build_installer_exe.py"]
-    for marker in (
+    install = 'python -m pip install -e ".[desktop,web]" "build>=1.2"'
+    for command in (
+        "python scripts/ci/_pyinstaller_builder.py application",
         "python install_entry.py --release-exe",
-        "python install_entry.py --extract-release-to",
-        "./dist/SuperMedicineInstaller.exe --help",
-        "./dist/SuperMedicineInstaller.exe --extract-release-to",
-        "./dist/SuperMedicineInstaller.exe --self-test",
+        "python scripts/ci/build_gui_exe.py",
+        "python scripts/ci/build_installer_exe.py",
     ):
-        if marker in packaging_job:
-            installer_smoke_markers.append(marker)
-
-    first_installer_smoke_index = min(
-        packaging_job.index(marker) for marker in installer_smoke_markers
-    )
-    before_installer_smokes = packaging_job[:first_installer_smoke_index]
-
-    assert RUNTIME_DEPENDENCY_INSTALL_RE.search(before_installer_smokes), (
-        "The packaging-smoke job invokes install.py/SuperMedicineInstaller.exe entrypoints that import "
-        "runtime modules such as yaml from PyYAML. Install the project/runtime dependencies "
-        "(for example `python -m pip install -e .`, `python -m pip install -r requirements.txt`, "
-        "or an explicit PyYAML install) before those smoke commands; tool-only installs like "
-        "`python -m pip install build pyinstaller` are not sufficient."
-    )
+        assert packaging_job.index(install) < packaging_job.index(command)
 
 
 def test_release_docs_describe_ci_artifact_layout_and_install_py_roles():
@@ -511,9 +449,6 @@ def test_release_docs_describe_ci_artifact_layout_and_install_py_roles():
     assert "Existing installs are updated" in install
 
 
-# ═══ Release Version Validation ═══
-
-
 def test_version_contract_is_single_source_consistent_across_release_surfaces(read_pyproject):
     """Public names follow release history while the ZIP root keeps PEP 440."""
 
@@ -532,14 +467,13 @@ def test_version_contract_is_single_source_consistent_across_release_surfaces(re
     changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
 
-    assert pyproject["project"]["version"] == PACKAGE_VERSION
-    assert __version__ == PACKAGE_VERSION
-    assert API_VERSION == PACKAGE_VERSION.removesuffix("b0")
-    assert PUBLIC_VERSION == ("Beta" if PACKAGE_VERSION.endswith("b0") else "v") + API_VERSION
-    if not PACKAGE_VERSION.endswith("b0"):
-        assert "Development Status :: 5 - Production/Stable" in pyproject["project"]["classifiers"]
-    assert install_manifest["version"] == PACKAGE_VERSION
-    assert opencode_plugin["version"] == PACKAGE_VERSION
+    assert pyproject["project"]["version"] == __version__
+    assert API_VERSION == __version__.removesuffix("b0")
+    assert __version__ == f"{API_VERSION}b0"
+    assert PUBLIC_VERSION == f"Beta{API_VERSION}"
+    assert "Development Status :: 4 - Beta" in pyproject["project"]["classifiers"]
+    assert install_manifest["version"] == __version__
+    assert opencode_plugin["version"] == __version__
     assert PUBLIC_VERSION in changelog
     assert PUBLIC_VERSION in readme
     assert "release_label, release_title, archive_name = release_names(version)" in build_release_zip
@@ -671,7 +605,7 @@ def test_dev_extra_runs_web_api_tests_in_release_gate(read_pyproject):
 
 
 def test_release_verification_scripts_use_runner_temp_for_pytest_temp_exhaustion_risk():
-    """Regression guard for the Step 3/4 environment-only temp filesystem blocker."""
+    """Keep pytest basetemp out of the checkout on every runner."""
 
     workflow = combined_workflow_source()
     pytest_invocations = re.findall(r"python -m pytest[^\n]+", workflow)

@@ -6,7 +6,7 @@ on:
     types: [completed]
     branches: [master]
   push:
-    tags: ["v[0-9]*", "Beta*"]
+    tags: ["Beta*"]
   workflow_dispatch:
     inputs:
       dry_run:
@@ -18,8 +18,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.repository }}
-  cancel-in-progress: false
+  group: >-
+    release-${{ github.repository }}-${{
+      github.event_name != 'workflow_run' && github.ref ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_repository.full_name == github.repository && 'preview') ||
+      github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'workflow_run' }}
 
 jobs:
   validate-tag:
@@ -69,28 +74,16 @@ jobs:
         run: python scripts/ci/generate_release_notes.py --tag "$TAG" --dry-run --output "$RUNNER_TEMP/release-notes.md"
 
   release-tests:
+    if: github.event_name != 'workflow_run'
     needs: [validate-tag]
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ needs.validate-tag.outputs.source_sha }}
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-          cache: pip
-          cache-dependency-path: pyproject.toml
-      - run: python -m pip install -e ".[dev]"
-      - name: Release behavior gate
-        shell: pwsh
-        run: |
-          $pytestTemp = Join-Path $env:RUNNER_TEMP "pytest-release"
-          python -m pytest tests -q --tb=short --override-ini addopts= -p no:cacheprovider --basetemp $pytestTemp
+    uses: ./.github/workflows/_reusable-python.yml
+    with:
+      os: ubuntu-latest
+      python-version: "3.12"
+      source-sha: ${{ needs.validate-tag.outputs.source_sha }}
 
   build-windows-artifacts:
-    needs: [validate-tag, release-tests]
+    needs: [validate-tag]
     uses: ./.github/workflows/_reusable-windows-package.yml
     with:
       artifact-name: release-${{ needs.validate-tag.outputs.release_label }}-${{ github.run_attempt }}
@@ -137,10 +130,15 @@ jobs:
             release-artifacts/${{ needs.validate-tag.outputs.archive_name }}.sha256
             release-artifacts/verification.json
           if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
 
   release-dry-run:
-    if: github.event_name == 'workflow_run' || (github.event_name == 'workflow_dispatch' && inputs.dry_run)
-    needs: [validate-tag, verify-artifacts]
+    if: >-
+      !cancelled() && needs.validate-tag.result == 'success' && needs.verify-artifacts.result == 'success' &&
+      ((github.event_name == 'workflow_run' && needs.release-tests.result == 'skipped') ||
+       (github.event_name == 'workflow_dispatch' && inputs.dry_run && needs.release-tests.result == 'success'))
+    needs: [validate-tag, release-tests, verify-artifacts]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -151,11 +149,11 @@ jobs:
   publish-release:
     if: >-
       github.ref_type == 'tag' &&
-      (startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/Beta')) &&
+      startsWith(github.ref, 'refs/tags/Beta') &&
       github.ref_name == needs.validate-tag.outputs.release_label &&
       ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) ||
        (github.event_name == 'workflow_dispatch' && toJSON(inputs.dry_run) == 'false'))
-    needs: [validate-tag, verify-artifacts]
+    needs: [validate-tag, release-tests, verify-artifacts]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

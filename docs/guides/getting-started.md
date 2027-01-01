@@ -1,49 +1,78 @@
-# Your first evidence check
+# Read a paper and verify a citation
 
-[Install first](INSTALL.md) · [中文界面指南](WEB.md) · [More examples](../examples/README.md)
+[Install SuperMedicine](INSTALL.md) · [中文操作指南](WEB.md) · [CLI examples](../examples/README.md)
 
-## 1. Import a source
+## Start with a source you can check
 
-Use a PDF with selectable text, a UTF-8 `.txt` file or Markdown. The original stays in place. The workspace stores a copy, metadata and a search index.
+Save this sentence as `sample.txt` in UTF-8. It gives you a question with two dates and a clear answer.
+
+```text
+A reading group met in June. The report was revised in July.
+```
+
+In the desktop or Web app, create a workspace with ID `demo`. Choose **论文库 → 导入论文**. In Rust, select the file. In Python, enter the full path on the computer running the service. Set the title to **Reading group**. Import the paper and check that both sentences appear on page 1.
+
+For the CLI, use **one** of the following alternatives in the folder containing the sample. Each command names the workspace explicitly. The editions keep separate libraries.
+
+### Rust on Windows
+
+```powershell
+.\SuperMedicineNative.exe workspace init -w demo --name "Demo library"
+.\SuperMedicineNative.exe paper import .\sample.txt -w demo --title "Reading group"
+.\SuperMedicineNative.exe paper list -w demo
+.\SuperMedicineNative.exe paper search "revised" -w demo
+```
+
+Copy the paper ID from the list and replace `PAPER_ID` in `.\SuperMedicineNative.exe paper page PAPER_ID 1 -w demo`. The search above runs locally. Use `paper online` for PubMed or Crossref.
+
+### Python compatibility edition
 
 ```sh
 supermedicine workspace init --workspace demo --name "Demo library"
-supermedicine paper import ./paper.pdf --workspace demo --title "Reading sample"
+supermedicine paper import ./sample.txt --workspace demo --title "Reading group"
 supermedicine paper list --workspace demo
 ```
 
-| Import status | What to do |
+Open the saved paper in the reader to inspect its text. In this edition, `paper search` sends terms to PubMed or Crossref.
+
+## Check the import
+
+| Status | Next step |
 | --- | --- |
-| `imported` | Check warnings: some PDF pages may still lack text. |
-| `ocr_required` | Provide a searchable version; an image-only PDF has no extractable evidence. |
-| `not_indexed` | The copy is stored, but the format is not searchable. |
-| `imported_with_index_error` | Check the original, storage and settings; reimport after fixing the cause. |
+| `imported` | Check the text on the pages you plan to cite. Individual PDF pages may be blank. |
+| `ocr_required` | Run OCR on the scanned document and import a copy with selectable text. |
+| `not_indexed` | The library holds the record. Import a text-bearing file for full-text search. |
+| `imported_with_index_error` | Review the warning, check the file and available storage, then import it again. |
 
-The CLI needs an explicit `--workspace`; it does not adopt the last TUI selection. To remove an imported copy, use `supermedicine paper delete PAPER_ID --workspace demo --confirm PAPER_ID` with the same full ID twice. This also removes its metadata and indexed chunks, not the original.
+The reader displays extracted text by page. Keep the source PDF for figures, page layout and tables.
 
-## 2. Configure generation
+<a id="model"></a>
+## Connect a model
 
-Set the provider's key in the environment **before** starting the app. Substitute a permitted endpoint and model. This example stores an environment variable **name**, not its value.
+Open **设置 → 模型服务**. Choose the provider and API format, enter its endpoint and model name, then save and select the model. Review the [credential storage options](INSTALL.md#models-and-privacy) before saving a key.
+
+In the Python edition, you can reference a key by its environment variable name. Set `DEMO_API_KEY` before starting the app. Replace the example address and model with values supplied by your provider.
 
 ```sh
 supermedicine llm add demo --api-format openai --base-url https://api.example.com/v1 --api-key-env DEMO_API_KEY --model demo-model --set-current
 supermedicine llm show demo
-supermedicine llm add demo --timeout 60 --max-tokens 2048 --temperature 0.3
 ```
 
-At the same endpoint, omitted fields retain their values. For a new endpoint, set the model and credential reference again. Timeout is positive seconds; output tokens must be a positive integer. Temperature is 0–2 (Anthropic: 0–1); optional `--top-p` is greater than 0 and at most 1. Use only parameters your model accepts.
+To update just the limits at the same endpoint, run `supermedicine llm add demo --timeout 60 --max-tokens 2048`. For a different endpoint, specify the model and key reference again. Use positive seconds for the timeout and a positive integer for the token limit. Temperature accepts 0–2 or 0–1 for Anthropic. Optional `--top-p` accepts values above 0 through 1.
 
-## 3. Check the answer
+## Verify the answer
 
-```sh
-supermedicine run "Use only workspace evidence about the study population. Cite the source and page." --workspace demo
-```
+1. Open **Reading group**. Select the second sentence and choose **引用选文**.
+2. Ask “When was the report revised? Quote the sentence and cite the page.” Check the destination before sending. A remote service receives the question, paper excerpts and up to three recent exchanges.
+3. Follow the page link. The answer should say **July** and cite page **1**. June is the meeting date. Compare the quotation with the file.
 
-Open the cited page and compare the passage with the answer. If the app reports insufficient evidence, check the workspace and indexing status. Retry interrupted requests. Before sending a question to a remote model, confirm that you can share the question and matching excerpts with that provider.
+For a question across the whole workspace, use **证据问答**. The Rust CLI equivalent is `.\SuperMedicineNative.exe run "When was the report revised? Cite the page." -w demo`. Add `--allow-remote` to authorize that request to a remote provider. In Python, use `supermedicine run "Use only workspace evidence. When was the report revised? Cite the page." --workspace demo`.
 
-## 4. Tune retrieval
+If evidence is missing, check the workspace, import status and extracted text. Retry an interrupted request after reconnecting. To remove the sample in either CLI, use `paper delete PAPER_ID --workspace demo --confirm PAPER_ID` with the same full ID twice. This removes the workspace copy, metadata and search entries. Your original file stays in place.
 
-In the active `.supermedicine/config.yaml`, merge these settings into `rag`. Do not replace other configuration sections.
+## Tune Python retrieval
+
+Merge these keys into the `rag` section of the active `.supermedicine/config.yaml`. Keep your other settings.
 
 ```yaml
 rag:
@@ -55,8 +84,8 @@ rag:
   chunk_overlap: 150
 ```
 
-- `top_k` caps the number of sources and `max_context_chars` caps their combined excerpt length. Scores are ranking aids, not probabilities.
-- Overlap must be nonnegative and smaller than the chunk size. Reimport the same file to apply changed chunk settings.
-- `hybrid` or `pubmed` adds permission-checked PubMed retrieval after local search. `timeout_seconds` is 1–120 (default 10). On external failure, `external_fallback: local_only` reports degraded retrieval; `error` stops generation. Explicit local-only questions skip the external lookup.
+- `top_k` limits the number of matches and `max_context_chars` limits the combined excerpt length. `min_score` filters matches by ranking score.
+- Set `chunk_overlap` to a nonnegative value below `chunk_size`. Reimport the source to apply new chunk settings.
+- `hybrid` and `pubmed` can query PubMed after local retrieval if permissions allow it. An explicit local-only question skips that lookup. Set `timeout_seconds` to 1–120 seconds, with a default of 10. On failure, `external_fallback: local_only` continues with a warning and `external_fallback: error` stops the request.
 
-Use `supermedicine diagnose` to inspect configuration and `supermedicine permission status` to review access. For keyboard controls, see the [interface guide](WEB.md).
+Inspect the active configuration with `supermedicine diagnose` and review access with `supermedicine permission status`.

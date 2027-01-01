@@ -53,8 +53,9 @@ globalThis.createPaperReader = function ({ api, authorize, confirm, settings, to
         const range = document.getSelection();
         const value = range && !range.isCollapsed && text.contains(range.anchorNode) &&
             text.contains(range.focusNode) ? range.getRangeAt(0).toString().trim() : "";
-        selection = value.length <= 8000 && Array.from(value).length <= 4000 ? value : "";
-        el("selection-info").textContent = selection ? "已选 " + Array.from(selection).length + " 字" :
+        const length = value.length <= 8000 ? Array.from(value).length : value.length;
+        selection = length <= 4000 ? value : "";
+        el("selection-info").textContent = selection ? "已选 " + length + " 字" :
             value ? "选文最多 4,000 字" : "选中原文后可引用提问";
         el("quote").disabled = Boolean(chatRequest) || !selection;
     }
@@ -128,6 +129,11 @@ globalThis.createPaperReader = function ({ api, authorize, confirm, settings, to
             if (state.ws === ws && (!id || state.id === id)) sessions.delete(k);
         }
     }
+    function offerRetry(error, retry) {
+        active.retry = retry;
+        el("page-status").textContent = error.message;
+        el("retry").hidden = false;
+    }
     async function read(page, target = "") {
         const owner = active;
         const state = owner.state;
@@ -135,6 +141,7 @@ globalThis.createPaperReader = function ({ api, authorize, confirm, settings, to
         pageRequest?.abort();
         const request = new AbortController();
         pageRequest = request;
+        owner.retry = null;
         owner.content = "";
         selection = "";
         hits = [];
@@ -165,8 +172,7 @@ globalThis.createPaperReader = function ({ api, authorize, confirm, settings, to
         } catch (error) {
             if (pageRequest !== request) return;
             state.page = page;
-            el("page-status").textContent = error.message;
-            el("retry").hidden = false;
+            offerRetry(error, () => read(page, target));
         } finally {
             if (pageRequest === request) {
                 pageRequest = null;
@@ -185,6 +191,11 @@ globalThis.createPaperReader = function ({ api, authorize, confirm, settings, to
         const response = document.createElement("p");
         response.textContent = turn.answer || "正在阅读…";
         row.append(prompt, origin, response);
+        if (turn.review) {
+            const review = document.createElement("small");
+            review.textContent = turn.review;
+            row.appendChild(review);
+        }
         for (const source of turn.refs || []) {
             const button = document.createElement("button");
             button.className = "reader-reference";
@@ -249,8 +260,7 @@ globalThis.createPaperReader = function ({ api, authorize, confirm, settings, to
             }
         } catch (error) {
             if (active !== owner) return;
-            el("page-status").textContent = error.message;
-            el("retry").hidden = false;
+            offerRetry(error, () => open(ws, id, page, fragment));
         } finally {
             if (pageRequest === request) {
                 pageRequest = null;
@@ -289,14 +299,19 @@ globalThis.createPaperReader = function ({ api, authorize, confirm, settings, to
                 throw new Error("未收到有效回答，请检查模型配置后重试。");
             }
             turn.answer = answer.trim();
+            const review = result.metadata?.citation_review?.status;
+            if (review === "unknown_reference") turn.review = "部分引用未在检索来源中找到。";
+            if (review === "unverified") turn.review = "引用待核实。";
             const sources = result.sources || result.metadata?.sources || [];
             const cited = new Set(Array.isArray(result.citations) ? result.citations :
-                Array.from(turn.answer.matchAll(/\[(\d+)\]/g), m => Number(m[1])));
-            turn.refs = sources.flatMap((source, index) => {
+                Array.from(turn.answer.matchAll(/\[([0-9]{1,6})\](?!\()/g), m => Number(m[1])));
+            const refs = sources.flatMap((source, index) => {
                 if (source?.paper_id !== owner.id || !Number.isSafeInteger(source.page) ||
-                    source.page < 1 || source.page > state.pages || (cited.size && !cited.has(index + 1))) return [];
+                    source.page < 1 || source.page > state.pages) return [];
                 return [{ number: index + 1, cited: cited.has(index + 1), page: source.page, snippet: source.text || source.snippet || "" }];
             });
+            const matches = refs.filter(ref => ref.cited);
+            turn.refs = matches.length ? matches : refs;
             log.push(turn);
             pending.remove();
             appendTurn(turn);
@@ -362,8 +377,7 @@ globalThis.createPaperReader = function ({ api, authorize, confirm, settings, to
     el("close").addEventListener("click", close);
     el("theme").addEventListener("click", toggleTheme);
     el("settings").addEventListener("click", () => { close(); settings(); });
-    el("retry").addEventListener("click", () => active.state.pages ?
-        read(active.state.page) : open(active.ws, active.id));
+    el("retry").addEventListener("click", () => active?.retry?.());
     el("prev").addEventListener("click", () => read(active.state.page - 1));
     el("next").addEventListener("click", () => read(active.state.page + 1));
     el("pager").addEventListener("submit", e => {

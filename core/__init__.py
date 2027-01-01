@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-__version__ = "0.6.0"
-PUBLIC_VERSION = "v0.6.0"
+__version__ = "0.6.0b0"
+PUBLIC_VERSION = "Beta0.6.0"
 API_VERSION = "0.6.0"
 
 if TYPE_CHECKING:

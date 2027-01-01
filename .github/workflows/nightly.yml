@@ -24,58 +24,30 @@ jobs:
     with:
       os: ${{ matrix.os }}
       python-version: ${{ matrix.python-version }}
-      test-target: tests
 
   opentui-matrix:
     name: OpenTUI / ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-          cache: pip
-          cache-dependency-path: pyproject.toml
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: ">=26.4.0 <27"
-          cache: npm
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: "1.5.0"
-      - name: Check OpenTUI packages, renderer and Python bridge
-        shell: pwsh
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          python -m pip install -e ".[dev]"
-          npm ci --ignore-scripts --no-audit --no-fund
-          python scripts/ci/check_opentui_dependencies.py
-          bun --version
-          npm run opentui:smoke
-          npm run opentui:test:all
-          python -m core.tui.opentui_runtime --interaction-matrix
-      - name: Full OpenTUI regression
-        shell: pwsh
-        run: |
-          $pytestTemp = Join-Path $env:RUNNER_TEMP "pytest-nightly-opentui"
-          python -m pytest tests/test_tui.py tests/test_tui_runtime.py tests/test_tui_bridge.py -q --tb=short --override-ini addopts= -p no:cacheprovider --basetemp $pytestTemp
+    uses: ./.github/workflows/_reusable-opentui.yml
+    with:
+      os: ${{ matrix.os }}
 
   docs-and-build:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: pyproject.toml
-      - run: python -m pip install -e ".[dev]"
+      - run: python -m pip install "build>=1.2" "PyYAML>=6"
       - run: |
           python scripts/maintainers/check_docs.py
           python scripts/maintainers/sync_release_metadata.py --check

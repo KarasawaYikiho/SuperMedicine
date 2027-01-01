@@ -1,23 +1,34 @@
 # Retrieval provider contract
 
-`core/services/rag.py` chooses the task scope. `plugins/rag/providers.py` supplies local storage and ranking; `plugins/rag/pubmed_provider.py` handles the optional external source.
+The Python service in `core/services/rag.py` selects the workspace index and constructs the evidence sent to the model. Provider adapters live in `plugins/rag/providers.py` and `plugins/rag/pubmed_provider.py`. The Rust edition stores its index separately in SQLite.
 
 ## Operations
 
-| Operation | Expected behavior |
+| Operation | Provider responsibility |
 | --- | --- |
-| `connect()` | Report provider readiness or a structured failure |
-| `query(query_text, top_k=5)` | Return ranked items with provenance; do not infer source quality from score |
-| `store_context(key, data)` | Store context in the selected scope |
-| `retrieve_context(key)` | Return the stored value or indicate absence |
+| `connect()` | Return readiness metadata or a structured provider error. |
+| `query(text, top_k=5)` | Rank matches and return a result envelope. Pass the query positionally because implementations use different parameter names. |
+| `store_context(key, data)` | Store context in the selected provider scope. The base implementation uses memory. |
+| `retrieve_context(key)` | Retrieve the value or return `None` for an absent key. |
 
-Pass an explicit storage directory. Keep `documents.json` authoritative. Derived in-memory search state must reflect the exact file contents; an unreadable or invalid index is not an empty result.
+Construct results with `make_rag_result`. The canonical fields are `status`, `provider`, `items`, `errors` and `metadata`. Each item should preserve its identifier, source or title, snippet, relevance score and available page information. The helper redacts sensitive fields and derives `results`, `relevance_scores` and `source_metadata` for older callers.
 
 ## Configuration and outcomes
 
-- `local` searches locally. `hybrid` and `pubmed` can add permission-checked external results. A local-only request must not perform that lookup. Explicit `rag.query` calls remain local unless a provider is requested. They inherit `top_k`, `min_score` and `timeout_seconds` from the kernel unless overridden.
-- `top_k` is positive; `min_score` is finite and nonnegative. `max_context_chars` limits excerpt text. Chunk overlap must be smaller than chunk size. [Example configuration](../../guides/getting-started.md).
-- External requests use `timeout_seconds` (1–120). With `external_fallback: local_only`, hybrid retrieval skips the external call when local evidence fills the source count or character budget. With `error`, a required external failure still blocks generation. Explicit local-only requests and a zero character budget never query externally.
-- Preserve source identifiers, page information when present, provider and diagnostics. Distinguish empty evidence, skipped retrieval and a failed provider. Do not expose keys, private endpoints or raw request bodies.
+The service defaults to local retrieval with `top_k=6`, `min_score=0.05` and a shared budget of 12,000 excerpt characters. It filters low scores, drops blank snippets and deduplicates by source, ID and content hash. A provider score ranks matches within a search.
 
-For deterministic plugins and control tasks, record the skip reason. For knowledge tasks, inspect retrieved evidence before using the answer. [Execution order](../../architecture/runtime-pipeline.md)
+| Situation | Service behavior |
+| --- | --- |
+| Local lookup | Read the selected `documents.json` and rank the current snapshot. A corrupt or unreadable index blocks generation with `rag_index_corrupt`. |
+| Hybrid search | Start with local results. Under `external_fallback=local_only`, skip PubMed once either the item or text budget is full. |
+| PubMed search | The service checks local evidence first and makes a permission-checked external request when allowed. A local-only request or a zero text budget prevents external retrieval. |
+| External failure | The local fallback reports `degraded` with available sources. A required lookup under `external_fallback=error` blocks generation with `rag_external_unavailable`. |
+| Paper reader | Verify the workspace instance, paper, page and selected text. The Python reader takes evidence from that page. A local match may locate a passage on a long page. |
+
+Use a positive integer for `top_k`, a finite nonnegative `min_score`, a nonnegative character budget and a timeout of 1–120 seconds. Chunk overlap must be nonnegative and smaller than chunk size. Direct `rag.query` calls default to local search unless the caller requests another provider.
+
+## Review a result
+
+Distinguish a successful search with no matches (`empty`) from one that supplied evidence (`used`). Record the reason when a control or deterministic task skips automatic retrieval. Keep private endpoints, request bodies and credentials out of diagnostics.
+
+[Workspace configuration](../../guides/getting-started.md) · [Execution order](../../architecture/runtime-pipeline.md)

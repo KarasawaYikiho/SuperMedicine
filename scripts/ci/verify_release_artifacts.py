@@ -10,22 +10,23 @@ import subprocess
 import sys
 import zipfile
 from pathlib import Path
+from typing import IO
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from scripts.ci import validate_release_tag
-from scripts.ci._packaging_common import INCLUDE_DIRS, INCLUDE_FILES, should_exclude
+from scripts.ci._packaging_common import (
+    INCLUDE_DIRS,
+    INCLUDE_FILES,
+    RELEASE_EXECUTABLES,
+    should_exclude,
+)
 from scripts.ci.check_opentui_dependencies import NOTICE_FILES
 from scripts.ci.relink_sources import SOURCES
 from scripts.ci.validate_release_tag import package_version, validate
 
-EXECUTABLES = {
-    "SuperMedicineNative.exe",
-    "dist/SuperMedicine.exe",
-    "SuperMedicineGUI.exe",
-    "SuperMedicineInstaller.exe",
-}
+EXECUTABLES = set(RELEASE_EXECUTABLES)
 NATIVE_RESOURCES = {"NATIVE_NOTICES.txt"}
 REQUIRED_MEMBERS = {
     *EXECUTABLES, *INCLUDE_FILES, *NOTICE_FILES, *NATIVE_RESOURCES, *SOURCES,
@@ -81,12 +82,16 @@ def _verify_source_files(archive: Path, root: str, members: set[str], sha: str) 
             offset += 1
 
 
-def sha256(path: Path) -> str:
+def _stream_sha256(source: IO[bytes]) -> str:
     digest = hashlib.sha256()
-    with path.open("rb") as source:
-        for chunk in iter(lambda: source.read(1024 * 1024), b""):
-            digest.update(chunk)
+    for chunk in iter(lambda: source.read(1024 * 1024), b""):
+        digest.update(chunk)
     return digest.hexdigest()
+
+
+def sha256(path: Path) -> str:
+    with path.open("rb") as source:
+        return _stream_sha256(source)
 
 
 def verify(archive: Path, checksum: Path) -> dict[str, object]:
@@ -128,22 +133,20 @@ def verify(archive: Path, checksum: Path) -> dict[str, object]:
                     raise ValueError(f"duplicate release archive member: {relative!r}")
                 if relative in REQUIRED_MEMBERS and not item.file_size:
                     raise ValueError(f"empty release archive member: {relative!r}")
+                # Reading each member to EOF checks its CRC. A separate testzip()
+                # pass would decompress the large executables and sources twice.
+                with bundle.open(item) as stream:
+                    member_digest = _stream_sha256(stream)
                 if relative in EXECUTABLES or relative in SOURCES:
-                    hasher = hashlib.sha256()
-                    with bundle.open(item) as stream:
-                        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                            hasher.update(chunk)
-                    if relative in SOURCES and hasher.hexdigest() != SOURCES[relative][0]:
+                    if relative in SOURCES and member_digest != SOURCES[relative][0]:
                         raise ValueError(f"third-party source checksum mismatch: {relative}")
-                    binary_digests[relative] = hasher.hexdigest()
+                    binary_digests[relative] = member_digest
                 members.add(relative)
             missing = sorted(REQUIRED_MEMBERS - members)
             if missing:
                 raise ValueError(
                     f"release archive is missing required members: {missing}"
                 )
-            if bundle.testzip() is not None:
-                raise ValueError("release archive member failed CRC check")
     except zipfile.BadZipFile as exc:
         raise ValueError("invalid release archive") from exc
     return {

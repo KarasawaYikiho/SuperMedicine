@@ -1,5 +1,10 @@
-# Python caches and packaging output
+# Build products and Python caches
 /target/
+/source-dist/
+/wheelhouse/
+/wheel-smoke/
+/*.spec
+/SuperMedicine.Beta*.zip.sha256
 __pycache__/
 *.py[cod]
 *.egg
@@ -28,31 +33,16 @@ GITSuperMedicine.pytest_tmp/
 .coverage
 coverage.xml
 htmlcov/
-tests/**/__pycache__/
-tests/**/*.py[cod]
 tests/**/test_tmp_*.py
 tests/**/test_temp_*.py
 tests/**/test_scratch_*.py
 tests/**/test_debug_*.py
-installer/**/__pycache__/
-installer/**/*.py[cod]
 
 # Local runtime state
 .supermedicine/*
 !.supermedicine/policies/
 .supermedicine/policies/*
 !.supermedicine/policies/default.yaml
-.supermedicine/config.yaml
-.supermedicine/install-record.json
-.supermedicine/policies/audit.jsonl
-.supermedicine/checkpoints/
-.supermedicine/experiments/
-.supermedicine/logs/
-.supermedicine/rag/
-.supermedicine/sessions/
-.supermedicine/tokens.jsonl
-.supermedicine/cache/
-.supermedicine/tmp/
 workspaces/
 
 # Local assistant/editor state
@@ -71,14 +61,8 @@ workspaces/
 CodexTem/
 codex-tem/
 codex_tmp/
-superpowers/
-Superpower/
-Superpowers/
-superpower/
-docs/superpowers/
-docs/Superpower/
-docs/Superpowers/
-docs/superpower/
+[Ss]uperpower/
+[Ss]uperpowers/
 
 # Local-only notes and scratch documents
 # Maintainer-facing repository docs are commit/upload eligible when curated.
@@ -91,7 +75,6 @@ failure_inventory.md
 *_audit_log*.md
 *_audit_log*.jsonl
 *_scratch*.md
-*_scratch_notes*.md
 *_machine_notes*.md
 *_codex_notes*.md
 *_codex_cache*.md
@@ -102,7 +85,6 @@ failure_inventory.md
 *_uncurated_engineering*.md
 *_validation_notes*.md
 /Planning/
-/Planning/NextSteps.md
 /planning/
 /local-plans/
 /local_plan*.md
@@ -114,18 +96,11 @@ failure_inventory.md
 /docs/**/*gap_analysis*.md
 /docs/**/*validation_notes*.md
 /docs/archive/
-/docs/archive/REQUIREMENTS_TRACEABILITY.md
-/docs/archive/DebugReviewManualValidation.md
-/docs/archive/PushCleanupClassification.md
-/docs/archive/TestMergeInventory.md
 
 # Secrets and local environments
 .env
 .env.*
 .envrc
-!.env.example
-!.env.sample
-!.env.template
 !*.env.example
 !*.env.sample
 !*.env.template
@@ -162,60 +137,3 @@ Thumbs.db
 Desktop.ini
 *.swp
 *.swo
-
-# Trackable repository inputs
-!.github/
-!.github/workflows/
-!.github/workflows/**
-!tests/
-!tests/**
-!installer/
-!installer/**
-!install.py
-!Install.py
-!Uninstall.py
-!install.json
-!README.md
-!CHANGELOG.md
-!CONTRIBUTING.md
-!SECURITY.md
-!docs/
-!docs/**
-!docs/architecture/
-!docs/architecture/**
-!docs/architecture/ARCHITECTURE.md
-!docs/architecture/FUNCTION_MAP.md
-!docs/guides/
-!docs/guides/**
-!docs/guides/INSTALL.md
-!docs/references/
-!docs/references/**
-!.supermedicine/policies/default.yaml
-
-# Re-apply doc exclusions after broad docs unignore.
-docs/superpowers/
-docs/superpowers/**
-docs/Superpower/
-docs/Superpower/**
-docs/Superpowers/
-docs/Superpowers/**
-docs/superpower/
-docs/superpower/**
-/docs/**/*gap-analysis*.md
-/docs/**/*gap_analysis*.md
-/docs/**/*validation_notes*.md
-/docs/archive/
-/docs/archive/REQUIREMENTS_TRACEABILITY.md
-/docs/archive/DebugReviewManualValidation.md
-/docs/archive/PushCleanupClassification.md
-/docs/archive/TestMergeInventory.md
-
-# Re-apply generated-file exclusions after broad test/installer unignore.
-tests/**/__pycache__/
-tests/**/*.py[cod]
-tests/**/test_tmp_*.py
-tests/**/test_temp_*.py
-tests/**/test_scratch_*.py
-tests/**/test_debug_*.py
-installer/**/__pycache__/
-installer/**/*.py[cod]

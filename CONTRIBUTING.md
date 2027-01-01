@@ -1,48 +1,34 @@
-# Contributing
+# Contributing to SuperMedicine
 
-Start from `master` on a focused branch. Describe the user-visible problem, add a regression test and change the smallest shared implementation that fixes it.
+Start with a small example that reproduces the problem. Use synthetic papers, records and credentials. For a security issue, follow the [reporting procedure](SECURITY.md).
 
-## Set up a checkout
+## Prepare a checkout
 
-Use Python 3.10–3.13. Create a virtual environment with `python -m venv .venv`, then activate it with `.venv\Scripts\Activate.ps1` in PowerShell or `source .venv/bin/activate` in a POSIX shell.
+Check `git status --short --branch` and review staged changes before editing. For Python, create a virtual environment with `python -m venv .venv` and activate it. CI covers Python 3.10 through 3.13.
 
 ```sh
 python -m pip install -e ".[dev]"
 python -m pytest tests/test_docs_contract.py tests/test_repository_policy.py
 ```
 
-For the compatibility terminal, use Node.js 26.4.0 or newer and Bun 1.3.14 or newer. CI uses Node.js 26 and Bun 1.5.0. Run these checks from the checkout.
+The native app uses the dependencies in `Cargo.lock`. The compatibility terminal needs Node.js 26.4.0 or later and Bun 1.3.14 or later. Follow the [terminal checks](docs/maintainers/quality-gates.md#terminal) to install and verify the locked packages.
 
-```sh
-npm ci --ignore-scripts --no-audit --no-fund
-python scripts/ci/check_opentui_dependencies.py
-npm run opentui:smoke
-npm run opentui:test:all
-python -m core.tui.opentui_runtime --interaction-matrix
-```
+## Make a change
 
-## Updating dependencies
-
-Keep `requirements.txt` aligned with the default Python dependencies in `pyproject.toml`. Retain the same Web constraints in the `web` and `dev` extras and check resolution on Python 3.10 through 3.13. For Actions, verify each release tag against its upstream commit and pin that full SHA in every workflow.
-
-For an OpenTUI update, regenerate the npm lock with lifecycle scripts disabled. Check every platform tarball against the lock's integrity value, including the two Linux musl packages. Compare all upstream license, attribution and source files with `core/tui/notices/` and the inventory in `scripts/ci/check_opentui_dependencies.py`. Preserve their original text. Update the Python bridge metadata, user guides and [third-party notices](THIRD_PARTY_NOTICES.md) together. Run `python -m pytest tests/test_dependency_contract.py` and repeat the terminal checks above.
-
-Before redistributing any native OpenTUI library, verify how recipients will obtain the corresponding source and relink a modified FFmpeg under the applicable LGPL terms. Record the exact sources, build scripts and relinking materials for that release. The automated notice check only compares files. It cannot confirm fulfillment of those distribution obligations.
-
-## Choose the right layer
-
-| Change | Where to start |
+| Area | What to check |
 | --- | --- |
-| A command, screen or route | [Entrypoints](docs/maintainers/entrypoints.md); put shared logic in services |
-| Storage, permissions or retrieval | [Runtime](docs/architecture/runtime-pipeline.md); cover denial, failure and recovery |
-| A public feature | [Feature contract](docs/maintainers/feature-parity.md); link runnable evidence |
-| Packaging or installers | [Release layout](docs/architecture/release-architecture.md); test outside the checkout |
-| Documentation | Register files in `docs/manifest.yaml`. Preserve adapter front matter and executable examples. |
+| A command, screen or route | Trace its [entrypoints](docs/maintainers/entrypoints.md) to the shared service. Include a failing case in the regression test. |
+| Workspace or model access | Check access denial, workspace changes and recovery in the [runtime pipeline](docs/architecture/runtime-pipeline.md). |
+| A public capability | Preserve existing IDs and connect each new claim to [executable evidence](docs/maintainers/feature-parity.md). |
+| A guide or adapter | Register the page in `docs/manifest.yaml`. Keep both home pages aligned and retain adapter metadata. |
+| Installation or packaging | Check the [distribution layout](docs/architecture/release-architecture.md) outside the source tree. |
 
-## Before submitting
+## Update dependencies
 
-1. Run the applicable [quality checks](docs/maintainers/quality-gates.md). Keep both README entry pages aligned.
-2. Review `git diff --check` and the staged file list. Exclude workspaces, local settings, credentials, logs and generated artifacts.
-3. Explain how to reproduce the change, what you tested and what remains unverified. Use synthetic inputs.
+Keep `requirements.txt` in sync with the default Python dependencies and match Web constraints in the `web` and `dev` extras. Pin each external Action to the same verified upstream commit across workflows.
 
-For sensitive reports, follow the [security policy](SECURITY.md) instead of posting raw diagnostics.
+For OpenTUI, regenerate the lockfile with lifecycle scripts disabled. Check tarball integrity for every platform, including Linux musl. Compare upstream licenses and attribution files with `core/tui/notices/`, then update the dependency checker, bridge metadata and [relinking instructions](THIRD_PARTY_NOTICES.md). Verify that the Windows ZIP includes the matching sources and build scripts.
+
+## Submit for review
+
+Run the relevant [checks](docs/maintainers/quality-gates.md), review `git diff --check` and inspect the staged file list. Keep personal workspaces, build products, logs and credentials out of the patch. Include the original symptom, reproduction steps, observed result and any remaining test gaps.

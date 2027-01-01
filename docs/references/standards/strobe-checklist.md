@@ -1,70 +1,68 @@
-# STROBE 2007 · observational studies
+# STROBE 2007 · Observational studies
 
-Identify the design first: cohort, case-control or cross-sectional. Then trace selection, exposure measurement, missingness and adjustment for confounding.
-
-For each local ID, record the page or table or explain why the item does not apply. Check the full guideline for the original wording. Omit identifying details and private records from review notes.
+Choose the cohort, case-control or cross-sectional design before reviewing the report. For every applicable local ID, note a page or table and the group it describes. Compare the analysis population with the original sampling frame.
 
 ## Title, abstract and rationale
 
-| Local ID | What to locate in the report |
+| Local ID | Review question |
 | --- | --- |
-| 1a | **Study design in title** · Indicate the study's design with a commonly used term in the title or abstract |
-| 1b | **Informative abstract** · Provide an informative and balanced summary of what was done and what was found |
-| 2 | **Background / rationale** · Explain the scientific background and rationale for the investigation being reported |
-| 3 | **Objectives** · State specific objectives, including any prespecified hypotheses |
+| 1a | Does the title or abstract name the study design in standard terms? |
+| 1b | Does the abstract balance what the team did with what it found? |
+| 2 | Which scientific question or gap prompted the study? |
+| 3 | What were the objectives and prespecified hypotheses? |
 
 ## Methods
 
-| Local ID | What to locate in the report |
+| Local ID | Review question |
 | --- | --- |
-| 4 | **Study design** · Present key elements of study design early in the paper |
-| 5 | **Setting** · Describe the setting, locations, and relevant dates, including periods of recruitment, exposure, follow-up, and data collection |
-| 6a | **Participants — eligibility** · Give eligibility criteria and the sources and methods of selection of participants |
-| 6b | **Participants — matching** · For matched studies, give matching criteria and number of exposed and unexposed (cohort) or controls per case (case-control) |
-| 7 | **Variables** · Clearly define all outcomes, exposures, predictors, potential confounders, and effect modifiers; give diagnostic criteria if applicable |
-| 8 | **Data sources / measurement** · For each variable of interest, give sources of data and details of methods of assessment (measurement); describe comparability of assessment methods if more than one group |
-| 9 | **Bias** · Describe any efforts to address potential sources of bias |
-| 10 | **Study size** · Explain how the study size was arrived at |
-| 11 | **Quantitative variables** · Explain how quantitative variables were handled in the analyses; if applicable, describe which groupings were chosen and why |
-| 12a | **Statistical methods — general** · Describe all statistical methods, including those used to control for confounding |
-| 12b | **Statistical methods — subgroups** · Describe any methods used to examine subgroups and interactions |
-| 12c | **Statistical methods — missing data** · Explain how missing data were addressed |
-| 12d | **Statistical methods — follow-up / matching** · Describe how loss to follow-up was addressed (cohort) or matching was addressed (case-control); describe analytical methods accounting for sampling strategy (cross-sectional) |
-| 12e | **Statistical methods — sensitivity** · Describe any sensitivity analyses |
+| 4 | Can readers identify the main design features early in the paper? |
+| 5 | Which settings, locations and dates cover recruitment, exposure, follow-up and data collection? |
+| 6a | Who was eligible and how did the team recruit participants, follow the cohort or select cases and controls? |
+| 6b | What matching criteria applied, and how many exposed and unexposed participants or controls per case did the team select? |
+| 7 | How did the authors define outcomes, exposures, predictors, potential confounders, effect modifiers and diagnostic criteria? |
+| 8 | What source and measurement method did each variable use, and were assessments comparable across groups? |
+| 9 | How did the team address likely sources of bias? |
+| 10 | What determined the study size? |
+| 11 | How did the analysis treat quantitative variables, and why did the authors choose any groupings? |
+| 12a | Which statistical methods did the team use, including methods to control confounding? |
+| 12b | How did it assess subgroups and interactions? |
+| 12c | How did it handle missing observations? |
+| 12d | How did the analysis account for cohort attrition, case-control matching or cross-sectional sampling? |
+| 12e | Which sensitivity analyses did the team plan or perform? |
 
 ## Results
 
-| Local ID | What to locate in the report |
+| Local ID | Review question |
 | --- | --- |
-| 13a | **Participants — numbers** · Report numbers of individuals at each stage of study (potentially eligible, examined, confirmed eligible, included, completing follow-up, analysed) |
-| 13b | **Participants — reasons** · Give reasons for non-participation at each stage |
-| 13c | **Participants — flow diagram** · Consider use of a flow diagram |
-| 14a | **Descriptive data — characteristics** · Give characteristics of study participants (demographic, clinical, social) and information on exposures and potential confounders |
-| 14b | **Descriptive data — missing data** · Indicate number of participants with missing data for each variable of interest |
-| 15 | **Outcome data** · Report numbers of outcome events or summary measures over time (cohort) / numbers in each exposure category (case-control) / numbers of outcome events or summary measures (cross-sectional) |
-| 16a | **Main results — estimates** · Give unadjusted estimates and, if applicable, confounder-adjusted estimates and their precision (e.g., 95% CI); make clear which confounders were adjusted for and why |
-| 16b | **Main results — categories** · Report category boundaries when continuous variables were categorized |
-| 16c | **Main results — absolute risk** · If relevant, consider translating estimates of relative risk into absolute risk for a meaningful time period |
-| 17 | **Other analyses** · Report other analyses done (e.g., analyses of subgroups and interactions, sensitivity analyses) |
+| 13a | Can readers reconcile the numbers screened, eligible, enrolled, followed and analyzed? |
+| 13b | Why did people decline or leave at each stage? |
+| 13c | Would a flow diagram clarify selection or losses? |
+| 14a | What demographic, clinical, social, exposure and confounding characteristics describe each group? |
+| 14b | How many people lack data for each variable? |
+| 15 | Do cohort results include events, average and total follow-up time, case-control results include exposure counts and cross-sectional results include outcome counts or summaries? |
+| 16a | What are the crude and adjusted estimates and their precision, and why did the authors adjust for the chosen confounders? |
+| 16b | Where are the boundaries for categories derived from continuous measures? |
+| 16c | Would absolute risk over a defined period help readers interpret the relative estimate? |
+| 17 | What did subgroup, interaction, sensitivity and other additional analyses show? |
 
 ## Discussion
 
-| Local ID | What to locate in the report |
+| Local ID | Review question |
 | --- | --- |
-| 18 | **Key results** · Summarise key results with reference to study objectives |
-| 19 | **Limitations** · Discuss limitations of the study, taking into account sources of potential bias or imprecision; discuss both direction and magnitude of any potential bias |
-| 20 | **Interpretation** · Give a cautious overall interpretation of results considering objectives, limitations, multiplicity of analyses, results from similar studies, and other relevant evidence |
-| 21 | **Generalisability** · Discuss the generalisability (external validity) of the study results |
+| 18 | How does each key result answer the stated objectives? |
+| 19 | How large might bias or imprecision be, and in which direction could bias shift the estimates? |
+| 20 | How do the limitations, number of analyses and other evidence affect interpretation? |
+| 21 | Which populations, settings and periods could the findings apply to? |
 
 ## Disclosures and supporting material
 
-| Local ID | What to locate in the report |
+| Local ID | Review question |
 | --- | --- |
-| 22 | **Funding** · Give the source of funding and the role of the funders for the present study and, if applicable, for the original study on which the present article is based |
+| 22 | Who funded this study and any underlying study, and what role did the funders play? |
 
 ## Source material
 
-- von Elm E, Altman DG, Egger M, Pocock SJ, Gøtzsche PC, Vandenbroucke JP; STROBE Initiative. The Strengthening the Reporting of Observational Studies in Epidemiology (STROBE) statement: guidelines for reporting observational studies. PLoS Med. 2007;4(10):e296.
-- Vandenbroucke JP, von Elm E, Altman DG, et al. Strengthening the Reporting of Observational Studies in Epidemiology (STROBE): explanation and elaboration. PLoS Med. 2007;4(10):e297.
+- von Elm E, Altman DG, Egger M, et al. [STROBE statement](https://doi.org/10.1371/journal.pmed.0040296). PLoS Medicine, 2007.
+- Vandenbroucke JP, von Elm E, Altman DG, et al. [Explanation and elaboration](https://doi.org/10.1371/journal.pmed.0040297). PLoS Medicine, 2007.
 
 [Other reporting checklists](../README.md#reporting)

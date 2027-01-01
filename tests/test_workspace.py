@@ -169,11 +169,19 @@ def test_atomic_workspace_create_publishes_only_a_complete_layout(
     assert not list((tmp_path / "workspaces").glob(".sm-staging-*"))
 
 
+def _add_long_original(workspace: Path) -> None:
+    # The file fits the legacy Windows path limit until the atomic rename.
+    originals = workspace / "papers" / "originals"
+    filename = "a" * max(1, 226 - len(str(originals))) + ".txt"
+    (originals / filename).write_text("paper", encoding="utf-8")
+
+
 def test_atomic_workspace_delete_hides_before_cleanup_and_recovers(
     tmp_path, monkeypatch
 ) -> None:
     manager = WorkspaceManager(tmp_path)
     workspace = manager.initialize_workspace("atomic-delete").path
+    _add_long_original(workspace)
 
     def interrupted_cleanup(_path: Path) -> None:
         raise OSError("simulated terminate during cleanup")
@@ -187,6 +195,17 @@ def test_atomic_workspace_delete_hides_before_cleanup_and_recovers(
     monkeypatch.undo()
     manager.recover_atomic_transactions()
     assert not list((tmp_path / "workspaces").glob(".sm-tombstone-*"))
+
+
+def test_workspace_cleanup_handles_paths_lengthened_by_atomic_rename(tmp_path) -> None:
+    manager = WorkspaceManager(tmp_path)
+    workspace = manager.initialize_workspace("study").path
+    _add_long_original(workspace)
+
+    manager.delete_workspace_atomic(workspace)
+
+    assert not workspace.exists()
+    assert not list(manager.workspaces_root.glob(".sm-tombstone-*"))
 
 
 def test_workspace_transaction_recovery_removes_only_internal_artifacts(tmp_path) -> None:

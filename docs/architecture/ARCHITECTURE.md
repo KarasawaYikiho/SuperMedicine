@@ -1,50 +1,56 @@
 # System boundaries
 
-The Rust and compatibility editions have independent stores. Each edition shares application services across its surfaces. A window selection never authorizes a CLI operation. The shared frontend reads its runtime marker from the served document. It does not probe for a second server or send fallback requests to one.
+The Rust application and Python compatibility edition serve the same browser assets from `core/web/frontend/`. The document's `data-runtime` marker selects the client API. Each runtime owns its server, permissions and data. A failed request stays with the selected runtime.
 
 ## Native boundaries
 
-The Rust 2024 application embeds a shared study record catalog. Version 2 of the library schema adds workspace-owned records in an atomic migration. File references remain text. Neither the evidence index nor the model receives these records. Updates and deletions check the revision and workspace instance inside the write transaction. The compatibility browser uses the same form and exchanges records as JSON files.
-
 ```text
-Windows (Wry) ─┐
-Browser ───────┴─ Axum ───┐
-Ratatui ───────────────────┼─ App ─┬─ Library → SQLite originals, pages, postings
-Clap ──────────────────────┘       ├─ Research → policy, evidence, model, audit
-                                   └─ Typed tools → analysis, citations, figures
+Windows WebView ─┐
+Browser ─────────┴─ Axum ─┐
+Ratatui ──────────────────┼─ App ─┬─ Library
+Clap ─────────────────────┘       ├─ Research
+                                  └─ Built-in tools
 ```
 
-The native program embeds its UI and only listens on IPv4 loopback. It checks the authority, browser origin, fetch context and an explicit API header. These checks protect the browser boundary. They do not authenticate other processes running as the same user. Workspace operations also check an instance ID inside the transaction. An ID reused after deletion receives a new instance. Legacy import is an explicit read-only operation against the old project.
+The Windows shell uses Tao and Wry. Its WebView connects to the same embedded application that `web` serves on IPv4 loopback. The server checks the request authority, origin, fetch context and API header. These checks limit browser requests. Other local processes can also construct valid requests.
 
-The application retrieves evidence locally before model dispatch. Remote consent is tied to the current profile. Retrieval and the audit store are required for an answer. Single-agent mode is the default. The optional four-role flow records attempts and checkpoints. On Windows, native credentials use user-scoped DPAPI bound to the provider, URL, API format and revision. Unreadable credentials disable dispatch until replaced or cleared. File permissions remain necessary for the local databases, external configuration and backups. The native tool catalog accepts structured parameters and does not launch a script interpreter.
+The native data directory contains two SQLite stores.
+
+| Store | Responsibility |
+| --- | --- |
+| `library.sqlite3` | Workspace identity, original papers, pages, search index, notes and study records |
+| `research.sqlite3` | Model profiles, run audit and recovery checkpoints |
+
+A workspace has a public ID and a distinct instance ID. Recreating a workspace changes its instance ID, so an old tab cannot edit its replacement. Study record updates and deletions also check a revision inside the write transaction. The schema migration adds record storage atomically.
+
+Both editions use the same study record catalog and JSON format. The compatibility browser exchanges records as files. The native app can also save them in a workspace. File references remain text, and records stay outside evidence retrieval and model prompts. Native analysis tools accept structured parameters. Static templates contain instructions or data and cannot launch scripts.
 
 ## Compatibility runtime
 
 ```text
-Desktop → local Web server  ┐
-Browser → FastAPI routes    ├→ application services → workspace operations
-Terminal → Bun ↔ Python     │                      ↘ Kernel → plugins / model / roles
-CLI → command facade        ┘                           ↕
-                                                policy · audit · sessions
+Desktop ── managed server ─┐
+Browser ── FastAPI ───────┤
+OpenTUI ── Bun ↔ Python ──┼─ Services ─┬─ Workspace operations
+CLI ────── facade ────────┘            └─ Kernel ── Plugins, models and roles
 ```
+
+The terminal renderer communicates over an authenticated NDJSON bridge. The desktop starts its local server before opening the window. Each client delegates permission checks and task execution to the application. Python caches imported plugin modules for the process lifetime. Restart after changing a plugin or one of its imports.
 
 ## Ownership
 
-| Layer | Owns | Must not do |
-| --- | --- | --- |
-| CLI, Web, OpenTUI, desktop | Arguments, forms, focus, streaming and cancellation | Open a second task lifecycle or decide permissions from prompt text |
-| Application services | Validation, scope, import, summaries and command preparation | Execute an unreviewed workspace script |
-| Kernel | Required capabilities, task routing, providers and checkpoints | Embed page-specific behavior |
-| Plugins | Declared actions, typed inputs and result details | Hide unavailable dependencies behind demo output |
-| Adapters | Optional external bridges and role context | Imply native platform dispatch without a runtime |
+| Layer | Responsibility |
+| --- | --- |
+| Desktop, Web, terminal and CLI | Collect arguments, present results and signal cancellation |
+| Application services | Resolve workspace identity, validate inputs and prepare operations |
+| Native Research and Python Kernel | Enforce the [execution sequence](runtime-pipeline.md) for their respective runtimes |
+| Plugins and built-in tools | Validate action parameters, compute results and report missing dependencies |
+| Platform adapters | Supply role context and dispatch through an attached host when available |
 
 ## State and trust
 
-- `workspaces/<id>` holds local copies, metadata and evidence. An explicit workspace selection takes precedence over UI convenience. Confirmed experience records are summaries, not conversation dumps.
-- `.supermedicine` stores local state. Keep configuration, policies and audit records separate from immutable resources. [Path and backup guidance](../guides/WEB.md).
-- `PermissionEngine.check()` enforces access. Conservative mode restricts operations; confirmed full access still runs as the current OS user.
-- Model configuration separates provider name, API format, base URL, model and key source. A local index does not prevent a configured remote model from receiving excerpts.
-- The terminal renderer uses Bun and an authenticated NDJSON bridge. Desktop uses the Web frontend and a managed local server. Neither requires an external assistant platform.
-- Python caches imported plugin modules for the lifetime of the process. Restart the application after replacing plugin code, including files imported by the entry module.
+- **Workspace selection.** Pass the workspace explicitly to scripts. A selection in another window grants no access. The compatibility edition keeps workspace files under `workspaces/<id>` and local state under `.supermedicine/`. [Migration](../guides/INSTALL.md#native) reads the old project and builds a separate native library.
+- **Permissions.** Python's `PermissionEngine.check()` evaluates protected operations. Full access still runs with the current operating system account's permissions.
+- **Model access.** Local indexing keeps retrieval on the machine. A remote model may receive the question and excerpts under the applicable authorization. The native runtime checks the current profile before sending them.
+- **Credentials.** On Windows the native store binds saved keys to the current user with DPAPI and to the provider, endpoint, API format and revision. If decryption fails, replace or clear the key before dispatch. Restrict access to databases, configuration and backups on every platform.
 
-[Runtime order](runtime-pipeline.md) · [Release layout](release-architecture.md) · [Security](../../SECURITY.md)
+[Data management](../guides/WEB.md) · [Release layout](release-architecture.md) · [Security](../../SECURITY.md)

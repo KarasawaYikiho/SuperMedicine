@@ -1,20 +1,21 @@
-# SuperMedicine handbook
+# SuperMedicine guides
 
-[English](../README.md) · [简体中文](../README.zh-CN.md) · [桌面与终端操作](guides/WEB.md)
+[English](../README.md) · [简体中文](../README.zh-CN.md) · [中文操作指南](guides/WEB.md)
 
-## Start here
+## Start a project
 
-1. [Install or update](guides/INSTALL.md) — choose the Windows archive, source or Wheel.
-2. [Check an answer against a paper](guides/getting-started.md) — import a searchable document, configure a model and verify a citation.
-3. [Try a local example](examples/README.md) — check a workspace and preview a tool without sending data to a provider.
+1. [Choose and install an edition](guides/INSTALL.md). The Rust and Python apps store their libraries separately.
+2. [Read a paper and check a citation](guides/getting-started.md). You can import a file and inspect its text before setting up a model.
+3. [Try the CLI examples](examples/README.md). Use a sample workspace to review a calculation or prepare a Python tool command.
 
-## Look up a specific task
+## Find a task
 
-| I want to… | Guide |
+| Task | Reference |
 | --- | --- |
-| Choose a chart or review reporting coverage | [Research references](references/README.md) |
-| Automate a local service | [API map](api/README.md) |
-| Understand permissions and data sharing | [Security policy](../SECURITY.md) |
-| Understand the runtime or distribution | [Architecture](architecture/README.md) |
-| Change code or run release checks | [Maintainer guide](maintainers/README.md) |
-| Review changes by version | [Changelog](../CHANGELOG.md) |
+| Move an existing library, update the app or remove it | [Native migration](guides/INSTALL.md#native) · [Compatibility maintenance](guides/INSTALL.md#update-or-remove) |
+| Save a study record or share a copy | [Study records](guides/INSTALL.md#study-records) |
+| Choose a chart, review a manuscript or check a retrieval provider | [Research references](references/README.md) |
+| Connect a local client to a workspace | [HTTP API](api/README.md) |
+| Review data access or report a vulnerability | [Security policy](../SECURITY.md) |
+| Check what changed between releases | [Changelog](../CHANGELOG.md) |
+| Locate an implementation or verify a change | [Architecture](architecture/README.md) · [Maintainer guide](maintainers/README.md) · [Feature inventory](../feature_manifest.json) |

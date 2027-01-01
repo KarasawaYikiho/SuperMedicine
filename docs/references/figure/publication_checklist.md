@@ -1,24 +1,26 @@
 # Before submitting a figure
 
-Review the **exported file**, not just the plotting window.
+Check the file attached to the submission. Record its filename, revision and reviewer so later changes can be traced.
 
 ## Evidence
 
-- [ ] One question is clear; each panel supports it.
-- [ ] Group counts and excluded or missing observations are accounted for.
-- [ ] Outliers remain visible or exclusions are explained.
-- [ ] Tests, comparisons and uncertainty labels match the analysis.
+- [ ] Every panel answers a stated question and has a matching source table.
+- [ ] Plotted counts reconcile with the included, missing and excluded records.
+- [ ] Paired observations use the same participant key throughout.
+- [ ] The caption defines the summary, uncertainty measure, comparison and any multiple-testing adjustment.
+- [ ] Transformations, exclusions and changes of scale are visible in the labels or caption.
 
 ## Readability
 
-- [ ] Axes have units; the legend explains colors, symbols and lines.
-- [ ] Labels are readable at final size. Split crowded panels or a legend with more than six items if needed.
-- [ ] Grayscale preserves the important distinctions. No decorative 3D effects obscure values.
+- [ ] Labels, units, symbols and legends remain legible at the target width.
+- [ ] Panel references in the text match the figure letters and order.
+- [ ] Groups remain distinguishable in grayscale. Comparable panels have consistent axes and color limits.
 
 ## Files
 
-- [ ] Dimensions, type, format and resolution match the venue's instructions.
-- [ ] Filenames, panel letters and captions match the manuscript.
-- [ ] A reviewer has checked the figure against the original data.
+- [ ] Format, dimensions, font handling and raster resolution match the journal’s artwork instructions.
+- [ ] The export opens on another device without clipped panels or missing glyphs.
+- [ ] File properties and visible labels contain no private identifiers.
+- [ ] A second reader has checked the final export against the data and manuscript.
 
-This is a visual review, not statistical approval. [Export planning](journal_specs.md)
+[Plan the export](journal_specs.md) · [Review the image](visual_review.md)

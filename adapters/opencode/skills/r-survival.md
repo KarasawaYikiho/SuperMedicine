@@ -5,20 +5,18 @@ description: Survival analysis tools via R — Kaplan-Meier estimation, log-rank
 
 # Inspect time-to-event data
 
-Verify time units and event coding. Keep times and event indicators paired. Select `r.survival.km` for a curve, `r.survival.logrank` for a group comparison or `r.survival.cox` for proportional hazards.
+Define the time origin, units and event. Keep each follow-up time paired with its indicator. Code an observed event as `1` and censoring as `0`.
 
 ```python
 from plugins.tools.r_survival.main import execute
 
-result = execute("r.survival.km", {
-    "times": [5, 10, 15, 20, 25],
-    "events": [1, 1, 0, 1, 0],
-})
-assert result["status"] == "success" and result["output"]["time_points"]
+follow_up = {"times": [5, 10, 15, 20, 25], "events": [1, 1, 0, 1, 0]}
+curve = execute("r.survival.km", follow_up)
+assert curve["status"] == "success" and curve["output"]["time_points"]
 ```
 
-Distinguish the Python implementation from the optional R backend. Request `"backend": "r"` only with R 4.3+, `survival` and rpy2 (the `r` extra). Report `plugin_unavailable` when dependencies are absent; do not relabel a Python result as an R fit.
+Check censoring and risk sets at event times against the follow-up records. For `r.survival.logrank`, provide `times1` and `events1` for one group and `times2` and `events2` for the other. For `r.survival.cox`, align every column in `covariates` with the follow-up rows and review the proportional hazards assumption.
 
-Check censoring and risk sets against the original follow-up records.
+The default backend is Python. To request R, include `"backend": "r"` and verify that R 4.3+, `survival` and rpy2 (the `r` extra) are installed. Report `plugin_unavailable` if that backend is missing. Name the backend that produced the result.
 
-Use configured OpenAI-compatible, Anthropic-compatible or OpenRouter settings. Mask secrets as `<redacted>`. If the runtime bridge is missing, report that dispatch is unavailable.
+For model review, share authorized summaries through the configured OpenAI-compatible, Anthropic-compatible or OpenRouter connection. Mask keys as `<redacted>`. If the bridge is missing, report that dispatch is unavailable.

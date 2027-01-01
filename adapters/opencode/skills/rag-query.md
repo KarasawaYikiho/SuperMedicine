@@ -5,7 +5,7 @@ description: RAG-based medical literature retrieval and context management for e
 
 # Retrieve evidence
 
-Use `rag.query` to rank local records. Use `rag.context.store` and `rag.context.retrieve` with an explicit key and storage scope. The local provider uses BM25; a score is not a probability or a quality assessment.
+Choose the workspace and search terms. The local provider ranks passages with BM25. Use the ranking to decide what to read first. Evaluate study quality from the original paper.
 
 ```python
 from tempfile import TemporaryDirectory
@@ -13,27 +13,28 @@ from plugins.rag.main import execute
 
 with TemporaryDirectory() as folder:
     result = execute("rag.query", {
-        "storage_dir": folder, "provider": "local", "query": "sample",
-        "documents": [{"id": "s1", "text": "sample reading notes"}],
+        "storage_dir": folder, "provider": "local", "query": "follow-up",
+        "documents": [{"id": "s1", "text": "Follow-up lasted one year."}],
         "top_k": 1,
     })
     assert result["status"] == "success" and result["output"]["items"]
 ```
 
-For a deterministic **mock** vector contract, not a live search:
+Keep source IDs and page numbers with each excerpt. Report an empty search separately from an unavailable index. To reuse context, pass the same explicit key and storage scope to `rag.context.store` and `rag.context.retrieve`.
+
+Use the application permission check for external searches. To exercise the vector provider interface offline, use the mock with a fixed record.
 
 ```python
-from plugins.rag.providers import RAGProviderConfig, MockExternalVectorStoreProvider
+from plugins.rag.providers import MockExternalVectorStoreProvider, RAGProviderConfig
 
-provider = MockExternalVectorStoreProvider(
-    RAGProviderConfig(provider_type="external_vector", endpoint="mock://vector-store",
-                      index_name="demo", api_key_env="SM_RAG_API_KEY"),
-    records=[{"id": "s1", "text": "sample reading notes"}],
+config = RAGProviderConfig(
+    provider_type="external_vector", endpoint="mock://vector-store",
+    index_name="demo", api_key_env="SM_RAG_API_KEY",
 )
-results = provider.query("sample", top_k=1)
-assert results["items"]
+provider = MockExternalVectorStoreProvider(
+    config, records=[{"id": "s1", "text": "Follow-up lasted one year."}],
+)
+assert provider.query("lasted", top_k=1)["items"][0]["score"] > 0
 ```
 
-Keep source IDs and page numbers with each excerpt. Report an empty search explicitly. Use the permission-checked application path for external lookups.
-
-Use configured OpenAI-compatible, Anthropic-compatible or OpenRouter settings. Mask secrets as `<redacted>`. If the runtime bridge is missing, report that dispatch is unavailable.
+For model review, send authorized passages through the configured OpenAI-compatible, Anthropic-compatible or OpenRouter connection. Mask keys as `<redacted>`. If the bridge is missing, report that dispatch is unavailable.

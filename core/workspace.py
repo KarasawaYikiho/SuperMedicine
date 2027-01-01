@@ -1,16 +1,12 @@
-"""Workspace identity and storage layout primitives.
-
-This module is intentionally additive: it provides explicit workspace path,
-metadata, and session-state helpers without changing CLI/API/plugin/action/
-permission/security behavior or adding implicit workspace selection.
-"""
+"""Workspace identity, storage layout and atomic lifecycle operations."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from pathlib import Path
+import os
 import re
 import shutil
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
@@ -23,7 +19,6 @@ from core.path_safety import (
 )
 from core.secure_files import atomic_write, read_snapshot
 from core.time_utils import utc_now
-
 
 WORKSPACES_DIR = "workspaces"
 WORKSPACE_METADATA_FILE = "workspace.yaml"
@@ -86,7 +81,7 @@ class WorkspaceMetadata:
         }
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "WorkspaceMetadata":
+    def from_dict(cls, data: dict[str, Any]) -> WorkspaceMetadata:
         """Build metadata from a loaded YAML mapping."""
 
         workspace_id = validate_workspace_id(str(data.get("id", "")))
@@ -241,10 +236,25 @@ class WorkspaceManager:
             self.project_root,
         )
         target.replace(tombstone)
-        if tombstone.is_dir() and not tombstone.is_symlink():
-            shutil.rmtree(tombstone)
+        self._remove_transaction(tombstone)
+
+    def _remove_transaction(self, entry: Path) -> None:
+        """Remove one internal entry without resolving a link to its target."""
+        if entry.parent != self.workspaces_root or not entry.name.startswith(
+            (_STAGING_PREFIX, _TOMBSTONE_PREFIX)
+        ):
+            raise WorkspaceError("Invalid workspace transaction directory")
+        if os.name == "nt":
+            # Renaming a workspace can push its descendants past MAX_PATH.
+            path = str(entry)
+            if not path.startswith(("\\\\?\\", "\\\\.\\")):
+                if path.startswith("\\\\"):
+                    path = "UNC\\" + path[2:]
+                entry = Path("\\\\?\\" + path)
+        if entry.is_dir() and not entry.is_symlink():
+            shutil.rmtree(entry)
         else:
-            tombstone.unlink()
+            entry.unlink(missing_ok=True)
 
     def recover_atomic_transactions(self) -> None:
         """Remove unpublished staging and already-hidden delete tombstones."""
@@ -252,12 +262,8 @@ class WorkspaceManager:
         if not self.workspaces_root.is_dir():
             return
         for entry in self.workspaces_root.iterdir():
-            if not entry.name.startswith((_STAGING_PREFIX, _TOMBSTONE_PREFIX)):
-                continue
-            if entry.is_dir() and not entry.is_symlink():
-                shutil.rmtree(entry)
-            else:
-                entry.unlink(missing_ok=True)
+            if entry.name.startswith((_STAGING_PREFIX, _TOMBSTONE_PREFIX)):
+                self._remove_transaction(entry)
 
     def load_metadata(self, workspace_id: str) -> WorkspaceMetadata:
         """Load a workspace's UTF-8 YAML metadata."""

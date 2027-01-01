@@ -18,6 +18,8 @@ from urllib.parse import urlencode
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from scripts.ci.release_version import release_names
+from scripts.ci.validate_release_tag import package_version
 from scripts.ci.verify_release_artifacts import (
     report_bytes,
     verification_report,
@@ -120,6 +122,7 @@ def _check_release(
         not isinstance(release, dict)
         or release.get("id") != release_id
         or release.get("tag_name") != tag
+        or release.get("name") != release_names(package_version())[1]
         or release.get("draft") is not draft
         or release.get("prerelease") is not False
         or not isinstance(release.get("assets"), list)
@@ -155,6 +158,8 @@ def publish(
     report: Path,
     dry_run: bool,
 ) -> None:
+    if title != release_names(package_version())[1]:
+        raise ValueError("release title does not match package version")
     verified = verification_report(archive, checksum, tag, sha, dry_run=dry_run)
     verified_bytes = report_bytes(verified)
     if (

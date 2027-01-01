@@ -19,6 +19,7 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 if not __package__ and str(REPOSITORY_ROOT) not in sys.path:
     sys.path.insert(0, str(REPOSITORY_ROOT))
 
+from scripts.ci.release_version import api_version as version_number  # noqa: E402
 from scripts.ci.release_version import release_names  # noqa: E402
 
 
@@ -33,7 +34,7 @@ def project_version() -> str:
 
 
 def release_versions(version: str) -> tuple[str, str]:
-    return release_names(version)[0], version.removesuffix("b0")
+    return release_names(version)[0], version_number(version)
 
 
 def _replace_block(text: str, body: str) -> str:
@@ -63,7 +64,7 @@ def _replace_once(text: str, pattern: str, replacement: str) -> str:
 def native_mirrors(package_version: str) -> dict[Path, str]:
     """Mirror the local package only, leaving dependency versions untouched."""
     _, api_version = release_versions(package_version)
-    version = f"{api_version}-beta.0" if package_version.endswith("b0") else api_version
+    version = f"{api_version}-beta.0"
     names = {
         "Cargo.toml": r"\[package\]",
         "Cargo.lock": r"\[\[package\]\]",
@@ -90,10 +91,10 @@ def desired_files() -> dict[Path, str]:
     version = project_version()
     public_version, api_version = release_versions(version)
     desired = native_mirrors(version)
-    release_link = f"[{public_version}](https://github.com/KarasawaYikiho/SuperMedicine/releases/tag/{public_version})"
+    downloads = "https://github.com/KarasawaYikiho/SuperMedicine/releases"
     readmes = {
-        REPOSITORY_ROOT / "README.md": f"Current release **{release_link}**",
-        REPOSITORY_ROOT / "README.zh-CN.md": f"当前版本 **{release_link}**",
+        REPOSITORY_ROOT / "README.md": f"Source version **{public_version}** · [Downloads]({downloads})",
+        REPOSITORY_ROOT / "README.zh-CN.md": f"源码版本 **{public_version}** · [下载发布包]({downloads})",
     }
     for path, body in readmes.items():
         desired[path] = _replace_block(path.read_text(encoding="utf-8"), body)
@@ -111,8 +112,8 @@ def desired_files() -> dict[Path, str]:
         ),
         "CHANGELOG.md": (
             (
-                r"^Current release \*\*[^*]+\*\*\.$",
-                f"Current release **{public_version}**.",
+                r"^Source version \*\*[^*]+\*\*\.$",
+                f"Source version **{public_version}**.",
             ),
         ),
         "SECURITY.md": (

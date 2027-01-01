@@ -1,19 +1,31 @@
 # From task to result
 
-`core/kernel/runtime.py` owns an execution. A status query or workspace file operation is not itself a model request.
+First identify the runtime and operation. Looking up a status, opening an original or editing a record can complete locally. A question that needs a model follows the evidence and audit path below.
 
-1. **Validate.** Required Harness and RAG plugins must be usable, not merely listed in a manifest. Surface their health through `RuntimeCapabilities`. Stop on required capability failure.
-2. **Begin once.** Harness assigns a run ID. A failed start is reported as unavailable; it is not a successful run with empty metadata.
-3. **Route.** Classify the task, resolve the workspace and apply the relevant permission checks before protected actions.
-4. **Execute.** Reuse the evidence and run context for the selected path. Record denial, cancellation and errors as outcomes.
-5. **Finalize once.** Close a started run even on failure. Report a finalization failure, not a normal success. Return the result and available lifecycle, permission and retrieval metadata.
+## Rust application
 
-| Path | Evidence behavior |
+1. **Validate the request.** Resolve the workspace instance and check the question. The reader accepts up to three prior question and answer pairs. Each pair must match a recent receipt for that workspace instance and paper. Prior turns help resolve references.
+2. **Retrieve the evidence.** `App::ask` searches the selected workspace for up to six passages. `App::ask_paper` limits retrieval to one paper and uses the page, selected text and current question. Citations always refer to the current passages.
+3. **Check permission.** `Research::ask_checked` validates evidence, the active model profile and the authorization for a remote request. A missing grant, a changed profile or insufficient evidence stops generation.
+4. **Generate and review.** Single-agent mode is the default. In collaborative mode Delta coordinates the run, Alpha extracts exact quotations, Beta selects the evidence and Gamma writes. Dispatch rechecks the profile and source state. Recovery also validates the current evidence and grant.
+5. **Record the outcome.** The service rejects a response if access changed while the request was in flight. It checks source numbers, finalizes the run and rechecks the library before saving an activity summary. Review the original passages to judge whether they support the claims.
+
+## Python compatibility edition
+
+`Kernel.execute_task` in `core/kernel/runtime.py` serializes tasks on the same Kernel, reloads configuration and selects the action and agent mode. Runtime health checks cover both required capabilities, RAG and Harness.
+
+Harness begins one run and supplies its ID to the execution path. A failed start returns `harness_unavailable`. The Kernel applies the relevant workspace and permission checks and records the retrieval decision.
+
+| Path | What to inspect |
 | --- | --- |
-| Knowledge generation | Search locally first. In a scoped library with no matching evidence, report insufficiency. |
-| Deterministic plugin or control | Record why retrieval was skipped. Missing sources and skipped retrieval are different states. |
-| Explicit collaboration | Delta coordinates Alpha analysis, Beta review and Gamma writing. Roles can share a model. Checkpoints support recovery. |
+| Workspace question | Local source matches, page references and the response to missing evidence |
+| Reader question | Selected paper, current page or excerpt and accepted conversation context |
+| Control command | `metadata.rag.skip_reason` is `control_task` |
+| Deterministic plugin | `metadata.rag.skip_reason` is `deterministic_plugin` |
+| Explicit collaboration | Role checks, shared run context and recovery checkpoints |
 
-Single-agent execution is the default. An external search failure may allow a marked local fallback; corrupt required local storage must not be treated as an empty library.
+A failed external search can yield a marked local fallback. A damaged required index is an error. Keep both outcomes distinct from a successful search with no matches.
 
-[Retrieval contract](../references/rag/provider-interface.md) · [Regression checks](../maintainers/quality-gates.md)
+The Kernel finalizes every started run once, including denied, cancelled and failed tasks. A finalization failure returns `harness_unavailable`. Inspect the result status together with Harness, permission and retrieval metadata before presenting an answer.
+
+[System boundaries](ARCHITECTURE.md) · [Retrieval contract](../references/rag/provider-interface.md) · [Regression checks](../maintainers/quality-gates.md)

@@ -1,73 +1,71 @@
-# CONSORT 2010 · randomized trials
+# CONSORT 2010 · Randomized trials
 
-Trace each group from allocation to analysis. Compare the outcomes in the report with the prespecified outcomes and flag any changes.
-
-For each local ID, record the page or table or explain why the item does not apply. Check the full guideline for the original wording. Omit identifying details and private records from review notes.
+Place the trial report beside its registry entry and protocol. For each local ID, note the page or table that answers the question. Flag unexplained changes in outcomes, group sizes or analysis populations.
 
 ## Title, abstract and rationale
 
-| Local ID | What to locate in the report |
+| Local ID | Review question |
 | --- | --- |
-| 1a | Identification as a randomised trial in the title |
-| 1b | Structured summary of trial design, methods, results, and conclusions |
-| 2a | Scientific background and explanation of rationale |
-| 2b | Specific objectives or hypotheses |
+| 1a | Does the title identify a randomized trial? |
+| 1b | Does the structured abstract cover the design, methods, results and conclusions? |
+| 2a | What evidence prompted the trial? |
+| 2b | Which objectives or hypotheses did the investigators set? |
 
 ## Methods
 
-| Local ID | What to locate in the report |
+| Local ID | Review question |
 | --- | --- |
-| 3a | **Trial Design** · Description of trial design (such as parallel, factorial) including allocation ratio |
-| 3b | **Trial Design** · Important changes to methods after trial commencement (such as eligibility criteria), with reasons |
-| 4a | **Participants** · Eligibility criteria for participants |
-| 4b | **Participants** · Settings and locations where the data were collected |
-| 5 | **Interventions** · The interventions for each group with sufficient details to allow replication, including how and when they were actually administered |
-| 6a | **Outcomes** · Completely defined pre-specified primary and secondary outcome measures, including how and when they were assessed |
-| 6b | **Outcomes** · Any changes to trial outcomes after the trial commenced, with reasons |
-| 7a | **Sample Size** · How sample size was determined |
-| 7b | **Sample Size** · When applicable, explanation of any interim analyses and stopping guidelines |
-| 8a | **Randomisation** · Method used to generate the random allocation sequence |
-| 8b | **Randomisation** · Type of randomisation; details of any restriction (such as blocking and block size) |
-| 9 | **Allocation Concealment** · Mechanism used to implement the random allocation sequence (such as sequentially numbered containers), describing any steps taken to conceal the sequence until interventions were assigned |
-| 10 | **Implementation** · Who generated the random allocation sequence, who enrolled participants, and who assigned participants to interventions |
-| 11a | **Blinding** · If done, who was blinded after assignment to interventions (for example, participants, care providers, those assessing outcomes) and how |
-| 11b | **Blinding** · If relevant, description of the similarity of interventions |
-| 12a | **Statistical Methods** · Statistical methods used to compare groups for primary and secondary outcomes |
-| 12b | **Statistical Methods** · Methods for additional analyses, such as subgroup analyses and adjusted analyses |
+| 3a | What was the trial design and allocation ratio? |
+| 3b | Which methods changed after the trial began, and why? |
+| 4a | Who was eligible to enroll? |
+| 4b | In which settings and locations did the team collect data? |
+| 5 | What did each group receive in practice, how and when? |
+| 6a | How and when did the team measure each prespecified primary and secondary outcome? |
+| 6b | Which outcomes changed after the start, and what prompted each change? |
+| 7a | Which assumptions and calculations determined the sample size? |
+| 7b | What interim analyses and stopping rules did the protocol specify? |
+| 8a | How did the team generate the random sequence? |
+| 8b | Which randomization method and restrictions applied, including any block sizes? |
+| 9 | How did the team conceal upcoming assignments until allocation? |
+| 10 | Who generated the sequence, enrolled participants and assigned interventions? |
+| 11a | Who remained unaware of assignments after allocation, and how? |
+| 11b | How similar were the interventions in ways that could affect masking? |
+| 12a | How did the investigators compare groups for each primary and secondary outcome? |
+| 12b | Which methods supported subgroup, adjusted and other additional analyses? |
 
 ## Results
 
-| Local ID | What to locate in the report |
+| Local ID | Review question |
 | --- | --- |
-| 13a | **Participant Flow** · For each group, the numbers of participants who were randomly assigned, received intended treatment, and were analysed for the primary outcome |
-| 13b | **Participant Flow** · For each group, losses and exclusions after randomisation, together with reasons |
-| 14a | **Recruitment** · Dates defining the periods of recruitment and follow-up |
-| 14b | **Recruitment** · Why the trial ended or was stopped |
-| 15 | **Baseline Data** · A table showing baseline demographic and clinical characteristics for each group |
-| 16 | **Numbers Analysed** · For each group, number of participants (denominator) included in each analysis and whether the analysis was by original assigned groups |
-| 17a | **Outcomes and Estimation** · For each primary and secondary outcome, results for each group, and the estimated effect size and its precision (such as 95% confidence interval) |
-| 17b | **Outcomes and Estimation** · For binary outcomes, presentation of both absolute and relative effect sizes is recommended |
-| 18 | **Ancillary Analyses** · Results of any other analyses performed, including subgroup analyses and adjusted analyses, distinguishing pre-specified from exploratory |
-| 19 | **Harms** · All important harms or unintended effects in each group |
+| 13a | In each arm, how many participants were assigned, received the intended intervention and entered the primary analysis? |
+| 13b | How many participants did each arm lose or exclude after assignment, and why? |
+| 14a | When did recruitment and follow-up begin and end? |
+| 14b | Why did the trial finish or stop early? |
+| 15 | Does the baseline table show demographic and clinical characteristics by arm? |
+| 16 | Which denominators apply to each analysis, and did participants remain in their assigned groups? |
+| 17a | For each planned outcome, what were the group results, estimated effect and uncertainty interval? |
+| 17b | For binary outcomes, are both absolute and relative effects available? |
+| 18 | Which additional findings came from planned analyses and which from exploratory work? |
+| 19 | What important harms or unintended effects occurred in each arm? |
 
 ## Discussion
 
-| Local ID | What to locate in the report |
+| Local ID | Review question |
 | --- | --- |
-| 20 | **Limitations** · Trial limitations, addressing sources of potential bias, imprecision, and, if relevant, multiplicity of analyses |
-| 21 | **Generalisability** · Generalisability (external validity, applicability) of the trial findings |
-| 22 | **Interpretation** · Interpretation consistent with results, balancing benefits and harms, and considering other relevant evidence |
+| 20 | How could bias, imprecision or multiple comparisons affect the conclusions? |
+| 21 | To which populations and settings could the findings apply? |
+| 22 | Does the interpretation weigh benefits against harms and account for other evidence? |
 
 ## Disclosures and supporting material
 
-| Local ID | What to locate in the report |
+| Local ID | Review question |
 | --- | --- |
-| 23 | **Registration** · Registration number and name of trial registry |
-| 24 | **Protocol** · Where the full trial protocol can be accessed, if available |
-| 25 | **Funding** · Sources of funding and other support (such as supply of drugs), role of funders |
+| 23 | Which registry and identifier locate the trial record? |
+| 24 | Where can readers find the full protocol? |
+| 25 | Who funded the work or supplied materials, and what role did each supporter play? |
 
 ## Source material
 
-Schulz KF, Altman DG, Moher D, for the CONSORT Group. CONSORT 2010 Statement: updated guidelines for reporting parallel group randomised trials. BMJ. 2010;340:c332.
+Schulz KF, Altman DG, Moher D, CONSORT Group. [CONSORT 2010 statement](https://doi.org/10.1136/bmj.c332). BMJ, 2010.
 
 [Other reporting checklists](../README.md#reporting)

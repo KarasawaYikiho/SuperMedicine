@@ -1,21 +1,31 @@
-# Reading CI results
+# GitHub Actions
 
-Check the run's **commit SHA**, not just the branch name. The stable summaries for branch protection are `CI / Required Gate` and `OpenTUI / Required Gate`.
+Start with the run's commit SHA and event. For pull requests, check both branch-protection summaries, `CI / Required Gate` and `OpenTUI / Required Gate`. Each depends on every job in its workflow.
 
-| Workflow | What a green run establishes |
-| --- | --- |
-| `ci.yml` | Documentation, native source contracts, Python, platform and clean Wheel checks passed. Native executable acceptance is separate |
-| `opentui.yml` | Applicable Bun/OpenTUI smoke and renderer checks passed on Linux and Windows |
-| `package-smoke.yml` | Selected Windows packaging checks passed without publishing |
-| `nightly.yml` | Scheduled compatibility matrix across three OS families and Python 3.10–3.13 |
-| `release.yml` | Version and source identity, release tests and artifact verification; publication only on an eligible tag |
+| Workflow | When it runs | Coverage |
+| --- | --- | --- |
+| `ci.yml` | Pull requests and pushes to `master` or `main`, manual runs | Documentation, native source and Web checks, Ruff, mypy, Linux Python 3.10–3.13, Windows and macOS Python 3.12, clean Wheel installation |
+| `opentui.yml` | Same events as CI | Bun renderer, input and navigation, Python bridge and dependency notices on Linux and Windows |
+| `nightly.yml` | 18:17 UTC daily or manually | All 12 Python and OS combinations, OpenTUI on three platforms, documentation and source distribution checks |
+| `package-smoke.yml` | Pull requests that touch packaging inputs, pushes to `main` or manual runs | Windows programs, installer lifecycle and ZIP validation |
+| `release.yml` | Successful `master` push CI, new Beta tags or manual runs | [Version, artifact and publication checks](../architecture/release-architecture.md) |
 
-A path-filtered summary can report a successful no-op. Inspect jobs before claiming that a particular matrix or binary ran. Reuse a running check for the same revision rather than pushing empty commits.
+The Python and OpenTUI matrices each call a shared workflow. Package Smoke and Release use the same Windows workflow. A push to `master` goes through Release verification once CI succeeds. This avoids a second Windows package for the same push.
 
 ## Release triggers
 
-- Successful `master` CI from a push: verify that run's source SHA without publishing.
-- Manual dispatch: validation by default. To publish, select an existing matching version tag and disable `dry_run`.
-- A new `vX.Y.Z` tag triggers validation of the tag, package version, changelog and commit before building. Historical `BetaX.Y.Z` labels require a matching beta package. Do not force-update an existing tag.
+| Event | Result |
+| --- | --- |
+| Successful CI for a push to this repository's `master` | Verify the upstream SHA. Reuse its Python results and run Windows packaging. |
+| Manual run with `dry_run` enabled, the default | Verify the selected commit and run Python tests alongside Windows builds. |
+| New `BetaX.Y.Z` tag, or manual run on the matching tag with `dry_run` disabled | Require version, tag, tests and archive verification to pass before publishing. |
 
-Keep reusable workflows read-only, bound their runtimes and isolate clean-install tests. [Artifact handoff and publication](../architecture/release-architecture.md)
+Tag deletion and forced updates cannot publish. The automatic preview has read access. Only `publish-release` receives `contents: write`, and its API token is scoped to the publication step.
+
+## Diagnose a failure
+
+1. Open the first failed job for the affected SHA. Inspect matrix entries before retrying.
+2. For version errors, compare `pyproject.toml`, the generated mirrors and the matching changelog heading. For artifact errors, compare the source SHA, artifact IDs and verification report.
+3. Retry a transient failure against the original revision. If the source must change, prepare a new revision. Leave published tags and assets intact.
+
+[Local checks](quality-gates.md) · [Release layout](../architecture/release-architecture.md)

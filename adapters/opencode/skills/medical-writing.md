@@ -5,9 +5,9 @@ description: Screen a manuscript against CONSORT, STROBE, PRISMA or STARD report
 
 # Review reporting coverage
 
-Choose the project's reference by design. Ask if the design is unclear.
+Identify the study design and select its local checklist. Ask for the design when the manuscript leaves it ambiguous.
 
-| Report | Local reference | Action |
+| Study design | Checklist | Action |
 | --- | --- | --- |
 | Randomized trial | CONSORT 2010 | `standard.consort` |
 | Observational study | STROBE 2007 | `standard.strobe` |
@@ -17,11 +17,12 @@ Choose the project's reference by design. Ask if the design is unclear.
 ```python
 from plugins.standards.medical_writing.main import execute
 
-result = execute("standard.consort", {"text": "Example randomized trial abstract."})
-assert result["status"] == "success"
-details = result["output"]["details"]
+draft = "We randomized participants to two groups and recorded follow-up."
+review = execute("standard.consort", {"text": draft})
+assert review["status"] == "success"
+items = review["output"]["details"]
 ```
 
-The checklist uses keyword matches. Check each flagged item in the manuscript, record its location and ask about missing methods or results.
+Use keyword matches to locate candidate passages. Read each passage in context, check the relevant tables and supplements, and record the section or page. For each unresolved item, identify the missing information and ask the author for it. Keep suggested wording separate from reported findings.
 
-Use configured OpenAI-compatible, Anthropic-compatible or OpenRouter settings. Mask secrets as `<redacted>`. If the runtime bridge is missing, report that dispatch is unavailable.
+For model review, send authorized text through the configured OpenAI-compatible, Anthropic-compatible or OpenRouter connection. Mask keys as `<redacted>`. If the bridge is missing, report that dispatch is unavailable.

@@ -1,14 +1,16 @@
-# Third-party notices
+# Third-party software and source code
 
-## Windows native application
+[MITNC-1.0](LICENSE) covers SuperMedicine's own code. Each dependency retains its upstream license. Recipients may modify and relink LGPL components and reverse engineer the application to debug those modifications.
 
-The Rust edition uses Ratatui and Crossterm for terminal interaction, Axum and Tokio for local HTTP, Wry and Tao for the Windows desktop, rusqlite with bundled SQLite for local storage, and resvg for rendering. The Windows archive includes `NATIVE_NOTICES.txt`. You can also read these notices with `SuperMedicineNative.exe license --third-party`.
+## Native application
 
-The notices cover the Windows dependency graph in `Cargo.lock`, the Rust 1.101.0 standard library, the Microsoft WebView2 loader and bundled components. Each crate entry links to its source archive, including the unmodified [option-ext 0.2.0 source under MPL-2.0](https://static.crates.io/crates/option-ext/option-ext-0.2.0.crate). Maintainers can reproduce the text with `python scripts/maintainers/native_notices.py --check` after fetching the locked Cargo packages.
+The Windows ZIP includes [NATIVE_NOTICES.txt](NATIVE_NOTICES.txt). Run `SuperMedicineNative.exe license --third-party` to read the same notices from the application. They cover the Windows dependency graph in `Cargo.lock`, the Rust 1.101.0 standard library, the WebView2 loader and bundled components.
 
-## Compatibility terminal UI
+Ratatui and Crossterm provide terminal interaction. Axum and Tokio serve local HTTP. Wry and Tao host the Windows desktop. Storage uses rusqlite with bundled SQLite, and resvg renders graphics. The notices link each crate to its source, including the [unmodified MPL-2.0 source for option-ext 0.2.0](https://static.crates.io/crates/option-ext/option-ext-0.2.0.crate). With all locked crates available, maintainers can check the inventory with `python scripts/maintainers/native_notices.py --check`.
 
-The compatibility terminal UI uses [OpenTUI](https://github.com/anomalyco/opentui) for rendering, layout, input and cleanup. `package-lock.json` pins the npm packages. Their original license texts, copyright notices and attribution files are in `core/tui/notices/`. Each dependency has its own directory. The OpenTUI packages share the `opentui/` directory.
+## Compatibility terminal
+
+[OpenTUI](https://github.com/anomalyco/opentui) handles terminal layout, input, rendering and cleanup. The npm lockfile records the versions. `core/tui/notices/` contains the original licenses and attributions, grouped by package. OpenTUI variants share the `opentui/` folder.
 
 | Package | License | Role |
 | --- | --- | --- |
@@ -18,11 +20,9 @@ The compatibility terminal UI uses [OpenTUI](https://github.com/anomalyco/opentu
 | `diff` | BSD-3-Clause | Transitive dependency |
 | `typescript` | Apache-2.0 | Tooling recorded in the lockfile |
 
-### FFmpeg in the OpenTUI native libraries
+## FFmpeg sources and relinking
 
-The native packages statically link an unmodified, decode-only build of [FFmpeg 9.0.2](https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz), distributed under LGPL-2.1-or-later. See `core/tui/notices/opentui/LICENSE-FFMPEG` and `core/tui/notices/opentui/FFMPEG-SOURCE.md` for the license, source checksums, build configuration and instructions for relinking with modified FFmpeg. The other files in the same directory include the notices supplied for the native libraries' bundled components.
-
-The Windows release ZIP provides the corresponding sources in `third-party/sources/`.
+OpenTUI's native libraries statically link an unmodified, decode-only build of [FFmpeg 9.0.2](https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz) under LGPL-2.1-or-later. The files `core/tui/notices/opentui/LICENSE-FFMPEG` and `core/tui/notices/opentui/FFMPEG-SOURCE.md` provide the license, checksums and upstream build configuration. The Windows ZIP includes these archives under `third-party/sources/`.
 
 | Archive | Contents |
 | --- | --- |
@@ -31,16 +31,18 @@ The Windows release ZIP provides the corresponding sources in `third-party/sourc
 | `zlib-1.4.tar.gz` | [zlib 1.4](https://zlib.net/fossils/zlib-1.4.tar.gz), selected by the pinned build script and linked into the Windows x64 library |
 | `zlib-1.3.2.tar.gz` | Older version listed in the upstream `FFMPEG-SOURCE.md` |
 
-To relink the Windows x64 library, extract OpenTUI on Linux or macOS and follow the prerequisites in `packages/native/README.md`. In `packages/native`, place the FFmpeg and zlib 1.4 archives in `.cache/ffmpeg/downloads/`. Extract FFmpeg to `.cache/ffmpeg/sources/ffmpeg-9.0.2/` and apply your changes there. With a fresh build cache, run the following commands.
+### Replace FFmpeg in the Windows x64 library
+
+1. Extract OpenTUI on Linux or macOS. Install the prerequisites listed in `packages/native/README.md` and enter `packages/native`.
+2. Place the FFmpeg and zlib 1.4 archives in `.cache/ffmpeg/downloads/`. Extract FFmpeg into `.cache/ffmpeg/sources/ffmpeg-9.0.2/` and apply your changes there.
+3. Use a fresh build cache and the [pinned build script](https://github.com/anomalyco/opentui/blob/56d37916b2f37f72271c2b557e18b9221ef5dabd/packages/native/scripts/build-ffmpeg.ts).
 
 ```sh
 bun scripts/build-ffmpeg.ts --target=x86_64-windows
 zig build -Dlibrary-target=x86_64-windows-gnu -Doptimize=ReleaseFast -Drequire-video
 ```
 
-Use the rebuilt `opentui.dll` in `node_modules/@opentui/core-win32-x64/` of a Windows source installation. Run `npm run opentui:smoke` to check the replacement. The pinned [FFmpeg build script](https://github.com/anomalyco/opentui/blob/56d37916b2f37f72271c2b557e18b9221ef5dabd/packages/native/scripts/build-ffmpeg.ts) documents the source checksums, toolchain and configuration.
-
-MITNC-1.0 applies to SuperMedicine's own code. Third-party components retain their upstream licenses, including the rights to modify and relink LGPL components and to reverse engineer for debugging those modifications.
+Copy the resulting `opentui.dll` into `node_modules/@opentui/core-win32-x64/` of a Windows source installation. Run `npm run opentui:smoke` to verify the replacement.
 
 ## MIT License — OpenTUI
 

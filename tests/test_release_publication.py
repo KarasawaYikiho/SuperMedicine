@@ -36,15 +36,15 @@ def test_release_names_match_historical_github_release_format():
     )
 
 
-def test_stable_release_names():
-    assert release_names("0.6.0") == (
-        "v0.6.0",
-        "SuperMedicine v0.6.0",
-        "SuperMedicine.v0.6.0.zip",
+def test_beta_release_names():
+    assert release_names("0.6.0b0") == (
+        "Beta0.6.0",
+        "Beta 0.6.0",
+        "SuperMedicine.Beta0.6.0.zip",
     )
 
 
-@pytest.mark.parametrize("version", ["0.6", "v0.6.0", "0.6.0b1", "0.6.0.dev1", "00.6.0", "0.6.0\n"])
+@pytest.mark.parametrize("version", ["0.6", "0.6.0", "v0.6.0", "Beta0.6.0", "0.6.0b1", "0.6.0.dev1", "00.6.0b0", "0.6.0b0\n"])
 def test_release_names_reject_noncanonical_versions(version):
     with pytest.raises(ValueError, match="unsupported release version"):
         release_names(version)
@@ -106,8 +106,8 @@ def test_release_validation_rejects_wrong_checked_out_commit(monkeypatch):
         )
 
 
-TAG = "v0.6.0"
-ROOT = "SuperMedicine v0.6.0"
+TAG = "Beta0.6.0"
+ROOT = "SuperMedicine v0.6.0b0"
 
 
 @pytest.fixture
@@ -116,7 +116,7 @@ def checkout(tmp_path, monkeypatch):
     monkeypatch.setattr(validate_release_tag, "REPOSITORY_ROOT", tmp_path)
     monkeypatch.setattr(publish_release, "_REPO_ROOT", tmp_path)
     (tmp_path / "pyproject.toml").write_text(
-        '[project]\nversion="0.6.0"\n', encoding="utf-8", newline="\n"
+        '[project]\nversion="0.6.0b0"\n', encoding="utf-8", newline="\n"
     )
     (tmp_path / ".gitattributes").write_bytes(b"* -text\n")
     (tmp_path / "install.json").write_bytes(b'{"components":{"cli":{"files":[]}}}')
@@ -155,7 +155,7 @@ def test_only_dry_run_can_skip_tag_validation(checkout):
         validate_release_tag.validate("master", sha, dry_run=False, allow_non_tag=True)
     with pytest.raises(ValueError, match="must equal"):
         validate_release_tag.validate(
-            "Beta0.6.0", sha, dry_run=False, allow_non_tag=False
+            "v0.6.0", sha, dry_run=False, allow_non_tag=False
         )
     checkout("branch", TAG)
     with pytest.raises(ValueError, match="missing or invalid tag"):
@@ -214,7 +214,7 @@ def inputs(tmp_path, checkout, monkeypatch):
     )
     return {
         "tag": TAG,
-        "title": "SuperMedicine v0.6.0",
+        "title": "Beta 0.6.0",
         "sha": sha,
         "notes": notes,
         "archive": archive,
@@ -244,6 +244,13 @@ def test_wrong_relink_source_blocks_publication_even_with_matching_zip_checksum(
     monkeypatch.setitem(verifier.SOURCES, name, ("f" * 64,))
     with pytest.raises(ValueError, match="third-party source checksum mismatch"):
         verifier.verify(inputs["archive"], inputs["checksum"])
+
+
+def test_rejects_an_inconsistent_release_title_before_publication(inputs, monkeypatch):
+    monkeypatch.setattr(publish_release, "_api", lambda *_a, **_kw: pytest.fail("network call"))
+    inputs["title"] = "SuperMedicine v0.6.0"
+    with pytest.raises(ValueError, match="title"):
+        publish_release.publish(**inputs)
 
 
 def test_fresh_checksum_cannot_attest_source_from_another_revision(inputs):
@@ -361,6 +368,7 @@ def test_new_draft_uploads_exact_verified_assets_and_retry_is_read_only(inputs, 
     "conflict",
     [
         "tag",
+        "title",
         "sha",
         "draft",
         "prerelease",
@@ -378,6 +386,8 @@ def test_existing_release_conflicts_are_never_modified(inputs, github, conflict)
     assets = github.release["assets"]
     if conflict == "tag":
         github.oid = "b" * 40
+    elif conflict == "title":
+        github.release["name"] = "Unexpected release"
     elif conflict == "sha":
         github.release["target_commitish"] = "b" * 40
     elif conflict in {"draft", "prerelease"}:
@@ -434,7 +444,9 @@ def test_notes_use_only_tags_merged_into_the_requested_commit(
 ):
     monkeypatch.setattr(generate_release_notes, "REPOSITORY_ROOT", tmp_path)
     checkout("tag", "Beta0.4.0")
-    checkout("commit", "--allow-empty", "-qm", "Included change")
+    (tmp_path / "CHANGELOG.md").write_text("## [Beta0.5.0]\nIncluded change\n", encoding="utf-8")
+    checkout("add", "CHANGELOG.md")
+    checkout("commit", "-qm", "Included change")
     checkout("tag", "Beta0.5.0")
     checkout("commit", "--allow-empty", "-qm", "Future change")
     checkout("tag", "Beta0.6.0")
@@ -444,7 +456,7 @@ def test_notes_use_only_tags_merged_into_the_requested_commit(
     assert "Future change" not in notes and "Test release" not in notes
 
 
-def test_stable_notes_use_the_tagged_changelog_and_previous_merged_release(
+def test_beta_notes_use_the_tagged_changelog_and_previous_merged_release(
     checkout, monkeypatch, tmp_path
 ):
     monkeypatch.setattr(generate_release_notes, "REPOSITORY_ROOT", tmp_path)
@@ -455,32 +467,33 @@ def test_stable_notes_use_the_tagged_changelog_and_previous_merged_release(
     changelog = tmp_path / "CHANGELOG.md"
     changelog.write_text(
         "# Changelog\n\n## [Unreleased]\n\nFuture feature\n\n"
-        "## [v0.6.0] - 2027-01-01\n\n### 使用说明\n\n"
+        "## [Beta0.6.0] - 2027-01-01\n\n### 使用说明\n\n"
         "打开双栏阅读器。[指南](docs/guides/WEB.md#reader) [主页](https://example.org)\n\n"
         "## [Beta0.5.0]\n\nOld feature\n",
         encoding="utf-8",
     )
     checkout("commit", "-qam", "Internal maintenance detail")
     preview = generate_release_notes.release_notes(TAG, dry_run=True)
-    checkout("tag", "-a", TAG, "-m", "Stable")
+    checkout("tag", "-a", TAG, "-m", "Beta")
     checkout("branch", TAG)
     changelog.write_text("unpublished edit\n", encoding="utf-8")
     checkout("commit", "-qam", "Newer changes")
     notes = generate_release_notes.release_notes(TAG)
     assert notes == preview
     assert "### 使用说明" in notes and "双栏阅读器" in notes
-    assert "https://github.com/owner/project/blob/v0.6.0/docs/guides/WEB.md#reader" in notes
-    assert "https://github.com/owner/project/compare/Beta0.5.0...v0.6.0" in notes
+    assert "https://github.com/owner/project/blob/Beta0.6.0/docs/guides/WEB.md#reader" in notes
+    assert "https://github.com/owner/project/compare/Beta0.5.0...Beta0.6.0" in notes
     assert "[主页](https://example.org)" in notes
     assert all(s not in notes for s in ("Future feature", "Old feature", "Internal maintenance", "unpublished edit"))
 
 
 @pytest.mark.parametrize("section", [
-    "## [v0.6.1]\nNewer only",
-    "## [v0.6.0]\n\n## [Beta0.5.0]\nOld",
-    "## [v0.6.0]\nFirst\n## [v0.6.0]\nDuplicate",
+    "## [Beta0.6.1]\nNewer only",
+    "## [Beta0.6.0]\n\n## [Beta0.5.0]\nOld",
+    "## [Beta0.6.0]\nFirst\n## [Beta0.6.0]\nDuplicate",
+    "## [Beta0.6.0]\nFirst\n## [Beta0.6.0]",
 ])
-def test_stable_notes_require_one_nonempty_section(monkeypatch, section):
+def test_beta_notes_require_one_nonempty_section(monkeypatch, section):
     monkeypatch.setattr(generate_release_notes, "_git", lambda *args: section if args[0] == "show" else "")
     with pytest.raises(ValueError, match="CHANGELOG.md"):
         generate_release_notes.release_notes(TAG, dry_run=True)

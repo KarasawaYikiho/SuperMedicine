@@ -127,4 +127,49 @@ assert.equal(reader.hasDraft(), false)
 assert.equal(el("question").value, "")
 assert.equal(el("messages").textContent, "")
 assert.equal(el("page").value, "1")
-console.log("Reader state, citations, history, retired workspaces and late responses passed")
+
+// A failed metadata request must retain the target page and cited passage.
+delay = true
+const jump = reader.open("ws", "paper", 2, "xt 2")
+delay({ id: "other" })
+delay = null
+await jump
+assert.equal(el("retry").hidden, false)
+el("retry").emit("click")
+await tick()
+assert.equal(el("page").value, "2")
+const highlight = () => el("text").children.find(node => node.className === "active")?.textContent
+assert.equal(highlight(), "xt 2")
+
+// A failed page request should also preserve the citation highlight on retry.
+await submit("Go to source")
+const link = el("messages").children[0].children.find(node => node.className === "reader-reference")
+delay = true
+link.emit("click")
+delay({ paper_id: "other", page: 2, text: "Wrong article" })
+delay = null
+await tick()
+assert.equal(el("retry").hidden, false)
+el("retry").emit("click")
+await tick()
+assert.equal(highlight(), "Text 2")
+
+// The compatibility runtime reports citation review separately from the answer.
+const answer = "Read [1](https://example.org) and [3]."
+delay = true
+await submit("Check citations")
+delay({
+  status: "success", output: answer,
+  metadata: {
+    citation_review: { status: "unknown_reference" },
+    sources: [{ paper_id: "paper", page: 2, snippet: "Text 2" }],
+  },
+})
+delay = null
+await tick()
+const last = el("messages").children.at(-1)
+assert.match(last.textContent, /部分引用未在检索来源中找到/)
+assert.equal(last.children.find(node => node.className === "reader-reference")?.textContent, "来源 [1] 第 2 页")
+await submit("Check the original")
+assert.equal(requests.at(-1).body.history.at(-1).content, answer)
+console.log("Reader state, citations, retry targets, history and late responses passed")

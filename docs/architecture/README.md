@@ -1,10 +1,13 @@
 # Architecture guide
 
-| Question | Read |
-| --- | --- |
-| Where does a new capability belong? | [System boundaries](ARCHITECTURE.md) |
-| How does a question become an audited result? | [Task execution](runtime-pipeline.md) |
-| Which files reach the user? | [Packaging and publication](release-architecture.md) |
-| Which source owns each behavior? | [Repository map](../maintainers/repository-map.md) |
+SuperMedicine has two runtimes. The Rust application and the Python compatibility edition share browser assets and maintain separate data stores. Start with the runtime that handled the request.
 
-Use the [maintainer checks](../maintainers/quality-gates.md) to verify changes. For installation steps, see the [user guide](../guides/INSTALL.md).
+| Task | Read |
+| --- | --- |
+| Decide where to enforce a rule or store data | [System boundaries](ARCHITECTURE.md) |
+| Trace a question from the reader to an answer | [Task execution](runtime-pipeline.md) |
+| Locate a command, application service or plugin | [Entrypoints](../maintainers/entrypoints.md) and [repository map](../maintainers/repository-map.md) |
+| Check which files ship and how they are verified | [Packaging and publication](release-architecture.md) |
+| Confirm a change preserves existing behavior | [Feature contract](../maintainers/feature-parity.md) and [quality gates](../maintainers/quality-gates.md) |
+
+For setup, migration or removal, follow the [installation guide](../guides/INSTALL.md).

@@ -3,8 +3,19 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 import shutil
+from pathlib import Path
+
+REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
+
+# Each entry is a destination relative to the payload or ZIP root.
+# All build jobs put their executables directly under dist/.
+PAYLOAD_EXECUTABLES = ("dist/SuperMedicine.exe", "SuperMedicineGUI.exe")
+RELEASE_EXECUTABLES = (
+    *PAYLOAD_EXECUTABLES,
+    "SuperMedicineInstaller.exe",
+    "SuperMedicineNative.exe",
+)
 
 EXCLUDED_DIR_NAMES = {
     "__pycache__",
@@ -59,6 +70,25 @@ INCLUDE_DIRS = [
 ]
 
 
+def copy_executables(root: Path, target: Path, members: tuple[str, ...]) -> None:
+    """Stage regular, nonempty build outputs in their distribution layout."""
+    dist = root.resolve() / "dist"
+    for member in members:
+        if member not in RELEASE_EXECUTABLES:
+            raise ValueError(f"Unknown release executable: {member}")
+        source = dist / Path(member).name
+        if (
+            source.is_symlink()
+            or not source.is_file()
+            or source.resolve() != source
+            or not source.stat().st_size
+        ):
+            raise SystemExit(f"Missing or invalid CI executable: dist/{source.name}")
+        destination = target / member
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, destination)
+
+
 def should_exclude(path: Path) -> bool:
     """Return True if this path should be excluded from packaging."""
     if set(path.parts) & EXCLUDED_DIR_NAMES:
@@ -67,9 +97,7 @@ def should_exclude(path: Path) -> bool:
         return True
     if path.suffix in EXCLUDED_SUFFIXES:
         return True
-    if path.name.endswith("~") or path.name.endswith(".log"):
-        return True
-    return False
+    return path.name.endswith(("~", ".log"))
 
 
 def copy_include_files(root: Path, target: Path) -> None:

@@ -1,12 +1,21 @@
-# R · clustered heatmap
+# Clustered heatmap in R
 
-`r-heatmap` requires R with `readr`, `pheatmap` and `jsonlite`.
+`r-heatmap` groups similar rows and columns with `pheatmap`. It also requires `readr` and `jsonlite`. Run the following commands in this directory.
 
 ```sh
 Rscript runner.R --check-deps
-Rscript runner.R --input matrix.tsv --output heatmap.png
+Rscript runner.R --input matrix.tsv
+Rscript runner.R --input matrix.tsv --output clustered.png
 ```
 
-Run in this directory. Use a complete numeric matrix with a header; nonnumeric columns are ignored. Omit input for the demo or output for a shape and column check.
+## Inspect the input
 
-The output is PNG. Rows and columns can be reordered by clustering when there is more than one item on that axis. Verify labels and units against the original table.
+Use a CSV or TSV with column names. The runner selects numeric columns, so remove numeric identifiers first. Each retained value must be finite. Omit `--input` to use the five-row demo.
+
+Without `--output`, inspect `shape` and `columns` in the response. If a feature is missing, check its entries and the file delimiter.
+
+## Check the order
+
+Choose a separate PNG file for `--output`. The runner writes an 800 × 600 pixel image at 150 dpi. Each axis with more than one item is clustered independently. Read the labels in display order and check whether the original units make distances comparable.
+
+Use the [Python heatmap](../heatmap/README.md) to preserve input order.

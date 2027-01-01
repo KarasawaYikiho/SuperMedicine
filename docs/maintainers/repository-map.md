@@ -1,24 +1,44 @@
 # Repository map
 
+Start with the [entrypoint](entrypoints.md) that received the request. Use the tables below to find the code that owns the result.
+
+## Rust application
+
 | Path | Responsibility |
 | --- | --- |
-| `Cargo.toml`, `Cargo.lock`, `src/` | Native application, dependencies and embedded resources |
-| `src/web/`, `src/desktop.rs`, `src/terminal/` | Native HTTP, Windows and terminal surfaces. Both Web runtimes share `core/web/frontend/` |
-| `src/library/`, `src/research/` | Separate library and research schemas, retrieval, model policy and run records |
-| `src/tools/`, `src/analysis/`, `src/figure/`, `src/citation/` | Built-in tools and domain validation |
-| `cli/`, `desktop/` | Public command and desktop entrypoints |
-| `core/` | Application services, Kernel, configuration, LLM routing, persistence, workspaces, Web and terminal UI |
-| `permission/` | Enforcement, operation guards and audit records |
-| `plugins/` | Harness, retrieval, standards, citation, statistics, tools and figures |
-| `agents/` | Orchestration, internal roles and checkpoints |
-| `adapters/` | Standalone and optional platform integrations; Markdown includes runtime inputs |
-| `installer/`, `install.json` | Component selection, ownership records, copying and updates |
-| `scripts/ci/`, `.github/workflows/` | Build, verify and publish |
-| `scripts/maintainers/`, `docs/manifest.yaml` | Version mirrors and documentation checks |
-| `tests/` | Behavioral, architecture and distribution contracts |
+| `Cargo.toml`, `Cargo.lock`, `src/main.rs`, `src/cli.rs` | Native dependencies, launch and command dispatch |
+| `src/desktop.rs`, `src/web/`, `src/terminal/` | Windows shell, HTTP API and Ratatui interface |
+| `src/app.rs`, `src/app/` | Shared services, source selection and reader conversation checks |
+| `src/library/`, `src/records/`, `src/journal.rs` | Papers, indexing, workspace records, activity and notes |
+| `src/research/`, `src/online/` | Model access, run audit, checkpoints and online lookups |
+| `src/tools/`, `src/analysis/`, `src/figure/`, `src/citation/` | Action contracts, validation and local computations |
+| `src/artifacts/`, `src/install/` | Reviewed templates and managed installation |
+
+## Shared browser and Python compatibility edition
+
+| Path | Responsibility |
+| --- | --- |
+| `core/web/frontend/` | Shared desktop and browser assets, including the paper reader |
+| `cli/`, `desktop/`, `core/web/`, `core/tui/` | Command facade, desktop lifecycle, FastAPI and OpenTUI |
+| `core/services/`, `core/kernel/` | Application operations, runtime capabilities and task execution |
+| `permission/`, `agents/` | Access checks, audit, role orchestration and recovery |
+| `plugins/` | Harness, retrieval, standards, analysis and figures |
+| `adapters/` | Standalone and host integrations, including packaged Markdown instructions |
+| `installer/`, `install.json` | Component payloads, installation records and updates |
+
+## Verification and distribution
+
+| Path | Responsibility |
+| --- | --- |
+| `feature_manifest.json`, `tests/` | Product capabilities, behavioral tests and distribution checks |
+| `pyproject.toml`, `scripts/maintainers/` | Package version, release metadata synchronization and documentation checks |
+| `docs/manifest.yaml` | Document inventory, audiences and release requirements |
+| `.github/workflows/`, `scripts/ci/` | Workflow orchestration, artifact checks and publication |
 
 ## Dependency direction
 
-Public [entrypoints](entrypoints.md) call services. The Kernel composes permissions, agents and the plugin registry; `permission/` and `agents/` must not depend on `core/`. Declare actions in plugin manifests rather than duplicating dispatch in each client.
+Clients call application services. The Python Kernel composes the permission engine, agents and plugin registry. Keep `permission/` and `agents/` independent of `core/`. Declare plugin actions in their manifests so clients can share the same contract.
 
-`pyproject.toml` is the version authority. Workspaces, credentials, generated payloads and caches are not source files. [Architecture](../architecture/ARCHITECTURE.md)
+Use `pyproject.toml` as the version authority. Keep workspace files, credentials, generated packages and caches outside the tracked source tree.
+
+[System boundaries](../architecture/ARCHITECTURE.md) · [Feature contract](feature-parity.md) · [Quality gates](quality-gates.md)
