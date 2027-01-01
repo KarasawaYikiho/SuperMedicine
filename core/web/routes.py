@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 from collections.abc import Callable
 from datetime import datetime
 import json
@@ -14,6 +15,7 @@ from threading import Event
 from typing import Any
 
 from fastapi import Header, Request, WebSocket
+from starlette.types import Message
 
 from core.paper_import.reader import PaperQuestion
 from core.llm_output import visible_text
@@ -51,6 +53,15 @@ def _conversation_options(request: dict[str, Any], instance: str | None) -> dict
     }
 
 
+async def _stop_task(task: asyncio.Task[Any]) -> None:
+    """Reap a child without replacing the ASGI caller's cancellation."""
+    if not task.done():
+        task.cancel()
+        await asyncio.wait((task,))
+    if not task.cancelled():
+        task.exception()
+
+
 async def _http_chat(connection: Request, work: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
     """Forward client disconnects to a synchronous conversation worker."""
     stopped = Event()
@@ -66,8 +77,7 @@ async def _http_chat(connection: Request, work: Callable[..., Any], *args: Any, 
         return await asyncio.to_thread(work, *args, cancelled=stopped.is_set, **kwargs)
     finally:
         stopped.set()
-        watcher.cancel()
-        await asyncio.gather(watcher, return_exceptions=True)
+        await _stop_task(watcher)
 
 
 def application_data(result: Any) -> Any:
@@ -1032,15 +1042,18 @@ def register_websocket_routes(app: Any, runtime: WebRuntime) -> None:
             await websocket.send_json({"type": "auth_ok"})
         logger.info("WebSocket client connected")
 
+        # Keep reading disconnects even when more questions arrive mid-answer.
+        pending: deque[Message] = deque(maxlen=8)
         incoming = asyncio.create_task(websocket.receive())
         try:
             while True:
-                frame = await incoming
-                if frame["type"] == "websocket.disconnect":
-                    return
-                # Observe Stop while the provider is blocked. A pipelined question
-                # stays in this single slot until the current reply is complete.
-                incoming = asyncio.create_task(websocket.receive())
+                if pending:
+                    frame = pending.popleft()
+                else:
+                    frame = await incoming
+                    if frame["type"] == "websocket.disconnect":
+                        return
+                    incoming = asyncio.create_task(websocket.receive())
                 raw = frame.get("text")
                 if not isinstance(raw, str):
                     await websocket.send_json({"type": "error", "content": "仅支持文本消息。"})
@@ -1115,20 +1128,27 @@ def register_websocket_routes(app: Any, runtime: WebRuntime) -> None:
 
                 reply = asyncio.create_task(_stream_result())
                 try:
-                    done, _ = await asyncio.wait((incoming, reply), return_when=asyncio.FIRST_COMPLETED)
-                    if incoming in done and incoming.result()["type"] == "websocket.disconnect":
-                        return
-                    await reply
+                    while not reply.done():
+                        await asyncio.wait((incoming, reply), return_when=asyncio.FIRST_COMPLETED)
+                        if incoming.done():
+                            next_frame = incoming.result()
+                            if next_frame["type"] == "websocket.disconnect":
+                                return
+                            if len(pending) == pending.maxlen:
+                                stopped.set()
+                                await websocket.close(code=1013, reason="消息队列已满，请稍后重试。")
+                                return
+                            pending.append(next_frame)
+                            incoming = asyncio.create_task(websocket.receive())
+                    reply.result()
                 finally:
                     stopped.set()
-                    reply.cancel()
-                    await asyncio.gather(reply, return_exceptions=True)
+                    await _stop_task(reply)
 
         except Exception as exc:
             logger.info("WebSocket disconnected: %s", exc)
         finally:
-            incoming.cancel()
-            await asyncio.gather(incoming, return_exceptions=True)
+            await _stop_task(incoming)
 
 
 def register_static_routes(app: Any, runtime: WebRuntime) -> None:

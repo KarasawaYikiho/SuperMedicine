@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import closing
 import json
 from threading import Event
 
@@ -401,7 +402,8 @@ def test_visible_text_matches_arbitrary_transport_boundaries(text, public):
 
 
 @pytest.mark.parametrize("interrupt_summary", [False, True])
-def test_websocket_close_revokes_pending_answer_and_summary(chat, monkeypatch, interrupt_summary):
+@pytest.mark.parametrize("queued", [0, 2, 9])
+def test_websocket_close_revokes_pending_answer_and_summary(chat, monkeypatch, interrupt_summary, queued):
     client, model, runtime = chat
     started, release, finished = Event(), Event(), Event()
     saved = []
@@ -425,13 +427,36 @@ def test_websocket_close_revokes_pending_answer_and_summary(chat, monkeypatch, i
     monkeypatch.setattr(runtime.context_store, "save", lambda *args: saved.append(args))
     model.answer = "长" * 920
     grant = {"allow_remote": True, "expected_revision": client.get("/api/v1/llm/current").json()["revision"]}
-    try:
-        with client.websocket_connect("/ws/chat") as ws:
+    # Wait for the ASGI route to return before TestClient cancels its task.
+    # This distinguishes a real disconnect from the test portal shutting down.
+    closed = Event()
+    sent = []
+
+    async def observe_close(scope, receive, send):
+        async def record(frame):
+            sent.append(frame)
+            await send(frame)
+
+        await client.app(scope, receive, record)
+        closed.set()
+
+    with closing(TestClient(observe_close)) as observer, observer.websocket_connect("/ws/chat") as ws:
+        try:
             ws.send_json({"message": "已停止", "conversation": {"budget": 1024}, **grant})
             assert started.wait(5)
-    finally:
-        release.set()
-    assert finished.wait(5)
+            for _ in range(queued):
+                ws.send_json({"message": "待处理", "conversation": {}, **grant})
+            if queued != 9:
+                ws.close()
+            assert closed.wait(5)
+        finally:
+            release.set()
+        assert finished.wait(5)
+    assert sent[0]["type"] == "websocket.accept"
+    if queued == 9:
+        assert sent[-1]["type"] == "websocket.close" and sent[-1]["code"] == 1013
+    assert all(json.loads(f["text"])["type"] == "progress" for f in sent if f["type"] == "websocket.send")
+    assert len(model.prompts) == 1
     assert not saved
     assert len(model.summaries) == int(interrupt_summary)
 
