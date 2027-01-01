@@ -58,6 +58,11 @@ class CitationValidationResult:
 LOW_CONFIDENCE_THRESHOLD = 0.7
 
 
+def valid_confidence(value: object) -> bool:
+    """Confidence is a probability, including the two endpoints."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= 1
+
+
 def validate_source_id(
     source_id: str | None,
     sources: dict[str, CitationSource] | None,
@@ -65,7 +70,7 @@ def validate_source_id(
     confidence_threshold: float = LOW_CONFIDENCE_THRESHOLD,
 ) -> CitationValidationResult:
     """校验医学事实的来源 ID，避免缺失、无效或低置信来源被伪造成引用。"""
-    if not source_id:
+    if not isinstance(source_id, str) or not source_id.strip():
         return CitationValidationResult(
             source_id=None,
             status="error",
@@ -80,12 +85,17 @@ def validate_source_id(
             message=f"Unknown source_id '{source_id}'; citation was not generated.",
         )
 
-    if not source.valid:
+    if (
+        source.valid is not True
+        or source.source_id != source_id
+        or not valid_confidence(source.confidence)
+        or (isinstance(source.reference, str) and not source.reference.strip())
+    ):
         return CitationValidationResult(
             source_id=source_id,
             status="error",
             message=f"Invalid source_id '{source_id}'; citation was not generated.",
-            confidence=source.confidence,
+            confidence=source.confidence if valid_confidence(source.confidence) else None,
         )
 
     if source.confidence < confidence_threshold:

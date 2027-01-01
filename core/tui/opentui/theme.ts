@@ -1,11 +1,22 @@
+// High-contrast version of the desktop palette. Meaningful state is also
+// carried by the nav marker and text, so monochrome terminals remain usable.
 export const THEME = Object.freeze({
-  background: "#0b0d10",
-  surface: "#11151a",
-  surfaceRaised: "#171c22",
-  border: "#27303a",
-  text: "#f3f5f7",
-  muted: "#98a2ad",
-  accent: "#7ce3c1",
-  hover: "#20342f",
-  warning: "#f2c66d",
+  background: "#101717",
+  surface: "#182222",
+  surfaceRaised: "#21433c",
+  border: "#425e59",
+  text: "#ecf4f1",
+  muted: "#a7beb9",
+  accent: "#7ad7be",
+  hover: "#2a514a",
+  warning: "#ffcb88",
+})
+
+export const EDITOR_COLORS = Object.freeze({
+  textColor: THEME.text,
+  backgroundColor: THEME.surface,
+  focusedTextColor: THEME.text,
+  focusedBackgroundColor: THEME.surfaceRaised,
+  placeholderColor: THEME.muted,
+  cursorColor: THEME.accent,
 })

@@ -4,8 +4,7 @@ from pathlib import Path
 
 import pytest
 
-fastapi = pytest.importorskip("fastapi")
-from fastapi.testclient import TestClient  # noqa: E402
+TestClient = pytest.importorskip("fastapi.testclient").TestClient
 
 
 @pytest.fixture
@@ -53,10 +52,20 @@ def test_tool_prepare_validates_parameters_without_executing_scripts(client, tmp
     for invalid in ({"seed": False}, {"n_neighbors": 1}, {"tool_kind": "other"}, []):
         rejected = client.post(prepare, json={**params, "parameters": invalid})
         assert rejected.status_code == 422 and rejected.json()["error"]["code"] == "tool_error"
+    for filename, options in (
+        ("map.png", {"n_components": 1}), ("map.csv", {}),
+        ("map.json", {"n_neighbors": 20}), ("map.json", {"n_components": 19}),
+    ):
+        invalid_plan = {**params, "output_path": filename, "parameters": options}
+        rejected = client.post(prepare, json=invalid_plan)
+        assert rejected.status_code == 422 and rejected.json()["error"]["code"] == "tool_error"
+    custom = {**params, "input_path": "larger.csv", "parameters": {"n_components": 1, "n_neighbors": 20}}
+    assert client.post(prepare, json=custom).status_code == 200
 
 
 def test_web_and_terminal_use_the_same_audited_cluster_preview(client, tmp_path, monkeypatch):
     import json
+
     from core.tui import service_bridge
 
     base = "/api/v1/workspaces/demo/tools"
@@ -331,7 +340,10 @@ def test_frontend_reloads_selected_workspace_pages_and_syncs_permission_mode():
     assert "if (wsId) loadPapers(wsId);" in app_js
     assert "if (wsId) loadExperiences(wsId);" in app_js
     assert "if (wsId) loadTools(wsId);" in app_js
-    assert "if (modeSelect && data.mode) modeSelect.value = data.mode;" in app_js
+    # A delayed response must not replace a pending change to the selected mode.
+    assert "if (modeSelect && data.mode && !permissionDraft) modeSelect.value = data.mode;" in app_js
+    assert "permissionDraft = true;" in app_js
+    assert 'if (byId("permission-mode-select").value === mode) permissionDraft = false;' in app_js
 
 
 def test_frontend_keeps_function_buttons_visible_and_readable():

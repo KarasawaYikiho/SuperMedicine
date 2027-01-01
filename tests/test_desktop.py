@@ -109,13 +109,12 @@ def test_gui_entry_self_test_can_write_a_report(tmp_path):
     assert json.loads(report_path.read_text(encoding="utf-8"))["ok"] is True
 
 
-def test_desktop_extra_and_gui_builder_install_desktop_and_web_extras():
+def test_desktop_extra_and_gui_builder_install_desktop_and_web_extras(read_pyproject):
     root = Path(__file__).resolve().parents[1]
-    pyproject = root.joinpath("pyproject.toml").read_text(encoding="utf-8")
+    extras = read_pyproject["project"]["optional-dependencies"]
     builder = root.joinpath("scripts/ci/build_gui_exe.py").read_text(encoding="utf-8")
-    assert "desktop = [" in pyproject
-    assert '"pywebview' in pyproject
-    assert '"websockets>=12,<16"' in pyproject
+    assert any(dep.startswith("pywebview==") for dep in extras["desktop"])
+    assert any(dep.startswith("websockets>=") for dep in extras["web"])
     assert ".[desktop,web]" in builder
     assert '"websockets"' in builder
 

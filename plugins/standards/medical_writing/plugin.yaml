@@ -16,7 +16,7 @@ provides:
     description: "STARD 2015 诊断准确性研究报告规范"
 
 references:
-  - path: references/consort-checklist.md
-  - path: references/stard-checklist.md
-  - path: references/prisma-checklist.md
-  - path: references/strobe-checklist.md
+  - path: docs/references/standards/consort-checklist.md
+  - path: docs/references/standards/stard-checklist.md
+  - path: docs/references/standards/prisma-checklist.md
+  - path: docs/references/standards/strobe-checklist.md

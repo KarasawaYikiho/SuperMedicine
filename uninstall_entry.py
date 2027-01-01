@@ -30,6 +30,7 @@ logger = logging.getLogger(__name__)
 PROJECT_MARKER = "supermedicine"
 INSTALL_RECORD = ".supermedicine/install-record.json"
 INSTALL_MANIFEST = "install.json"
+FILE_ONLY_KEYS = ("payload_files", "binaries", "binary_paths", "shortcuts", "shortcut_paths")
 PURGE_MARKER = "purge supermedicine"
 # Protect legacy installations too, even with missing or incomplete records.
 USER_DATA_ROOTS = (".supermedicine", "workspaces")
@@ -123,7 +124,17 @@ def _load_install_record(project_dir: Path) -> dict[str, Any]:
             _safe_display(record_path, project_dir),
         )
         return {}
-    return loaded if isinstance(loaded, dict) else {}
+    if not isinstance(loaded, dict):
+        return {}
+    if (loaded.get("name", PROJECT_MARKER) != PROJECT_MARKER
+            or loaded.get("install_dir", str(project_dir)) != str(project_dir)):
+        logger.warning("Ignoring an install record for a different installation")
+        # Preserve custom user data declarations, but grant no deletion rights.
+        preserved = list(_iter_user_data_paths(loaded))
+        if isinstance(loaded.get("artifacts"), dict):
+            preserved.extend(_iter_user_data_paths(loaded["artifacts"]))
+        return {"artifacts": {"user_data_paths": preserved}}
+    return loaded
 
 
 def _load_install_manifest(project_dir: Path) -> dict[str, Any]:
@@ -345,13 +356,13 @@ def collect_removal_candidates(
 
     if components is None:
         artifact_keys = tuple(
-            key for key in INSTALL_RECORD_PATH_KEYS if key != "payload_files"
+            key for key in INSTALL_RECORD_PATH_KEYS if key not in FILE_ONLY_KEYS
         )
         for source, keys, reason in (
             (record, artifact_keys, "recorded-installer-created"),
             (
                 uninstall_manifest,
-                INSTALL_RECORD_PATH_KEYS,
+                artifact_keys,
                 "manifest-uninstall-artifact",
             ),
         ):
@@ -362,7 +373,11 @@ def collect_removal_candidates(
                     )
                 )
 
-    for raw_path in _payload_paths(project_dir, record, manifest, components, skipped):
+    file_inventory = list(_payload_paths(project_dir, record, manifest, components, skipped))
+    if components is None:
+        file_inventory.extend(_iter_recorded_paths(record, FILE_ONLY_KEYS[1:]))
+        file_inventory.extend(_iter_recorded_paths(uninstall_manifest, FILE_ONLY_KEYS))
+    for raw_path in file_inventory:
         path = _resolve_candidate(project_dir, raw_path)
         if path.is_dir():
             skipped.append(f"payload-not-file:{path}")
@@ -384,6 +399,10 @@ def collect_removal_candidates(
 
     def consider(candidate: RemovalCandidate) -> None:
         resolved = candidate.path.resolve()
+        lexical = Path(os.path.abspath(candidate.path))
+        if lexical.is_relative_to(project_dir) and resolved != lexical:
+            skipped.append(f"linked-path:{lexical}")
+            return
         if not resolved.is_relative_to(project_dir):
             skipped.append(f"outside-project:{resolved}")
             return
@@ -621,7 +640,7 @@ def _retire_payload_paths(
     for source in (record, record.get("artifacts")):
         if not isinstance(source, dict):
             continue
-        for key in ("payload_files", "binaries"):
+        for key in FILE_ONLY_KEYS:
             prior = source.get(key)
             if not isinstance(prior, list):
                 continue
@@ -662,6 +681,8 @@ def uninstall(
     preserve_user_data: bool = True,
     components: Iterable[str] | None = None,
 ) -> dict[str, Any]:
+    if not all(type(flag) is bool for flag in (dry_run, force, yes, preserve_user_data)):
+        raise TypeError("Uninstall flags must be explicit booleans")
     project_dir = project_dir.resolve()
     logger.info(
         "Uninstall stage=collect project_dir=%s dry_run=%s force=%s preserve_user_data=%s",
@@ -735,6 +756,12 @@ def uninstall(
 
     removed: list[str] = []
     residuals: list[Residual] = []
+    for reason in skipped:
+        if reason.startswith(("payload-not-file:", "linked-path:")):
+            residuals.append(Residual(
+                "file", reason.split(":", 1)[1], "Installation path was replaced",
+                "Check the installation entry and preserve unrelated files before retrying.",
+            ))
     planned: list[dict[str, str]] = []
     prunable: dict[Path, Path] = {}
     for candidate in existing:

@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from permission.audit import AuditLogger
-from permission.access_mode import AccessModePolicy, FileAccessOperation
+from permission.access_mode import AccessModePolicy, FileAccessOperation, normalize_file_operation
 from permission.engine import PermissionEngine
 from permission.policy import PermissionResult
 
@@ -90,6 +90,13 @@ def authorize_dangerous_operation(
 
     reject_sensitive_content(content)
 
+    if file_operation is not None:
+        file_operation = normalize_file_operation(file_operation)
+        if file_operation == FileAccessOperation.DELETE:
+            destructive = True
+        if destructive and file_operation == FileAccessOperation.READ:
+            raise DangerousOperationDenied("A destructive operation cannot request read-only access")
+
     if access_policy is None:
         resolved_path = (
             validate_destructive_path(path, project_root)
@@ -127,12 +134,14 @@ def authorize_dangerous_operation(
     permission_context = dict(context or {})
     permission_context.setdefault("operation", operation)
     if access_policy is not None:
-        permission_context.setdefault("access_mode", access_policy.mode.value)
-        permission_context.setdefault("explicit_authorization", explicit_authorization)
-        permission_context.setdefault(
-            "risk_notice_acknowledged", risk_notice_acknowledged
+        # Supplemental metadata may raise the risk, never supply consent or
+        # downgrade the operation the access policy actually checked.
+        permission_context["access_mode"] = access_policy.mode.value
+        permission_context["explicit_authorization"] = explicit_authorization
+        permission_context["risk_notice_acknowledged"] = risk_notice_acknowledged
+        permission_context["high_risk_operation"] = (
+            destructive or bool(permission_context.get("high_risk_operation"))
         )
-        permission_context.setdefault("high_risk_operation", destructive)
 
     permission_result = permission_engine.check(
         agent_id,

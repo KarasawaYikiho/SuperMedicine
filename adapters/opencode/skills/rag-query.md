@@ -34,6 +34,6 @@ results = provider.query("sample", top_k=1)
 assert results["items"]
 ```
 
-Preserve source IDs and page numbers where available. Never report an empty result as supporting evidence. Use the permission-checked application path for any external lookup.
+Keep source IDs and page numbers with each excerpt. Report an empty search explicitly. Use the permission-checked application path for external lookups.
 
-Human review is required. Use only configured OpenAI-compatible, Anthropic-compatible or OpenRouter metadata; show secrets as `<redacted>`. Without a runtime bridge, report degraded dispatch.
+Use configured OpenAI-compatible, Anthropic-compatible or OpenRouter settings. Mask secrets as `<redacted>`. If the runtime bridge is missing, report that dispatch is unavailable.

@@ -3,6 +3,191 @@ import { createTestRenderer } from "@opentui/core/testing"
 import { mountShell } from "../main.ts"
 import { createUiWorkflow, importNotice } from "../workflow.ts"
 
+test("command palette, help, navigation and maximize preserve focus and restore the saved view", async () => {
+  const { renderer, mockInput, renderOnce, captureCharFrame, resize } = await createTestRenderer({ width: 100, height: 30 })
+  let saved = "paper"
+  const workflow = createUiWorkflow(async payload => {
+    if (payload.operation === "catalog") return { ok: true, data: {
+      pages: {}, runtime_state: { current_view: saved, last_workspace_id: "audit" }, current_provider: "local",
+    } }
+    expect(payload).toEqual({ operation: "state", action: "set", key: "current_view", value: payload.value })
+    saved = payload.value
+    return { ok: true }
+  })
+  try {
+    await workflow.refreshCatalog()
+    const shell = mountShell(renderer, { ...workflow, onRouteChange: workflow.saveRoute })
+    await renderOnce()
+    expect(shell.state.currentRoute).toBe("paper")
+    expect(captureCharFrame()).toContain("工作区: audit")
+    expect(captureCharFrame()).toContain("LLM: local")
+    await mockInput.typeText("mf?12")
+    mockInput.pressKey("k", { ctrl: true })
+    await renderOnce()
+    expect(renderer.currentFocusedRenderable?.id).toBe("command-search")
+    await mockInput.typeText("dashboard")
+    await renderOnce()
+    expect(captureCharFrame()).toContain("状态看板")
+    mockInput.pressEnter()
+    await renderOnce()
+    expect(shell.state.currentRoute).toBe("dashboard")
+    await shell.savePending()
+    expect(saved).toBe("dashboard")
+    mockInput.pressKey("?")
+    await renderOnce()
+    expect(captureCharFrame()).toContain("快捷键帮助")
+    await mockInput.pressKeys(["ESCAPE"], 75)
+    expect(shell.overlayOpen()).toBe(false)
+    mockInput.pressKey("m")
+    expect(shell.state.menuOpen).toBe(true)
+    expect(renderer.currentFocusedRenderable?.id).toBe("nav-dashboard")
+    mockInput.pressArrow("down")
+    expect(renderer.currentFocusedRenderable?.id).toBe("nav-workspace")
+    await mockInput.pressKeys(["ESCAPE"], 75)
+    mockInput.pressKey("f")
+    await renderOnce()
+    expect(shell.state.maximized).toBe(true)
+    expect(renderer.root.findDescendantById("main-area").width).toBe(100)
+    expect(renderer.root.findDescendantById("main-area").height).toBe(30)
+    resize(60, 20)
+    await renderOnce()
+    expect(renderer.root.findDescendantById("main-area").height).toBe(20)
+    await mockInput.pressKeys(["ESCAPE"], 75)
+    await renderOnce()
+    expect(shell.state.maximized).toBe(false)
+    expect(renderer.root.findDescendantById("top-bar").visible).toBe(true)
+    mockInput.pressKey("1")
+    await renderOnce()
+    expect(shell.state.currentRoute).toBe("chat")
+    await mockInput.typeText("draft")
+    mockInput.pressKey("k", { ctrl: true })
+    await mockInput.pressKeys(["ESCAPE"], 75)
+    expect(renderer.currentFocusedRenderable?.id).toBe("prompt-input")
+    expect(renderer.currentFocusedRenderable.value).toBe("draft")
+    await shell.savePending()
+    expect(saved).toBe("chat")
+  } finally {
+    renderer.destroy()
+  }
+})
+
+test("a cancelled stream discards the partial text, keeps the question and ignores late chunks", async () => {
+  const { renderer, mockInput, renderOnce, captureCharFrame } = await createTestRenderer({ width: 100, height: 30 })
+  let late
+  try {
+    mountShell(renderer, {
+      onSubmit(route, value, signal, onChunk) {
+        late = onChunk
+        onChunk("unfinished text\n")
+        return new Promise((_, reject) => signal.addEventListener("abort", () => reject({ code: "cancelled" })))
+      },
+    })
+    await renderOnce()
+    await mockInput.typeText("question")
+    mockInput.pressEnter()
+    await renderOnce()
+    expect(captureCharFrame()).toContain("unfinished text")
+    expect(captureCharFrame()).toContain("尚未完成")
+    await mockInput.pressKeys(["ESCAPE"], 75)
+    late("late chunk")
+    await renderOnce()
+    const frame = captureCharFrame()
+    expect(frame).not.toContain("unfinished text")
+    expect(frame).not.toContain("late chunk")
+    expect(frame).toContain("已取消")
+    expect(renderer.root.findDescendantById("prompt-input").value).toBe("question")
+  } finally {
+    renderer.destroy()
+  }
+})
+
+test("chat can retry before a cancelled bridge call finishes without losing the new preview", async () => {
+  const { renderer, mockInput, renderOnce, captureCharFrame } = await createTestRenderer({ width: 100, height: 30 })
+  const calls = []
+  try {
+    mountShell(renderer, {
+      onSubmit(route, question, signal, chunk) {
+        return new Promise(resolve => calls.push({ resolve, signal, chunk }))
+      },
+    })
+    await renderOnce()
+    const input = renderer.root.findDescendantById("prompt-input")
+    input.value = "old question"
+    input.submit()
+    await mockInput.pressKeys(["ESCAPE"], 75)
+    expect(calls[0].signal.aborted).toBe(true)
+    input.value = "new question"
+    input.submit()
+    expect(calls).toHaveLength(2)
+    calls[1].chunk("new preview")
+    calls[0].resolve("old answer")
+    await Bun.sleep(0)
+    await renderOnce()
+    expect(captureCharFrame()).toContain("new preview")
+    expect(captureCharFrame()).not.toContain("old answer")
+    calls[1].resolve("new answer")
+    await Bun.sleep(0)
+    await renderOnce()
+    expect(captureCharFrame()).toContain("new answer")
+    expect(input.value).toBe("")
+  } finally {
+    renderer.destroy()
+  }
+})
+
+test("a cancelled catalog read cannot secretly rebind the following question", async () => {
+  const controller = new AbortController()
+  const targets = []
+  let finishRead
+  let second = false
+  const catalog = workspace => ({ ok: true, data: { pages: {}, runtime_state: { last_workspace_id: workspace } } })
+  const workflow = createUiWorkflow(async payload => {
+    if (payload.operation === "catalog") {
+      if (!second) return catalog("visible")
+      return new Promise(resolve => { finishRead = () => resolve(catalog("other")) })
+    }
+    targets.push(payload.workspace_id)
+    return { ok: true, data: { message: "answer" } }
+  })
+  await workflow.refreshCatalog()
+  second = true
+  const request = workflow.onSubmit("chat", "question", controller.signal)
+  await Bun.sleep(0)
+  controller.abort()
+  finishRead()
+  await request
+  expect(workflow.context.workspace).toBe("visible")
+  second = false
+  await workflow.onSubmit("chat", "next")
+  expect(targets).toEqual(["visible", "visible"])
+})
+
+test("a workspace changed in the same page's refresh cannot inherit a new note draft", async () => {
+  const { renderer, renderOnce } = await createTestRenderer({ width: 100, height: 30 })
+  const context = { workspace: "first" }
+  let finishWrite
+  try {
+    const shell = mountShell(renderer, {
+      context,
+      onAction: () => new Promise(resolve => { finishWrite = resolve }),
+    })
+    shell.activateRoute("experience")
+    await renderOnce()
+    const field = renderer.root.findDescendantById("page-field-experience")
+    field.value = "pending"
+    field.submit()
+    field.value = "next private draft"
+    context.workspace = "other"
+    finishWrite({ refreshed: true, message: "saved" })
+    await Bun.sleep(0)
+    await renderOnce()
+    expect(shell.state.workspaceName).toBe("other")
+    expect(renderer.root.findDescendantById("page-field-experience").value).toBe("")
+  } finally {
+    renderer.destroy()
+  }
+})
+
 test("a failed or empty result preserves the question; the next reply scrolls to its final source", async () => {
   const { renderer, mockInput, renderOnce, captureCharFrame } = await createTestRenderer({ width: 80, height: 24 })
   const replies = [
@@ -72,6 +257,56 @@ test("chat keeps the question across navigation and delivers to the current view
   }
 })
 
+test("requests carry the visible workspace and a late selection retires the previous composer", async () => {
+  const { renderer, mockInput, renderOnce, captureCharFrame } = await createTestRenderer({ width: 110, height: 30 })
+  let workspace = "first"
+  let finishSelection
+  const calls = []
+  const workflow = createUiWorkflow(async payload => {
+    if (payload.operation === "catalog") return {
+      ok: true, data: { pages: {}, runtime_state: { last_workspace_id: workspace } },
+    }
+    calls.push(payload)
+    if (payload.route === "workspace") return new Promise(resolve => {
+      finishSelection = () => { workspace = "next"; resolve({ ok: true }) }
+    })
+    return { ok: true, data: { message: "first answer" } }
+  })
+  try {
+    await workflow.refreshCatalog()
+    const shell = mountShell(renderer, workflow)
+    await renderOnce()
+    await mockInput.typeText("question")
+    mockInput.pressEnter()
+    await Bun.sleep(0)
+    await renderOnce()
+    expect(calls[0].workspace_id).toBe("first")
+    expect(captureCharFrame()).toContain("first answer")
+    await mockInput.typeText("first draft")
+    shell.activateRoute("workspace")
+    await renderOnce()
+    await mockInput.typeText("next")
+    mockInput.pressEnter()
+    shell.activateRoute("chat")
+    await renderOnce()
+    expect(renderer.root.findDescendantById("prompt-input").value).toBe("first draft")
+    finishSelection()
+    await Bun.sleep(0)
+    await renderOnce()
+    expect(shell.state.workspaceName).toBe("next")
+    expect(renderer.root.findDescendantById("prompt-input").value).toBe("")
+    expect(captureCharFrame()).not.toContain("first answer")
+    shell.activateRoute("experience")
+    await renderOnce()
+    await mockInput.typeText("next note")
+    mockInput.pressEnter()
+    await Bun.sleep(0)
+    expect(calls.at(-1).workspace_id).toBe("next")
+  } finally {
+    renderer.destroy()
+  }
+})
+
 test("search shows selectable remote candidates and refreshes the visible local list only after import", async () => {
   const { renderer, mockInput, renderOnce, captureCharFrame } = await createTestRenderer({ width: 110, height: 31 })
   const requests = []
@@ -92,7 +327,7 @@ test("search shows selectable remote candidates and refreshes the visible local 
     mockInput.pressEnter()
     await Bun.sleep(0)
     await renderOnce()
-    expect(requests).toEqual([{ operation: "action", route: "paper", value: "search:crossref:study" }])
+    expect(requests).toEqual([{ operation: "action", route: "paper", value: "search:crossref:study", workspace_id: "" }])
     expect(captureCharFrame()).toContain("检索候选 A")
     mockInput.pressTab()
     expect(renderer.currentFocusedRenderable?.id).toBe("page-candidate-paper-0")
@@ -125,7 +360,7 @@ test("tool checks only accept dry-run acknowledgements, never commands", async (
   const result = await workflow.onAction("tool", input)
   expect(result.message).toContain("未执行")
   expect(result.message).not.toContain("private-path")
-  expect(calls).toEqual([{ operation: "action", route: "tool", value: input }])
+  expect(calls).toEqual([{ operation: "action", route: "tool", value: input, workspace_id: "" }])
   await expect(workflow.onAction("tool", input)).rejects.toThrow()
 })
 
@@ -158,7 +393,7 @@ test("filtered tool scans import the selected language/id, not its transient row
     await Bun.sleep(0)
     await renderOnce()
     expect(requests).toEqual([
-      { operation: "action", route: "tool", value: "r" },
+      { operation: "action", route: "tool", value: "r", workspace_id: "" },
       { operation: "activate", route: "tool", record: { workspace_id: "study", language: "r", id: "selected" } },
       { operation: "catalog" },
     ])

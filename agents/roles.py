@@ -352,10 +352,7 @@ class BetaAgent(BaseAgent):
             {
                 "check": "medical_boundary",
                 "severity": "blocking",
-                "message": (
-                    f"Content contains medical advice marker '{marker}'. "
-                    "SuperMedicine provides research support only and must not produce clinical decisions."
-                ),
+                "message": f"Review flagged clinical advice: '{marker}'.",
             }
             for marker in self._MEDICAL_ADVICE_MARKERS
             if marker in text.lower()
@@ -426,7 +423,12 @@ class GammaAgent(BaseAgent):
         ).strip()
 
         requirements: list[dict[str, Any]] = task.get("requirements", [])
-        analysis: dict[str, Any] = task.get("analysis", {})
+        analysis: dict[str, Any] = dict(task.get("analysis") or {})
+        # Alpha publishes these alongside analysis. Standalone callers can
+        # still supply the original nested form without it being mutated.
+        for key in ("complexity", "recommendations"):
+            if key in task:
+                analysis[key] = task[key]
         context: dict[str, Any] = task.get("context", {})
         output_format = task.get("format", "markdown")
 

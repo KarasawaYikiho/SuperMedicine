@@ -121,6 +121,7 @@ def _check_release(
         or release.get("id") != release_id
         or release.get("tag_name") != tag
         or release.get("draft") is not draft
+        or release.get("prerelease") is not False
         or not isinstance(release.get("assets"), list)
     ):
         raise ValueError("release identity or draft state mismatch")
@@ -184,6 +185,7 @@ def publish(
                 "tag_name": tag,
                 "target_commitish": sha,
                 "draft": True,
+                "prerelease": False,
                 "name": title,
                 "body": body,
             },

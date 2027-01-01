@@ -21,10 +21,7 @@ def assert_prototype_contract(result, action):
     assert result["metadata"]["requires_human_review"] is True
     assert result["metadata"]["contract"]["stage"] == "prototype-interface-tests-only"
     assert result["metadata"]["contract"]["actions"][action]["prototype"] is True
-    assert (
-        "no production-grade or clinical-grade"
-        in result["metadata"]["statistics_boundary"]
-    )
+    assert "observation pairing" in result["metadata"]["statistics_boundary"]
 
 
 class TestDescriptive:
@@ -104,10 +101,7 @@ class TestPythonStatsContract:
         assert result["status"] == "plugin_error"
         assert result["output"] is None
         assert "Unsupported python-stats action" in result["error"]
-        assert (
-            "not production/clinical medical advice"
-            in result["metadata"]["medical_boundary"]
-        )
+        assert "sample sizes" in result["metadata"]["medical_boundary"]
 
 
 def test_missing_data_never_uses_demo_without_explicit_opt_in():

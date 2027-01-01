@@ -12,7 +12,7 @@
 | --- | --- |
 | Knowledge generation | Search locally first. In a scoped library with no matching evidence, report insufficiency. |
 | Deterministic plugin or control | Record why retrieval was skipped. Missing sources and skipped retrieval are different states. |
-| Explicit collaboration | Delta coordinates Alpha analysis, Beta review and Gamma writing within the same lifecycle. Checkpoints support recovery; roles do not imply independent models. |
+| Explicit collaboration | Delta coordinates Alpha analysis, Beta review and Gamma writing. Roles can share a model. Checkpoints support recovery. |
 
 Single-agent execution is the default. An external search failure may allow a marked local fallback; corrupt required local storage must not be treated as an empty library.
 

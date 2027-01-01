@@ -58,9 +58,13 @@ def verify_bearer_header(header: str | None, expected_token: str) -> bool:
 
 def verify_token(supplied_token: str, expected_token: str) -> bool:
     """Compare a protocol-level token without leaking timing information."""
-    return hmac.compare_digest(
-        supplied_token.encode("utf-8"), expected_token.encode("utf-8")
-    )
+    try:
+        return hmac.compare_digest(
+            supplied_token.encode("utf-8"), expected_token.encode("utf-8")
+        )
+    except UnicodeEncodeError:
+        # JSON can represent a lone surrogate even on a UTF-8 connection.
+        return False
 
 
 def validate_artifact_id(artifact_id: str) -> None:

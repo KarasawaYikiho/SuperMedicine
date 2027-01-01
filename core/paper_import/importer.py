@@ -21,6 +21,7 @@ from core.paper_import.contracts import (
     UnsupportedPaperFormatError,
 )
 from core.path_safety import validate_path_in_project_root
+from core.paper_import.reader import PaperPage, StaleWorkspaceError, legacy_pages, page_text, readable_text
 from core.secure_files import read_snapshot
 from core.serialization import json_ready
 from core.time_utils import utc_now_datetime
@@ -246,6 +247,8 @@ class PaperImporter:
         import_status, import_warnings = self._index_paper(
             workspace, paper, source_bytes=source_bytes
         )
+        if paper.pages is not None:
+            self._write_metadata(paths.metadata, paper)
         log_record = {
             "event": "paper_imported",
             "imported_at": now,
@@ -322,6 +325,7 @@ class PaperImporter:
                 from pypdf import PdfReader
 
                 reader = PdfReader(BytesIO(source_bytes))
+                paper.pages = len(reader.pages)
                 page_texts = [
                     (number, page.extract_text() or "")
                     for number, page in enumerate(reader.pages, start=1)
@@ -333,8 +337,11 @@ class PaperImporter:
                 if empty_pages:
                     warnings.append(f"partial_text: {len(empty_pages)} PDF page(s) had no extractable text")
             else:
-                text = source_bytes.decode("utf-8-sig")
+                text = readable_text(source_bytes)
+                paper.pages = int(bool(text.strip()))
                 if not text.strip():
+                    if source_bytes.strip():
+                        return "not_indexed", []
                     return "imported_with_index_error", ["rag_index_failed: document contains no text"]
             RAGService.index_workspace_document(
                 workspace.path,
@@ -355,6 +362,38 @@ class PaperImporter:
             return "imported_with_index_error", ["rag_index_failed: retry paper indexing"]
 
     import_paper = import_file
+
+    def page_count(self, workspace_id: str, paper: PaperMetadata) -> int:
+        if paper.format not in {".pdf", ".md", ".txt"}:
+            return int(paper.format in SUPPORTED_PAPER_EXTENSIONS)
+        if type(paper.pages) is int and paper.pages >= 0:
+            return paper.pages
+        try:
+            original = self._original(self.workspace_manager.get_workspace(workspace_id), paper)
+            info = original.stat()
+            return legacy_pages(original, str(paper.id), info.st_mtime_ns, info.st_size)
+        except (OSError, ValueError, MissingPaperSourceError, UnsupportedPaperFormatError):
+            return 0
+
+    def read_page(
+        self, workspace_id: str, paper_id: str, page: int, *, instance: str | None = None
+    ) -> PaperPage:
+        workspace = self.workspace_manager.get_workspace(workspace_id)
+        if instance is not None and instance != workspace.metadata.instance_id:
+            raise StaleWorkspaceError("工作区已更换，请重新打开论文。")
+        if workspace.path != self.workspace_manager.workspace_anchor(workspace_id):
+            raise MissingPaperSourceError("工作区位置无效。")
+        paper = self.get_paper(workspace_id, paper_id)
+        if paper.id != paper_id:
+            raise MissingPaperSourceError("论文标识无效。")
+        original = self._original(workspace, paper)
+        text, pages = page_text(original, paper_id, page)
+        if self.workspace_manager.load_metadata(workspace_id).instance_id != workspace.metadata.instance_id:
+            raise StaleWorkspaceError("工作区已更换，请重新打开论文。")
+        return PaperPage(
+            workspace_id, workspace.metadata.instance_id, paper_id, paper.title or "未命名论文",
+            page, pages, text,
+        )
 
     def list_papers(self, workspace_id: str) -> list[PaperMetadata]:
         """Return all persisted paper metadata for an existing workspace."""
@@ -552,6 +591,7 @@ class PaperImporter:
             pmid=data.get("pmid"),
             notes=data.get("notes", ""),
             tags=list(data.get("tags") or []),
+            pages=data.get("pages"),
         )
 
     def _write_metadata(self, metadata_path: Path, metadata: PaperMetadata) -> None:

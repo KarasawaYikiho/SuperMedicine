@@ -104,7 +104,7 @@ class AccessModePolicy:
     ) -> None:
         self.project_root = Path(project_root).expanduser().resolve()
         self.mode = normalize_access_mode(mode)
-        self.full_mode_confirmed = full_mode_confirmed
+        self.full_mode_confirmed = full_mode_confirmed is True
         if self.mode == AccessMode.FULL and not self.full_mode_confirmed:
             raise FullAccessConfirmationRequired(
                 "Full file access mode requires explicit user/system confirmation."
@@ -186,7 +186,7 @@ class AccessModePolicy:
         """Switch runtime mode without restarting the process."""
 
         next_mode = normalize_access_mode(mode)
-        if next_mode == AccessMode.FULL and not explicit_confirmation:
+        if next_mode == AccessMode.FULL and explicit_confirmation is not True:
             raise FullAccessConfirmationRequired(
                 "Switching to full file access mode requires explicit confirmation."
             )

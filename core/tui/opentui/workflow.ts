@@ -64,31 +64,40 @@ function searchCandidates(response) {
 export function createUiWorkflow(callUi) {
   const pageFixtures = {}
   const pageNotices = {}
-  const context = { workspace: "", provider: "" }
+  const context = { workspace: "", provider: "", currentView: "chat" }
   let refreshSerial = 0
+  let workspaceId = ""
 
-  async function request(payload, signal?) {
-    const response = await callUi(payload, signal)
+  async function request(payload, signal?, onChunk?) {
+    // Each bridge worker reads the shared last selection. Bind actions to
+    // the catalog shown in this terminal, including an explicit global chat.
+    if ((payload.operation === "submit" && payload.route === "chat") ||
+        (payload.operation === "action" && ["paper", "experience", "tool", "dialog"].includes(payload.route))) {
+      payload.workspace_id = workspaceId
+    }
+    const response = await callUi(payload, signal, onChunk)
     if (response?.ok !== true) throw new BridgeError(response?.error?.code || "operation_failed", "操作未完成")
     return response
   }
 
-  async function refreshCatalog() {
+  async function refreshCatalog(signal?) {
     const serial = ++refreshSerial
     const { data } = await request({ operation: "catalog" })
     if (!data?.pages || typeof data.pages !== "object" || Array.isArray(data.pages)) throw invalidResponse()
-    if (serial !== refreshSerial) return
+    if (serial !== refreshSerial || signal?.aborted) return
     for (const key of Object.keys(pageFixtures)) delete pageFixtures[key]
     for (const key of Object.keys(pageNotices)) delete pageNotices[key]
     Object.assign(pageFixtures, data.pages)
     Object.assign(pageNotices, data.notices || {})
-    context.workspace = safeUiText(data.runtime_state?.last_workspace_id, "")
+    workspaceId = data.runtime_state?.last_workspace_id || ""
+    context.workspace = safeUiText(workspaceId, "")
     context.provider = safeUiText(data.current_provider, "")
+    context.currentView = data.runtime_state?.current_view || "chat"
   }
 
-  async function afterAction(route, message) {
+  async function afterAction(route, message, signal?) {
     try {
-      await refreshCatalog()
+      await refreshCatalog(signal)
       if (pageNotices[route]) return { message: message + " 页面数据暂时无法读取。" }
       return { message, refreshed: true }
     } catch {
@@ -100,16 +109,20 @@ export function createUiWorkflow(callUi) {
 
   return {
     pageFixtures, pageNotices, context, refreshCatalog,
+    saveRoute(route) {
+      return request({ operation: "state", action: "set", key: "current_view", value: route })
+    },
     async onActivate(route, record) {
       const { data } = await request({ operation: "activate", route, record })
       if (route === "tool") return afterAction(route, toolNotice(data))
       return afterAction(route, route === "paper" ? importNotice(data) : "已更新。")
     },
-    async onSubmit(route, value, signal?) {
-      const { data } = await request({ operation: "submit", route, value }, signal)
+    async onSubmit(route, value, signal?, onChunk?) {
+      const { data } = await request({ operation: "submit", route, value }, signal, onChunk)
+      if (signal?.aborted) throw new BridgeError("cancelled", "已取消")
       const answer = safeAnswer(data?.message)
       if (!answer) throw invalidResponse()
-      return afterAction(route, answer)
+      return afterAction(route, answer, signal)
     },
     async onAction(route, input) {
       const value = input.trim()

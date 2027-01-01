@@ -15,6 +15,33 @@ from pathlib import Path
 
 DataItem = str | tuple[str, str]
 
+# Standalone executables cannot rely on an adjacent installer payload. Keep
+# the document allowlist in sync with install.json without bundling local notes.
+FIGURE_REFERENCES = tuple(
+    f"docs/references/figure/{name}.md"
+    for name in (
+        "chart_selection", "data_profiling", "journal_specs", "plot_recipes",
+        "publication_checklist", "visual_review", "viz_pitfalls",
+    )
+)
+APPLICATION_DATA_ITEMS = (
+    "core", "permission", "plugins", "agents", "adapters", "assets",
+    *FIGURE_REFERENCES,
+)
+APPLICATION_REQUIRED_FILES = (
+    "core/web/frontend/index.html",
+    "core/web/frontend/app.js",
+    "core/web/frontend/style.css",
+    "core/web/frontend/records.js",
+    "core/web/frontend/reader.js",
+    "core/web/frontend/reader.css",
+    "core/web/frontend/records.css",
+    "core/web/frontend/record-templates.json",
+    "permission/default_policy.yaml",
+    "assets/logo.ico",
+    *FIGURE_REFERENCES,
+)
+
 
 @dataclass(frozen=True)
 class PyInstallerTarget:
@@ -30,6 +57,7 @@ class PyInstallerTarget:
     collect_submodules: tuple[str, ...] = ()
     windowed: bool = True
     include_version_info: bool = True
+    required_files: tuple[str, ...] = ()
 
 
 def _separator() -> str:
@@ -84,6 +112,15 @@ def build_executable(root: Path, target: PyInstallerTarget) -> Path | None:
     if not entry.is_file():
         print(f"Error: entry script not found: {entry}", file=sys.stderr)
         raise SystemExit(1)
+    source_root = root.resolve()
+    if ("node_modules", "node_modules") in target.data_items:
+        from scripts.ci.check_opentui_dependencies import check_dependencies
+
+        check_dependencies(source_root)
+    for name in target.required_files:
+        resource = source_root / name
+        if not resource.is_file() or resource.resolve() != resource:
+            raise SystemExit(f"Missing or redirected runtime resource: {name}")
     required_modules = ("PyInstaller", *target.required_modules)
     missing_modules = [
         module
@@ -168,6 +205,7 @@ def build_application(root: Path) -> Path | None:
     if root_text not in sys.path:
         sys.path.insert(0, root_text)
     from cli.facade import _FORWARDED_COMMAND_GROUPS
+    from scripts.ci.check_opentui_dependencies import NOTICE_FILES
 
     forwarded_modules = tuple(_FORWARDED_COMMAND_GROUPS)
     return build_executable(
@@ -176,13 +214,12 @@ def build_application(root: Path) -> Path | None:
             entry_script="cli_entry.py",
             output_name="SuperMedicine",
             data_items=(
-                "core",
-                "permission",
-                "plugins",
-                "agents",
-                "adapters",
-                "assets",
-                ("node_modules", "node_modules"),
+                *APPLICATION_DATA_ITEMS, ("node_modules", "node_modules"),
+                "package.json", "package-lock.json", "LICENSE", "THIRD_PARTY_NOTICES.md",
+            ),
+            required_files=(
+                *APPLICATION_REQUIRED_FILES, *NOTICE_FILES,
+                "package.json", "package-lock.json", "LICENSE", "THIRD_PARTY_NOTICES.md",
             ),
             hidden_imports=(
                 "core",

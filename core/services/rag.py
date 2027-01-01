@@ -9,8 +9,10 @@ from tempfile import NamedTemporaryFile
 from typing import Any
 
 from core.config_center import DEFAULT_RAG_CONFIG, ConfigCenter
+from core.paper_import.reader import PaperPage, PaperQuestion
 from core.path_safety import validate_path_in_project_root
 from core.runtime_capabilities import RuntimeInvariantError
+from core.workspace import WorkspaceManager
 from permission.engine import PermissionEngine
 from plugins.rag.providers import LocalRAGProvider
 from plugins.rag.pubmed_provider import PubmedRAGProvider
@@ -21,6 +23,7 @@ class RAGContext:
     status: str
     sources: tuple[dict[str, Any], ...]
     errors: tuple[dict[str, Any], ...] = ()
+    reader_history: tuple[tuple[str, str], ...] | None = None
 
     def as_prompt_payload(self) -> dict[str, Any]:
         return {
@@ -211,6 +214,47 @@ class RAGService:
                     tuple(e for e in errors if isinstance(e, dict)) if isinstance(errors, list) else (),
                 )
         return RAGContext("used" if sources else "empty", tuple(sources))
+
+    def retrieve_paper(
+        self, workspace_path: Path, page: PaperPage, question: PaperQuestion
+    ) -> RAGContext:
+        """Retrieve a bounded passage anchored to the verified archive page."""
+        workspace = WorkspaceManager(self._project_root).get_workspace(page.workspace_id)
+        if (
+            workspace.path != workspace_path or workspace.metadata.instance_id != page.instance_id
+            or page.page != question.page or question.selection not in page.text
+        ):
+            raise RuntimeInvariantError("rag_page_changed", "Reopen the paper.", {})
+        try:
+            settings = self._config.validated_rag_config()
+            budget = min(settings["max_context_chars"], 12000)
+            LocalRAGProvider.validate_existing_index(self._storage_dir(workspace_path))
+        except (ValueError, TypeError, OSError, OverflowError) as exc:
+            raise RuntimeInvariantError("rag_page_unavailable", "Check retrieval settings and index.", {}) from exc
+        if not budget or len(question.selection) > budget or not page.text.strip():
+            raise RuntimeInvariantError("rag_page_unavailable", "No eligible passage.", {})
+        snippet = question.selection or page.text[:budget]
+        if not question.selection and len(page.text) > budget:
+            # A matching chunk is an anchor, never a source of additional text.
+            ranked = self.retrieve(question.message, workspace_path, local_only=True)
+            for hit in ranked.sources:
+                if hit.get("document_id") != page.paper_id or (hit.get("page") or 1) != page.page:
+                    continue
+                anchor = hit["snippet"].replace("\r\n", "\n").replace("\r", "\n")
+                position = page.text.find(anchor)
+                if position >= 0:
+                    start = max(0, min(position - (budget - len(anchor)) // 2, len(page.text) - budget))
+                    snippet = page.text[start:start + budget]
+                    break
+        if not snippet.strip():
+            raise RuntimeInvariantError("rag_page_unavailable", "No eligible passage.", {})
+        source = {
+            "paper_id": page.paper_id,
+            "page": page.page,
+            "title": page.title,
+            "snippet": snippet,
+        }
+        return RAGContext("used", (source,), reader_history=question.history)
 
     @staticmethod
     def index_workspace_document(

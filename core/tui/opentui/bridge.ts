@@ -109,7 +109,7 @@ export class BridgeClient {
     method: string,
     params: Record<string, unknown> = {},
     onEvent?: Pending["onEvent"],
-    timeoutMs = this.#requestTimeoutMs,
+    timeoutMs?: number,
   ): Promise<any> {
     return this.startRequest(method, params, onEvent, timeoutMs).promise
   }
@@ -118,13 +118,14 @@ export class BridgeClient {
     method: string,
     params: Record<string, unknown> = {},
     onEvent?: Pending["onEvent"],
-    timeoutMs = this.#requestTimeoutMs,
+    requestedTimeoutMs?: number,
   ): {
     id: string
     promise: Promise<any>
     cancel: () => void
   } {
     const id = randomUUID()
+    const timeoutMs = requestedTimeoutMs ?? this.#requestTimeoutMs
     const promise = new Promise((resolve, reject) => {
       if (!Number.isFinite(timeoutMs) || timeoutMs < 1) {
         reject(new BridgeError("invalid_request", "Bridge request timeout is invalid"))
@@ -134,7 +135,7 @@ export class BridgeClient {
         reject(new BridgeError("disconnected", "Python bridge is disconnected", true))
         return
       }
-      const timer = setTimeout(() => {
+      const expire = () => {
         const pending = this.#pending.get(id)
         if (!pending) return
         this.#pending.delete(id)
@@ -145,8 +146,26 @@ export class BridgeClient {
           // The timeout already rejects the request; disconnect cleanup owns the socket.
         }
         pending.reject(new BridgeError("client_timeout", "Bridge request timed out", true))
-      }, timeoutMs)
-      this.#pending.set(id, { resolve, reject, onEvent, timer })
+      }
+      const timer = setTimeout(expire, timeoutMs)
+      const pending: Pending = { resolve, reject, onEvent, timer }
+      if (method === "ui.request" && params.stream === true && params.route === "chat" &&
+          params.operation === "submit" && requestedTimeoutMs === undefined) {
+        // The worker reads the active provider at dispatch time. Accept one
+        // bounded deadline update without extending on ordinary progress.
+        pending.onEvent = (event, data: any) => {
+          if (event === "progress" && data?.kind === "chat_timeout" &&
+              Number.isSafeInteger(data.milliseconds) && data.milliseconds > timeoutMs &&
+              data.milliseconds <= 2_147_483_647) {
+            clearTimeout(pending.timer)
+            pending.timer = setTimeout(expire, data.milliseconds)
+            pending.onEvent = onEvent
+            return
+          }
+          onEvent?.(event, data)
+        }
+      }
+      this.#pending.set(id, pending)
       try {
         this.#write({ version: VERSION, id, type: "request", method, params, token: this.#token })
       } catch (error) {

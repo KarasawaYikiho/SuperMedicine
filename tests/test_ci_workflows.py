@@ -37,7 +37,7 @@ def test_workflow_set_has_stable_triggers_concurrency_and_timeouts() -> None:
     assert set(ci["on"]) == {"pull_request", "push", "workflow_dispatch"}
     assert "tags" not in ci["on"]["push"]
     assert set(release["on"]) == {"push", "workflow_dispatch", "workflow_run"}
-    assert release["on"]["push"]["tags"] == ["Beta*"]
+    assert release["on"]["push"]["tags"] == ["v[0-9]*", "Beta*"]
     assert release["on"]["workflow_run"] == {
         "workflows": ["CI"],
         "types": ["completed"],
@@ -71,6 +71,7 @@ def test_workflow_set_preserves_runtime_and_packaging_commands() -> None:
         "npm ci",
         "oven-sh/setup-bun",
         "npm run opentui:smoke",
+        "node tests/test_web_workspace_views.mjs",
         "_pyinstaller_builder.py application",
         "build_gui_exe.py",
         "build_installer_exe.py",
@@ -88,6 +89,9 @@ def test_publication_is_tag_only_and_uses_verified_artifact_by_id() -> None:
     guard = publish["if"]
     assert release["on"]["workflow_dispatch"]["inputs"]["dry_run"]["default"] == "true"
     assert "github.ref_type == 'tag'" in guard
+    assert "startsWith(github.ref, 'refs/tags/v')" in guard
+    assert "startsWith(github.ref, 'refs/tags/Beta')" in guard
+    assert "github.ref_name == needs.validate-tag.outputs.release_label" in guard
     assert "github.event_name == 'push' && github.event.created" in guard
     assert "!github.event.forced" in guard and "!github.event.deleted" in guard
     assert (
@@ -126,6 +130,9 @@ def test_publication_is_tag_only_and_uses_verified_artifact_by_id() -> None:
     assert source.count("--report release-artifacts/verification.json") == 2
     assert "python scripts/ci/publish_release.py" in source
     assert "python scripts/ci/verify_release_artifacts.py" in source
+    preview = jobs["validate-tag"]["steps"][-1]
+    assert preview["env"]["TAG"] == "${{ steps.validate.outputs.release_label }}"
+    assert "generate_release_notes.py" in preview["run"] and "--dry-run" in preview["run"]
 
 
 def test_release_builds_the_exact_successful_ci_source_commit() -> None:

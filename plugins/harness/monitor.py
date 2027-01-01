@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 import json
+import sys
 from json import JSONDecodeError
 from datetime import datetime, timezone
 from pathlib import Path
@@ -18,8 +19,8 @@ def _jsonl_warning(
 
 def _read_jsonl_objects(
     path: Path,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    entries: list[dict[str, Any]] = []
+) -> tuple[list[tuple[int, dict[str, Any]]], list[dict[str, Any]]]:
+    entries: list[tuple[int, dict[str, Any]]] = []
     warnings: list[dict[str, Any]] = []
     if not path.exists():
         return entries, warnings
@@ -48,7 +49,7 @@ def _read_jsonl_objects(
                     )
                 )
                 continue
-            entries.append(entry)
+            entries.append((line_number, entry))
     return entries, warnings
 
 
@@ -122,19 +123,21 @@ class AgentMonitor:
     def get_permission_audit(self, agent_id: str | None = None) -> list[dict[str, Any]]:
         entries = []
         raw_entries, self._warnings = _read_jsonl_objects(self._audit_log)
-        for entry in raw_entries:
+        for _, entry in raw_entries:
             if agent_id is None or entry.get("agent_id") == agent_id:
                 entries.append(entry)
         return entries
 
     def get_denied_actions(self) -> list[dict[str, Any]]:
-        return [e for e in self.get_permission_audit() if e.get("result") == "DENIED"]
+        return [e for e in self.get_permission_audit() if str(e.get("result")).casefold() == "denied"]
 
     def detect_anomalies(self) -> list[dict[str, Any]]:
         entries = self.get_permission_audit()
         counts: dict[str, int] = {}
         for e in entries:
             aid = e.get("agent_id", "unknown")
+            if not isinstance(aid, str) or not aid.strip():
+                aid = "unknown"
             counts[aid] = counts.get(aid, 0) + 1
         return [
             {"agent_id": aid, "count": c, "type": "high_frequency"}
@@ -251,7 +254,7 @@ class AgentPerformanceMonitor:
         entries, warnings = _read_jsonl_objects(self._log_path)
         valid: list[dict[str, Any]] = []
         required = {"agent_id", "success", "duration_ms", "retries"}
-        for index, entry in enumerate(entries, start=1):
+        for index, entry in entries:
             missing = sorted(required - set(entry))
             if missing:
                 warnings.append(
@@ -283,23 +286,27 @@ class AgentPerformanceMonitor:
                     )
                 )
                 continue
-            if not isinstance(entry["duration_ms"], (int, float)):
+            duration = entry["duration_ms"]
+            if (
+                type(duration) not in (int, float)
+                or not 0 <= duration <= sys.float_info.max
+            ):
                 warnings.append(
                     _jsonl_warning(
                         self._log_path,
                         index,
                         "invalid_duration",
-                        "duration_ms must be numeric",
+                        "duration_ms must be finite and non-negative",
                     )
                 )
                 continue
-            if not isinstance(entry["retries"], int):
+            if type(entry["retries"]) is not int or entry["retries"] < 0:
                 warnings.append(
                     _jsonl_warning(
                         self._log_path,
                         index,
                         "invalid_retries",
-                        "retries must be an integer",
+                        "retries must be a non-negative integer",
                     )
                 )
                 continue

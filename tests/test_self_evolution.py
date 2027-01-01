@@ -251,10 +251,16 @@ def test_self_evolve_preview_does_not_write_and_reports_files(
     assert not target.exists()
 
 
+@pytest.mark.parametrize("redirect", [False, True])
 def test_self_evolve_confirmed_write_creates_allowed_file_and_reports_audit(
-    monkeypatch, tmp_path, capsys
+    monkeypatch, tmp_path, capsys, redirect
 ):
     monkeypatch.chdir(tmp_path)
+    state = tmp_path / ("external" if redirect else ".supermedicine")
+    if redirect:
+        monkeypatch.setenv("SM_CONFIG", str(state / "config.yaml"))
+    else:
+        monkeypatch.delenv("SM_CONFIG", raising=False)
     target = tmp_path / "generated" / "confirmed.md"
 
     main(
@@ -276,11 +282,9 @@ def test_self_evolve_confirmed_write_creates_allowed_file_and_reports_audit(
     assert result["preview"] is False
     assert result["confirm_write"] is True
     assert target.is_file()
-    assert Path(result["audit_log"]["path"]).parts[-3:] == (
-        ".supermedicine",
-        "policies",
-        "audit.jsonl",
-    )
+    audit = state / "policies" / "audit.jsonl"
+    assert Path(result["audit_log"]["path"]) == audit
+    assert "self_evolution.generate" in audit.read_text(encoding="utf-8")
     assert result["audit_log"]["available"] is True
 
 

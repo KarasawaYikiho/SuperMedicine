@@ -18,6 +18,19 @@ def _error(message: str) -> None:
         sys.stderr.write(message + "\n")
 
 
+def _startup_error() -> None:
+    """A windowed executable has no console to report backend failures."""
+    message = "SuperMedicine 无法启动。请检查安装文件和数据目录写入权限。"
+    if sys.platform == "win32":
+        message += " 请确认已安装 Microsoft Edge WebView2 Runtime。"
+        if sys.stderr is None:
+            import ctypes
+
+            ctypes.windll.user32.MessageBoxW(None, message, "SuperMedicine", 0x10)
+            return
+    _error(message)
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run desktop self-test or launch the native pywebview application."""
     multiprocessing.freeze_support()
@@ -48,8 +61,8 @@ def main(argv: list[str] | None = None) -> int:
         launch_desktop()
     except KeyboardInterrupt:
         return 0
-    except Exception as exc:
-        _error(f"Desktop startup failed: {exc}")
+    except Exception:
+        _startup_error()
         return 1
     return 0
 

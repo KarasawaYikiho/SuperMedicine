@@ -131,9 +131,9 @@ def _redact_basic(match: re.Match[str]) -> str:
     return prefix + REDACTION_PLACEHOLDER
 
 
-def _is_sensitive_key(key: Any) -> bool:
+def is_sensitive_key(key: Any, *, allow_env_names: bool = True) -> bool:
     key_text = str(key).lower().strip()
-    if key_text.endswith("_env"):
+    if allow_env_names and key_text.endswith("_env"):
         return False
     normalized = re.sub(r"[\s.-]+", "_", key_text)
     if normalized == "auth":
@@ -197,7 +197,7 @@ def redact_sensitive(value: Any) -> Any:
     if isinstance(value, dict):
         safe: dict[Any, Any] = {}
         for key, item in value.items():
-            if _is_sensitive_key(key):
+            if is_sensitive_key(key):
                 safe[key] = _redacted_or_empty(item)
             else:
                 safe[key] = redact_sensitive(item)

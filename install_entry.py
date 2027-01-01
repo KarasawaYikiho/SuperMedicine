@@ -70,13 +70,13 @@ def _fallback_init_config(
     if config_path.resolve() != config_path or config_path.exists():
         raise ValueError("refusing to overwrite an existing or linked configuration")
     config_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    config_path.write_text(
-        json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-    )
     try:
-        os.chmod(config_path, 0o600)
-    except OSError:
-        pass
+        fd = os.open(config_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError as exc:
+        raise ValueError("refusing to overwrite an existing or linked configuration") from exc
+    with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        json.dump(config, stream, ensure_ascii=False, indent=2)
+        stream.write("\n")
     (config_dir / "agents").mkdir(exist_ok=True)
     (config_dir / "plugins").mkdir(exist_ok=True)
 

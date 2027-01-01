@@ -14,6 +14,6 @@ result = execute("harness.runtime.health", {})
 assert result["status"] == "success" and result["output"]["required"]
 ```
 
-The health action describes the plugin, not a particular run. For an authorized review use `harness.monitor.permission_audit`, `harness.monitor.denied_actions`, `harness.monitor.performance`, `harness.monitor.anomaly` or `harness.monitor.failure_patterns`. Return counts and relevant patterns, not raw logs. Monitoring cannot certify research quality.
+The health action checks the plugin. To review a run, use the authorized actions `harness.monitor.permission_audit`, `harness.monitor.denied_actions`, `harness.monitor.performance`, `harness.monitor.anomaly` or `harness.monitor.failure_patterns`. Summarize counts and patterns. Keep raw logs private.
 
-Human review is required. Use only configured OpenAI-compatible, Anthropic-compatible or OpenRouter metadata; show secrets as `<redacted>`. Without a runtime bridge, report degraded dispatch.
+Use configured OpenAI-compatible, Anthropic-compatible or OpenRouter settings. Mask secrets as `<redacted>`. If the runtime bridge is missing, report that dispatch is unavailable.

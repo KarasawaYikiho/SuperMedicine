@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from core.tui.app import TUIStatus, _project_root, launch_tui, main
-from core.tui.opentui_runtime import OpenTUIRuntimeError
+from core.tui.opentui_runtime import OpenTUIRuntimeError, runtime_info
 
 
 def test_dry_run_reports_the_pinned_opentui_runtime(tmp_path, capsys):
@@ -22,7 +22,7 @@ def test_dry_run_reports_the_pinned_opentui_runtime(tmp_path, capsys):
         interactive=False,
     )
     assert status.runtime_name == "@opentui/core"
-    assert status.runtime_version == "0.4.3"
+    assert status.runtime_version == runtime_info().version
     assert status.title in capsys.readouterr().out
 
 

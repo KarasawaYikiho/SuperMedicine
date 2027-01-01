@@ -35,10 +35,10 @@ def test_tui_dry_run_and_manifests_report_approved_opentui_runtime(
     lock = json.loads(root.joinpath("package-lock.json").read_text(encoding="utf-8"))
 
     assert status.runtime_name == "@opentui/core"
-    assert status.runtime_version == "0.4.3"
-    assert package["dependencies"]["@opentui/core"] == "0.4.3"
+    assert status.runtime_version == package["dependencies"]["@opentui/core"]
+    assert status.runtime_version == runtime_info().version
     locked = lock["packages"]["node_modules/@opentui/core"]
-    assert locked["version"] == "0.4.3"
+    assert locked["version"] == status.runtime_version
     assert locked["license"] == "MIT"
 
     assert package["scripts"]["opentui:smoke"].startswith("bun ")
@@ -190,7 +190,7 @@ def test_opentui_feature_contract_covers_pages_and_interactions():
         encoding="utf-8"
     )
 
-    assert 'import { runCli } from "./opentui/main.ts"' in wrapper
+    assert wrapper.index("ready = verifyRuntime()") < wrapper.index('await import("./opentui/main.ts")')
     assert "PAGE_" + "CATALOG" not in wrapper + main_source
     assert 'bridge.request("ui.request"' in main_source
     assert "业务服务尚未连接" not in main_source + (tui_root / "pages.ts").read_text(

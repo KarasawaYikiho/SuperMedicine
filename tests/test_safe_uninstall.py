@@ -309,6 +309,41 @@ def test_purge_does_not_treat_unrelated_workspaces_directory_as_owned(tmp_path):
     assert file.exists()
 
 
+@pytest.mark.parametrize("flag", ["force", "yes", "dry_run", "preserve_user_data"])
+def test_non_boolean_flags_cannot_confirm_uninstall(tmp_path, flag):
+    note = _put(tmp_path, "owned.txt")
+    _record(tmp_path, payload_files=["owned.txt"])
+    with pytest.raises(TypeError):
+        entry.uninstall(tmp_path, **{flag: "false"})
+    assert note.exists()
+
+
+def test_uninstall_does_not_claim_inventory_from_another_directory(tmp_path):
+    note = _put(tmp_path, "README.md")
+    _record(tmp_path, name="supermedicine", install_dir=str(tmp_path / "other"),
+            payload_files=["README.md"], binaries=["README.md"])
+    assert entry.uninstall(tmp_path, yes=True)["removed"] == []
+    assert note.is_file()
+
+
+def test_foreign_inventory_keeps_legacy_data_protection(tmp_path):
+    note = _put(tmp_path, "custom/notes/a.txt")
+    _record(tmp_path, install_dir=str(tmp_path / "old"), artifacts={"user_data_paths": ["custom/notes"]})
+    _put(tmp_path, "install.json", json.dumps({"uninstall": {"created_paths": ["custom"]}}))
+    assert entry.uninstall(tmp_path, yes=True)["removed"] == []
+    assert note.is_file()
+
+
+def test_replaced_binary_directory_preserves_data_and_retry_manifest(tmp_path):
+    note = _put(tmp_path, "app.exe/notes.txt")
+    manifest = _put(tmp_path, "install.json", "{}")
+    _record(tmp_path, name="supermedicine", payload_files=["install.json"], binaries=["app.exe"])
+    result = entry.uninstall(tmp_path, yes=True)
+    assert result["status"] == "removed-with-residuals"
+    assert note.is_file() and manifest.is_file()
+    assert "manifest-retained-for-retry" in result["skipped"]
+
+
 def test_historical_metadata_extends_protection_without_authorizing_deletion(tmp_path):
     file = _put(tmp_path, "custom/data/notes.md")
     _record(tmp_path, artifacts={"user_data_paths": ["custom/data"]})

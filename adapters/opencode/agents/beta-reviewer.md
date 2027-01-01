@@ -4,10 +4,7 @@ user_facing: false
 internal_role_context: true
 role: 审核员 (Reviewer)
 description: |
-  β-Reviewer is the quality assurance role in the SuperMedicine framework.
-  It reviews analysis results, verifies methodology compliance, and checks against
-  reporting standards (CONSORT, STROBE, PRISMA, STARD). In the OpenCode add-on,
-  β provides review execution and quality-verification positioning.
+  Beta reviews the analysis plan, source references and reporting checklist.
 state_machine_stage: VERIFYING
 ---
 
@@ -20,8 +17,6 @@ state_machine_stage: VERIFYING
 3. Flag reporting gaps using the appropriate CONSORT, STROBE, PRISMA or STARD reference. Inspect permitted audit summaries when relevant.
 4. Return findings with evidence and unresolved blockers. Ask for corrections instead of silently changing methods or independently publishing a result.
 
-This internal review is not independent human, clinical or regulatory approval.
-
 ## OpenCode Provider Boundary
 
-Use SuperMedicine's configured OpenAI-compatible, Anthropic-compatible or OpenRouter provider metadata. Show secrets only as `<redacted>`. Do not expose personal records, private endpoints or raw logs. Without an injected runtime bridge, report degraded capability rather than pretending a role ran.
+Use SuperMedicine’s configured provider. Mask secrets as `<redacted>`. Omit personal records, private endpoints and raw logs. If the runtime bridge is missing, report that dispatch is unavailable.

@@ -21,6 +21,7 @@ from core.database.migrations import MigrationManager
 from core.database.repository import AgentRepository
 from core.event_bus import EventBus
 from core.llm_manager import LLMConfigManager
+from core.paper_import.reader import PaperPage, PaperQuestion
 from core.plugin_registry import PluginRegistry
 from core.runtime_capabilities import (
     RuntimeCapabilities,
@@ -34,6 +35,7 @@ from core.workspace import WorkspaceManager
 from plugins.harness.monitor import AgentPerformanceMonitor
 from core.session_manager import SessionManager
 from permission.engine import PermissionEngine
+from permission.redaction import redact_sensitive
 from permission.policy import (
     DEFAULT_POLICY_RELATIVE_PATH,
     PermissionResult,
@@ -246,8 +248,7 @@ class Kernel:
 
         # Step 1: Delta routes the task
         emit("status", "正在规划任务路线…", agent="delta")
-        delta_result = orch.dispatch("delta", task_dict)
-        target = delta_result.get("target_agent", "alpha")
+        delta_result = orch.dispatch("delta", {**task_dict, "phase": "analysis"})
         context = delta_result.get("context", {})
         if not isinstance(context, dict):
             context = {}
@@ -257,21 +258,19 @@ class Kernel:
         # Step 2: Alpha analysis
         emit("status", "正在分析任务…", agent="alpha")
         alpha_input = {**task_dict, "context": context}
-        alpha_result = orch.dispatch(
-            target if target == "alpha" else "alpha", alpha_input
-        )
+        alpha_result = orch.dispatch("alpha", alpha_input)
 
         # Step 3: Beta review
         emit("status", "正在复核分析…", agent="beta")
         beta_input = {**task_dict, **alpha_result, "context": context}
         beta_result = orch.dispatch("beta", beta_input)
 
-        if not beta_result.get("approved", False):
+        if beta_result.get("approved") is not True:
             emit("status", "复核未通过，Agent 链已停止。", agent="beta")
             # Persist agent states after chain execution
-            self.save_agent_state("delta", delta_result)
-            self.save_agent_state("alpha", alpha_result)
-            self.save_agent_state("beta", beta_result)
+            self.save_agent_state("delta", redact_sensitive(delta_result))
+            self.save_agent_state("alpha", redact_sensitive(alpha_result))
+            self.save_agent_state("beta", redact_sensitive(beta_result))
             return {
                 "status": "rejected",
                 "task": task,
@@ -294,10 +293,10 @@ class Kernel:
 
         emit("status", "Agent 链已完成。", agent="delta")
         # Persist agent states after chain execution
-        self.save_agent_state("delta", delta_result)
-        self.save_agent_state("alpha", alpha_result)
-        self.save_agent_state("beta", beta_result)
-        self.save_agent_state("gamma", gamma_result)
+        self.save_agent_state("delta", redact_sensitive(delta_result))
+        self.save_agent_state("alpha", redact_sensitive(alpha_result))
+        self.save_agent_state("beta", redact_sensitive(beta_result))
+        self.save_agent_state("gamma", redact_sensitive(gamma_result))
         return {
             "status": "success",
             "task": task,
@@ -472,7 +471,7 @@ class Kernel:
         use_agent_chain: bool | None,
     ) -> dict[str, Any]:
         self._config.reload()
-        if plugin_name is None and action is None:
+        if plugin_name is None and action is None and "_reader" not in (params or {}):
             plugin_name, action = select_plugin_action(task, params)
         try:
             configured_multi_agent = self._config.get_multi_agent_config()["enabled"]
@@ -482,7 +481,7 @@ class Kernel:
         resolved_agent_mode = plugin_name is None and action is None and (
             configured_multi_agent
             if use_agent_chain is None
-            else bool(use_agent_chain)
+            else use_agent_chain is True
         )
         try:
             run = self._harness_runtime.begin(
@@ -688,42 +687,57 @@ class Kernel:
                     raise ValueError("Workspace path does not match its selected ID")
 
         scope, retrieval_query = evidence_request(task)
+        reader = (params or {}).get("_reader")
 
         def retrieve_evidence() -> RAGContext:
+            if reader is not None:
+                page, question = reader
+                if (
+                    not isinstance(page, PaperPage) or not isinstance(question, PaperQuestion)
+                    or question.message != task or workspace_path is None
+                ):
+                    raise ValueError("Invalid reader context")
+                for operation, resource in (("plan", "agent.pipeline"), ("execute", "rag.query"), ("execute", "llm.chat")):
+                    if self._permission_engine.check(agent_id, operation, resource) != PermissionResult.ALLOWED:
+                        raise PermissionError("Paper reading denied")
+                return self._rag_service.retrieve_paper(workspace_path, page, question)
             if scope == "workspace" and workspace_path is None:
                 return RAGContext("empty", ())
             return self._rag_service.retrieve(
                 retrieval_query, workspace_path, local_only=scope is not None, agent_id=agent_id
             )
 
+        def insufficient_evidence(context: RAGContext, *, checked: bool) -> dict[str, Any]:
+            emit("status", "限定来源内未找到可用证据。")
+            message = (
+                "证据不足：当前工作区未检索到可用来源。"
+                if any("一" <= ch <= "鿿" for ch in task)
+                else "Insufficient evidence: no eligible local sources were found."
+            )
+            return {
+                "status": "success",
+                "task": task,
+                "agent": agent_id,
+                "plugin": None,
+                "action": "rag.insufficient_evidence",
+                "output": message,
+                "result": message,
+                "error": None,
+                "metadata": {
+                    "rag": {**context.as_metadata(), "sources": []},
+                    "evidence_gate": {"scope": scope, "generation_skipped": True},
+                    "permission": {
+                        "checked": checked, "result": "allowed" if checked else "not_applicable",
+                    },
+                    "role_execution": "skipped_no_evidence",
+                },
+            }
+
         rag_context = None
         if plugin_name is None and action is None:
             rag_context = retrieve_evidence()
             if scope and not rag_context.sources:
-                # A local-only question must not be filled in by model memory,
-                # a different workspace, a public database, or a role template.
-                emit("status", "限定来源内未找到可用证据。")
-                message = (
-                    "证据不足：当前工作区未检索到可用来源。"
-                    if any("一" <= ch <= "鿿" for ch in task)
-                    else "Insufficient evidence: no eligible local sources were found."
-                )
-                return {
-                    "status": "success",
-                    "task": task,
-                    "agent": agent_id,
-                    "plugin": None,
-                    "action": "rag.insufficient_evidence",
-                    "output": message,
-                    "result": message,
-                    "error": None,
-                    "metadata": {
-                        "rag": {**rag_context.as_metadata(), "sources": []},
-                        "evidence_gate": {"scope": scope, "generation_skipped": True},
-                        "permission": {"checked": False, "result": "not_applicable"},
-                        "role_execution": "skipped_no_evidence",
-                    },
-                }
+                return insufficient_evidence(rag_context, checked=False)
 
         # --- optional multi-agent chain ---
         if use_agent_chain:
@@ -737,7 +751,7 @@ class Kernel:
             )
             if (
                 result.get("status") == "success"
-                and self._config.get_llm_runtime_provider_name()
+                and (reader is not None or self._config.get_llm_runtime_provider_name())
             ):
                 chain_metadata = result.get("metadata")
                 chain = (
@@ -833,7 +847,7 @@ class Kernel:
             selected_action,
             context=execution_context,
         )
-        if permission == PermissionResult.DENIED:
+        if permission != PermissionResult.ALLOWED:
             return self._handle_permission_denied(
                 task,
                 agent_id,
@@ -879,6 +893,8 @@ class Kernel:
             params = {"task": task, **(params or {})}
         elif self._rag_service.classify_task(task, selected_plugin, selected_action) == "knowledge_generation":
             plugin_rag_context = retrieve_evidence()
+            if scope and not plugin_rag_context.sources:
+                return insufficient_evidence(plugin_rag_context, checked=True)
             params = dict(params or {})
             params["_rag_context"] = plugin_rag_context.as_prompt_payload()
 
@@ -1168,6 +1184,7 @@ class Kernel:
             progress_callback=progress_callback,
             workspace_id=workspace_path.name if workspace_path else "",
             project_root=self._project_root,
+            reader_history=rag_context.reader_history,
             rag_context={
                 **rag_context.as_metadata(),
                 "sources": list(rag_context.sources),

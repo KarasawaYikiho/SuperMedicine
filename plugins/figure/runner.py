@@ -12,6 +12,7 @@ Unified entry-point for the ``figure`` plugin.  Provides:
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -28,15 +29,20 @@ from . import presentation as style_mod
 # ---------------------------------------------------------------------------
 # Path to reference documents bundled with the plugin
 # ---------------------------------------------------------------------------
-_REFERENCES_DIR = Path(__file__).resolve().parent / "references"
+_ROOT = Path(__file__).resolve().parents[2]
 
 
 def _read_reference(filename: str) -> str:
     """Return the text content of a bundled reference markdown file."""
-    path = _REFERENCES_DIR / filename
-    if not path.exists():
-        return f"[reference file not found: {filename}]"
-    return path.read_text(encoding="utf-8")
+    roots = [_ROOT / "installer" / "resources", _ROOT]
+    if getattr(sys, "frozen", False):
+        executable_dir = Path(sys.executable).resolve().parent
+        roots.append(executable_dir.parent if executable_dir.name.lower() == "dist" else executable_dir)
+    for root in roots:
+        path = root / "docs" / "references" / "figure" / filename
+        if path.is_file():
+            return path.read_text(encoding="utf-8")
+    raise FileNotFoundError(f"Missing figure reference: {filename}")
 
 
 # ---------------------------------------------------------------------------
@@ -241,16 +247,16 @@ class _FigureWorkflow:
         self._add_guidance(profile_info)
         self._audit_layout()
         self._export_figure()
-        self.result["status"] = "success"
+        failed = [name for name, step in self.steps.items() if step.get("status") == "error"]
+        self.result["status"] = "error" if failed else "success"
         self.result["output"] = (
-            "Workflow complete. Review each step's output above. "
-            "If step 6 QA reported FAIL issues, fix them before exporting. "
-            "See references/visual_review.md for the AI visual review loop."
+            "Figure workflow failed at " + ", ".join(failed)
+            if failed else "Review the completed and skipped steps before using the figure."
         )
         return self.result
 
     def _profile_data(self) -> dict[str, Any] | None:
-        if not self.data_path:
+        if self.data_path is None:
             self.steps["step_1_profile"] = {
                 "status": "skipped",
                 "reason": "No data_path provided",
@@ -276,7 +282,7 @@ class _FigureWorkflow:
         self.steps["step_2_chart_select"] = (
             {
                 "recommendations": _recommend_chart(profile_info),
-                "full_reference": "See references/chart_selection.md",
+                "full_reference": _read_reference("chart_selection.md"),
             }
             if profile_info
             else {"status": "skipped", "reason": "No profile data available"}
@@ -289,7 +295,13 @@ class _FigureWorkflow:
         try:
             self.steps["step_4_style"] = {
                 "status": "success",
-                "info": style_mod.setup_style(journal=self.journal, lang=self.lang),
+                "info": style_mod.setup_style(
+                    journal=self.journal,
+                    lang=self.lang,
+                    use_sciplots=self.params.get("use_sciplots", True),
+                    serif_for_zh=self.params.get("serif_for_zh", False),
+                    constrained_layout=self.params.get("constrained_layout", True),
+                ),
             }
         except Exception as exc:
             self.steps["step_4_style"] = {"status": "error", "error": str(exc)}
@@ -307,15 +319,9 @@ class _FigureWorkflow:
             }
             return
         try:
-            issues = qa_mod.audit_layout(self.fig)
-            self.steps["step_6_qa"] = {
-                "status": "success",
-                "report": qa_mod.format_audit_report(issues),
-            }
-        except Exception as exc:
-            self.steps["step_6_qa"] = {"status": "error", "error": str(exc)}
-        try:
-            placed = layout_mod.add_panel_labels(self.fig, style=self.journal)
+            placed = layout_mod.add_panel_labels(
+                self.fig, style=self.journal, labels=self.params.get("labels")
+            )
             self.steps["step_6_layout_labels"] = {
                 "labels_placed": [label.get_text() for label in placed],
                 "count": len(placed),
@@ -325,9 +331,28 @@ class _FigureWorkflow:
                 "status": "error",
                 "error": str(exc),
             }
+        try:
+            report = qa_mod.format_audit_report(qa_mod.audit_layout(self.fig))
+            self.steps["step_6_qa"] = {
+                "status": "error" if report["verdict"] == "FAIL" else "success",
+                "report": report,
+            }
+        except Exception as exc:
+            self.steps["step_6_qa"] = {"status": "error", "error": str(exc)}
 
     def _export_figure(self) -> None:
         basename = self.params.get("basename")
+        if any(step.get("status") == "error" for step in self.steps.values()):
+            self.steps["step_7_export"] = {
+                "status": "skipped",
+                "reason": "Resolve earlier workflow errors before exporting",
+            }
+            return
+        if basename and self.fig is None:
+            self.steps["step_7_export"] = {
+                "status": "error", "error": "Export requires a matplotlib figure",
+            }
+            return
         if self.fig is None or not basename:
             self.steps["step_7_export"] = {
                 "status": "skipped",
@@ -335,13 +360,11 @@ class _FigureWorkflow:
             }
             return
         try:
-            paths = export_mod.export_figure(
-                self.fig,
-                basename=basename,
-                formats=self.params.get("formats"),
-                dpi=self.params.get("dpi", 300),
-            )
-            self.steps["step_7_export"] = {"status": "success", "paths": paths}
+            result = export_mod.execute("figure-export.export", self.params)
+            if result["status"] != "success":
+                self.steps["step_7_export"] = {"status": "error", "error": result["error"]}
+                return
+            self.steps["step_7_export"] = {"status": "success", **result["output"]}
         except Exception as exc:
             self.steps["step_7_export"] = {"status": "error", "error": str(exc)}
 
@@ -427,8 +450,9 @@ def execute(
             data_path = params.get("data_path")
             result = execute_figure_workflow(task, data_path=data_path, params=params)
             return {
-                "status": "success",
+                "status": "success" if result["status"] == "success" else "plugin_error",
                 "output": result,
+                "error": None if result["status"] == "success" else result["output"],
                 "metadata": metadata,
             }
 

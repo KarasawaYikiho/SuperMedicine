@@ -22,6 +22,7 @@ def check_resources(target: Path) -> list[str]:
         "uninstall_entry.py",
         "desktop/__main__.py",
         "installer/resources/install.json",
+        "installer/resources/THIRD_PARTY_NOTICES.md",
         "installer/resources/README.zh-CN.md",
         "installer/resources/feature_manifest.json",
         "installer/resources/docs/guides/INSTALL.md",
@@ -31,10 +32,20 @@ def check_resources(target: Path) -> list[str]:
         "plugins/tools/r_umap/runner.R",
         "permission/default_policy.yaml",
         "core/web/frontend/index.html",
+        "core/web/frontend/app.js",
+        "core/web/frontend/style.css",
+        "core/web/frontend/records.js",
+        "core/web/frontend/reader.js",
+        "core/web/frontend/reader.css",
+        "core/web/frontend/records.css",
+        "core/web/frontend/record-templates.json",
         "core/tui/opentui_runtime.mjs",
         "core/tui/opentui/main.ts",
         "core/tui/package.json",
         "core/tui/package-lock.json",
+        "core/tui/LICENSE",
+        "core/tui/notices/opentui/LICENSE-FFMPEG",
+        "core/tui/notices/opentui/FFMPEG-SOURCE.md",
     )
     missing = [name for name in required_files if not (target / name).is_file()]
     if missing:
@@ -111,6 +122,9 @@ def check_external_install(target: Path, temp: Path, opentui: bool) -> None:
     for name in (
         "package-lock.json",
         "core/tui/opentui/main.ts",
+        "core/tui/notices/opentui/LICENSE-FFMPEG",
+        "core/tui/notices/opentui/FFMPEG-SOURCE.md",
+        "THIRD_PARTY_NOTICES.md",
         "uninstall_entry.py",
         "gui_entry.py",
     ):

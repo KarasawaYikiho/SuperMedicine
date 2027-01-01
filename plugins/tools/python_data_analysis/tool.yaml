@@ -14,9 +14,14 @@ inputs:
     type: "string"
     required: false
   - name: "columns"
-    description: "Comma-separated numeric columns to analyze; defaults to detected numeric columns."
+    description: "Comma-separated column names. ANOVA uses value then group, chi-square uses two categories."
     type: "string"
     required: false
+  - name: "clusters"
+    description: "KMeans only. Choose 2–256 clusters, up to the number of distinct complete rows."
+    type: "integer"
+    required: false
+    default: 2
 outputs:
   - name: "output"
     description: "JSON analysis result path. If omitted, JSON is printed to stdout."

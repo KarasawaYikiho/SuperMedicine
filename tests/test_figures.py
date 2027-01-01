@@ -28,29 +28,14 @@ class TestCheckDpiTuple:
 
     def test_dpi_empty_tuple_warns(self, tmp_path):
         """Empty DPI tuple should produce a WARN, not crash."""
-        # Test the logic directly: simulate what _check_raster does when
-        # dpi is an empty tuple.  The function imports Image locally, so
-        # we patch PIL.Image.open in sys.modules before calling.
-        import sys
-        from types import ModuleType
+        from plugins.figure.audit import _check_raster
 
-        mock_pil = ModuleType("PIL")
-        mock_image_mod = ModuleType("PIL.Image")
         mock_img = MagicMock()
         mock_img.size = (100, 100)
         mock_img.info = {"dpi": ()}
-        mock_image_mod.open = MagicMock(return_value=mock_img)
-        mock_pil.Image = mock_image_mod
-
-        sys.modules["PIL"] = mock_pil
-        sys.modules["PIL.Image"] = mock_image_mod
-        try:
-            from plugins.figure.audit import _check_raster
-
+        # Keep real PIL modules available to Matplotlib's cached backends.
+        with patch("PIL.Image.open", return_value=mock_img):
             issues, info = _check_raster("fake.png", "png", 300, None)
-        finally:
-            sys.modules.pop("PIL", None)
-            sys.modules.pop("PIL.Image", None)
 
         severity_msgs = [
             (s, m)
@@ -94,8 +79,8 @@ class TestExportFormatsString:
         fig.savefig = MagicMock()
 
         # Passing formats="pdf" should NOT iterate over characters
-        with patch("plugins.figure.export.plt"):
-            saved = export_figure(fig, "test_out", formats="pdf", dpi=300)
+        saved = export_figure(fig, "test_out", formats="pdf", dpi=300)
+        fig.savefig.assert_called_once()
 
         # Should have saved one file: test_out.pdf
         assert len(saved) == 1
@@ -108,8 +93,8 @@ class TestExportFormatsString:
         fig = MagicMock()
         fig.savefig = MagicMock()
 
-        with patch("plugins.figure.export.plt"):
-            saved = export_figure(fig, "test_out", formats=["png"], dpi=300)
+        saved = export_figure(fig, "test_out", formats=["png"], dpi=300)
+        assert fig.savefig.call_args.kwargs["dpi"] == 300
 
         assert len(saved) == 1
         assert saved[0].endswith(".png")
@@ -121,12 +106,24 @@ class TestExportFormatsString:
         fig = MagicMock()
         fig.savefig = MagicMock()
 
-        with patch("plugins.figure.export.plt"):
-            saved = export_figure(fig, "test_out", formats=None, dpi=300)
+        saved = export_figure(fig, "test_out", formats=None, dpi=300)
+        assert fig.savefig.call_count == 3
 
         assert len(saved) == 3
         extensions = {p.rsplit(".", 1)[-1] for p in saved}
         assert extensions == {"pdf", "svg", "png"}
+
+    def test_failed_export_restores_global_font_settings(self):
+        import matplotlib as mpl
+        from plugins.figure.export import export_figure
+
+        fig = MagicMock()
+        fig.savefig.side_effect = OSError("disk full")
+        with mpl.rc_context({"pdf.fonttype": 3, "svg.fonttype": "path"}):
+            with pytest.raises(OSError, match="disk full"):
+                export_figure(fig, "test_out", formats="pdf")
+            assert mpl.rcParams["pdf.fonttype"] == 3
+            assert mpl.rcParams["svg.fonttype"] == "path"
 
 
 # ---------------------------------------------------------------------------

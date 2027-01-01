@@ -17,6 +17,6 @@ comparison = execute("stats.ttest", {
 assert summary["status"] == comparison["status"] == "success"
 ```
 
-Report the actual input counts, method and limitations. Do not turn a prototype calculation into a clinical conclusion. Verify estimates and uncertainty independently.
+Report sample sizes, the method and its assumptions. Verify estimates and uncertainty against the input data.
 
-Human review is required. Use only configured OpenAI-compatible, Anthropic-compatible or OpenRouter metadata; show secrets as `<redacted>`. Without a runtime bridge, report degraded dispatch.
+Use configured OpenAI-compatible, Anthropic-compatible or OpenRouter settings. Mask secrets as `<redacted>`. If the runtime bridge is missing, report that dispatch is unavailable.

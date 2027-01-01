@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from cli.facade import CLI, main
-from core import runtime_paths
+from core import __version__, runtime_paths
 from core.runtime_paths import RuntimePaths
 
 
@@ -80,7 +80,7 @@ def test_installed_command_root_is_stable_and_keeps_legacy_projects(
     monkeypatch.setattr(sys, "frozen", packaging == "frozen", raising=False)
     monkeypatch.setattr(sys, "executable", str(package / "app"))
     if packaging == "wheel":
-        (package / "supermedicine-0.5.0b0.dist-info").mkdir()
+        (package / f"supermedicine-{__version__}.dist-info").mkdir()
 
     expected = tmp_path / "xdg" / "SuperMedicine"
     assert CLI().paths.project_root == expected

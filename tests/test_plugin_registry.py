@@ -7,6 +7,10 @@ from core.plugin_registry import PluginRegistry
 from plugins.base_plugin import BasePlugin
 
 
+def _kernel_context():
+    return {"security": {"permission_checked": True, "permission_entrypoint": "kernel"}}
+
+
 class TestAdapterDiscoveryRegistry:
     def test_top_level_adapters_import_exposes_static_metadata_without_platform_imports(
         self,
@@ -108,6 +112,32 @@ class TestPluginRegistry:
         self._create_plugin(tmp_path, "b")
         assert len(PluginRegistry(tmp_path).discover()) == 2
 
+    def test_invalid_manifest_flags_and_paths_are_diagnosed(self, tmp_path):
+        for name, field in (
+            ("marked", 'required: "false"'), ("nullable", "disable_supported: null"),
+            ("external", "entry: ../main.py"), ("bad-name", "id: [not-a-string]"),
+            ("invalid", "id: valid\nname: [not-a-string]"),
+        ):
+            d = self._create_plugin(tmp_path, name)
+            with (d / "plugin.yaml").open("a", encoding="utf-8") as manifest:
+                manifest.write(field + "\n")
+        registry = PluginRegistry(tmp_path)
+        assert registry.discover() == []
+        assert len(registry.diagnostics()) == 5
+
+    def test_custom_plugin_loads_its_own_file_despite_builtin_name(self, tmp_path):
+        root = tmp_path / "plugins"
+        d = self._create_plugin(root, "rag")
+        (d / "helper.py").write_text("LABEL = 'custom'\n", encoding="utf-8")
+        (d / "main.py").write_text(
+            "from .helper import LABEL\ndef execute(action, params): return {'result': LABEL}\n",
+            encoding="utf-8",
+        )
+        registry = PluginRegistry(root)
+        registry.discover()
+        result = registry.get("rag").execute("test.action", {}, context=_kernel_context())
+        assert result["output"] == "custom"
+
     def test_missing_source_directory_discovers_installed_package_plugins(
         self, tmp_path, monkeypatch
     ):
@@ -164,13 +194,13 @@ class TestPluginRegistry:
         )
         r = PluginRegistry(tmp_path)
         r.discover()
-        result = r.get("entry-plugin").execute("demo.action", {"ok": True})
+        result = r.get("entry-plugin").execute("demo.action", {"ok": True}, context=_kernel_context())
         assert result["status"] == "success"
         assert result["output"] == {"ok": True}
         assert result["error"] is None
         assert "contract_version" in result["metadata"]
 
-    def test_direct_plugin_execution_requires_permission_proof_outside_dev_test(
+    def test_direct_plugin_execution_requires_permission_proof_even_during_tests(
         self, tmp_path, monkeypatch
     ):
         d = self._create_plugin(tmp_path, "secured-plugin")
@@ -180,7 +210,7 @@ class TestPluginRegistry:
             encoding="utf-8",
         )
         monkeypatch.delenv("SUPERMEDICINE_ALLOW_PLUGIN_DIRECT_EXECUTION", raising=False)
-        monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+        monkeypatch.setenv("PYTEST_CURRENT_TEST", "fixture")
         r = PluginRegistry(tmp_path)
         r.discover()
 
@@ -211,7 +241,7 @@ class TestPluginRegistry:
         (d / "main.py").write_text("VALUE = 1\n", encoding="utf-8")
         r = PluginRegistry(tmp_path)
         r.discover()
-        result = r.get("bad-entry-plugin").execute("demo.action", {})
+        result = r.get("bad-entry-plugin").execute("demo.action", {}, context=_kernel_context())
         assert result["status"] == "plugin_error"
         assert result["output"] is None
         assert result["error"]
@@ -225,7 +255,7 @@ class TestPluginRegistry:
         )
         r = PluginRegistry(tmp_path)
         r.discover()
-        result = r.get("faulty-entry-plugin").execute("demo.action", {})
+        result = r.get("faulty-entry-plugin").execute("demo.action", {}, context=_kernel_context())
         assert result["status"] == "plugin_error"
         assert result["plugin"] == "faulty-entry-plugin"
         assert result["action"] == "demo.action"
@@ -236,10 +266,10 @@ class TestPluginRegistry:
         r = PluginRegistry("plugins")
         r.discover()
         py_result = r.get("python-stats").execute(
-            "stats.descriptive", {"data": [1, 2, 3]}
+            "stats.descriptive", {"data": [1, 2, 3]}, context=_kernel_context()
         )
         survival_result = r.get("r-survival").execute(
-            "r.survival.km", {"times": [1, 2, 3], "events": [1, 0, 1]}
+            "r.survival.km", {"times": [1, 2, 3], "events": [1, 0, 1]}, context=_kernel_context()
         )
         for result in (py_result, survival_result):
             assert result["status"] == "success"
@@ -249,10 +279,8 @@ class TestPluginRegistry:
                 result["metadata"]["contract"]["stage"]
                 == "prototype-interface-tests-only"
             )
-            assert (
-                "not clinical-grade statistics"
-                in result["metadata"]["medical_boundary"]
-            )
+            assert result["metadata"]["requires_human_review"] is True
+            assert "source data" in result["metadata"]["medical_boundary"]
 
     def test_rag_interface_manifest_actions_execute_with_stable_shape(self, tmp_path):
         r = PluginRegistry("plugins")
@@ -280,7 +308,7 @@ class TestPluginRegistry:
                         "text": "hypertension diabetes cardiovascular risk",
                     }
                 ],
-            },
+            }, context=_kernel_context(),
         )
 
         assert result["status"] == "success"
@@ -299,7 +327,7 @@ class TestPluginRegistry:
         r = PluginRegistry("plugins")
         r.discover()
 
-        result = r.get("rag-interface").execute("rag.query", {"query": ""})
+        result = r.get("rag-interface").execute("rag.query", {"query": ""}, context=_kernel_context())
 
         assert result["status"] == "plugin_error"
         assert result["output"] is None
@@ -330,7 +358,7 @@ class TestPluginRegistry:
 
         result = r.get("harness-core").execute(
             "harness.integration.checkpoint",
-            {"checkpoint_dir": str(tmp_path / "checkpoints"), "task_id": "task-1"},
+            {"checkpoint_dir": str(tmp_path / "checkpoints"), "task_id": "task-1"}, context=_kernel_context(),
         )
 
         assert result["status"] == "success"
@@ -353,7 +381,7 @@ class TestPluginRegistry:
 
         result = r.get("harness-core").execute(
             "harness.monitor.permission_audit",
-            {"audit_log_path": str(audit_log)},
+            {"audit_log_path": str(audit_log)}, context=_kernel_context(),
         )
 
         assert result["status"] == "success"
@@ -365,7 +393,7 @@ class TestPluginRegistry:
         r.discover()
 
         result = r.get("harness-core").execute(
-            "harness.integration.checkpoint", {"task_id": "task-1"}
+            "harness.integration.checkpoint", {"task_id": "task-1"}, context=_kernel_context()
         )
 
         assert result["status"] == "plugin_error"
@@ -424,7 +452,7 @@ class TestPluginRegistry:
             for provide in meta.provides:
                 action = provide["id"]
                 declared.add(action)
-                result = plugin.execute(action, calls[action])
+                result = plugin.execute(action, calls[action], context=_kernel_context())
                 assert result["status"] == "success", action
 
         assert declared == set(calls)
@@ -457,7 +485,7 @@ class TestPluginRegistry:
                         "doi": "10.1001/jama.2024.1234",
                     }
                 },
-            },
+            }, context=_kernel_context(),
         )
 
         assert result["status"] == "success"
@@ -471,7 +499,7 @@ class TestPluginRegistry:
         r.discover()
 
         result = r.get("medical-citation").execute(
-            "standard.citation.ama", {"source_id": "missing", "sources": {}}
+            "standard.citation.ama", {"source_id": "missing", "sources": {}}, context=_kernel_context()
         )
 
         assert result["status"] == "plugin_error"

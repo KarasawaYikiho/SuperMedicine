@@ -11,10 +11,11 @@ from pathlib import Path
 import sys
 from typing import Any
 
-from fastapi import WebSocket
+from fastapi import Header, WebSocket
 
+from core.paper_import.reader import PaperQuestion
 from core.web.errors import APIError
-from core.web.presentation import clean_text, public_chat_result
+from core.web.presentation import AssistantLines, clean_text, public_chat_result
 from core.web.runtime import (
     WebRuntime,
     experiment_session_path,
@@ -190,11 +191,45 @@ def register_workspace_paper_routes(app: Any, runtime: WebRuntime) -> None:
         )
 
     @app.get("/api/v1/workspaces/{workspace_id}/papers/{paper_id}")
-    def paper_get(workspace_id: str, paper_id: str) -> dict[str, Any]:
+    def paper_get(
+        workspace_id: str, paper_id: str,
+        instance: str | None = Header(default=None, alias="X-Workspace-Instance"),
+    ) -> dict[str, Any]:
         """Show one paper by id."""
         return service_data(
-            runtime.service("paper_rag").show_paper(workspace_id, paper_id)
+            runtime.service("paper_rag").show_paper(workspace_id, paper_id, instance=instance)
         )
+
+    @app.get("/api/v1/workspaces/{workspace_id}/papers/{paper_id}/pages/{page}")
+    def read_page(
+        workspace_id: str, paper_id: str, page: int,
+        instance: str | None = Header(default=None, alias="X-Workspace-Instance"),
+    ) -> Any:
+        result = runtime.service("paper_rag").read_page(workspace_id, paper_id, page, instance=instance)
+        if not result.ok:
+            return service_data(result)
+        source = result.data
+        return {"paper_id": paper_id, "page": page, "pages": source.pages, "text": source.text}
+
+    @app.post("/api/v1/workspaces/{workspace_id}/papers/{paper_id}/ask")
+    def ask_paper(
+        workspace_id: str, paper_id: str, request: dict[str, Any],
+        instance: str | None = Header(default=None, alias="X-Workspace-Instance"),
+    ) -> Any:
+        try:
+            question = PaperQuestion.parse(request)
+        except ValueError as exc:
+            raise APIError(400, "invalid_paper_request", str(exc)) from exc
+        result = runtime.service("paper_rag").read_page(
+            workspace_id, paper_id, question.page, instance=instance
+        )
+        if not result.ok:
+            return service_data(result)
+        if question.selection not in result.data.text:
+            raise APIError(400, "invalid_selection", "选文与当前页不符，请重新选择。")
+        if not result.data.text.strip():
+            raise APIError(422, "empty_page", "本页没有可提取的文字，请换页或导入可搜索的文件。")
+        return runtime.execute_reader(result.data, question)
 
     @app.patch("/api/v1/workspaces/{workspace_id}/papers/{paper_id}")
     def paper_update(
@@ -237,10 +272,12 @@ def register_experience_tool_routes(app: Any, runtime: WebRuntime) -> None:
     # ---- Experience endpoints ---------------------------------------------
 
     @app.get("/api/v1/workspaces/{workspace_id}/experiences")
-    def experience_list(workspace_id: str) -> Any:
+    def experience_list(workspace_id: str, include_general: bool = False) -> Any:
         """List experiences in a workspace."""
         return service_data(
-            runtime.service("experience_evolution").list_experiences(workspace_id)
+            runtime.service("experience_evolution").list_experiences(
+                workspace_id, include_general=include_general
+            )
         )
 
     @app.post("/api/v1/workspaces/{workspace_id}/experiences")
@@ -260,7 +297,7 @@ def register_experience_tool_routes(app: Any, runtime: WebRuntime) -> None:
                 title,
                 summary,
                 tags=request.get("tags"),
-                confirm=_request_flag(request, "confirm", default=True),
+                confirm=_request_flag(request, "confirm", default=scope == "workspace"),
             )
         )
 
@@ -872,13 +909,18 @@ def register_websocket_routes(app: Any, runtime: WebRuntime) -> None:
         """Streaming chat via WebSocket with thinking/reasoning support."""
         await websocket.accept()
         if runtime.auth_token is not None:
-            raw_auth = await websocket.receive_text()
+            auth_frame = await websocket.receive()
+            if auth_frame["type"] == "websocket.disconnect":
+                return
             try:
-                auth_message = json.loads(raw_auth)
-            except json.JSONDecodeError:
+                auth_message = json.loads(auth_frame.get("text") or "")
+            except (ValueError, RecursionError):
+                auth_message = {}
+            if not isinstance(auth_message, dict):
                 auth_message = {}
             supplied_token = auth_message.get("token", "")
-            if auth_message.get("type") != "auth" or not supplied_token:
+            if (auth_message.get("type") != "auth"
+                    or not isinstance(supplied_token, str) or not supplied_token):
                 await websocket.send_json(
                     {
                         "type": "error",
@@ -905,11 +947,20 @@ def register_websocket_routes(app: Any, runtime: WebRuntime) -> None:
 
         try:
             while True:
-                raw = await websocket.receive_text()
+                frame = await websocket.receive()
+                if frame["type"] == "websocket.disconnect":
+                    return
+                raw = frame.get("text")
+                if not isinstance(raw, str):
+                    await websocket.send_json({"type": "error", "content": "仅支持文本消息。"})
+                    continue
                 try:
                     data = json.loads(raw)
                 except json.JSONDecodeError:
                     data = {"message": raw}
+                except (ValueError, RecursionError):
+                    await websocket.send_json({"type": "error", "content": "无效的消息格式。"})
+                    continue
 
                 if not isinstance(data, dict):
                     await websocket.send_json({"type": "error", "content": "No message provided"})
@@ -934,22 +985,14 @@ def register_websocket_routes(app: Any, runtime: WebRuntime) -> None:
                 async def _stream_result() -> None:
                     loop = asyncio.get_running_loop()
 
-                    partial_line: list[str] = []
+                    lines = AssistantLines()
 
                     def progress_callback(info: dict[str, Any]) -> None:
                         kind = info.get("kind")
                         if kind == "assistant_delta":
-                            # Never leak credentials split over provider chunks.
-                            chunk = str(info.get("content") or info.get("message") or "")
-                            line, separator, tail = chunk.rpartition("\n")
-                            if not separator:
-                                partial_line.append(chunk)
+                            text = lines.take(info)
+                            if not text:
                                 return
-                            partial_line.append(line + separator)
-                            text = clean_text("".join(partial_line))
-                            partial_line.clear()
-                            if tail:
-                                partial_line.append(tail)
                         elif kind == "status":
                             text = clean_text(info.get("message"))
                         else:
@@ -962,14 +1005,12 @@ def register_websocket_routes(app: Any, runtime: WebRuntime) -> None:
                         ).result(timeout=10)
 
                     try:
-                        result = await asyncio.get_event_loop().run_in_executor(
-                            None,
-                            lambda: runtime.execute_chat_message(
-                                message,
-                                workspace_id=workspace_id,
-                                agent_mode=agent_mode,
-                                progress_callback=progress_callback,
-                            ),
+                        result = await asyncio.to_thread(
+                            runtime.execute_chat_message,
+                            message,
+                            workspace_id=workspace_id,
+                            agent_mode=agent_mode,
+                            progress_callback=progress_callback,
                         )
                         await websocket.send_json({"type": "result", "data": _chat_response(result)})
                     except Exception:

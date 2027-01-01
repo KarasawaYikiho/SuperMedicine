@@ -128,7 +128,7 @@ class ExperienceRecord:
             created_at=str(data.get("created_at") or utc_now()),
             updated_at=str(data.get("updated_at") or utc_now()),
             raw_conversation_stored=bool(data.get("raw_conversation_stored", False)),
-            confirmed=bool(data.get("confirmed", True)),
+            confirmed=data.get("confirmed", True) is True,
         )
         validate_confirmed_record(record)
         return record
@@ -150,7 +150,7 @@ def validate_confirmed_record(record: ExperienceRecord) -> None:
         raise ExperienceValidationError(
             "Experience scope must be 'general' or 'workspace'"
         )
-    if not record.confirmed:
+    if record.confirmed is not True:
         raise ExperienceValidationError(
             "Only user-confirmed experiences may be persisted"
         )

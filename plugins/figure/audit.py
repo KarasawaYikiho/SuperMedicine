@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import io
 import logging
+import math
 import os
 import sys
 import warnings
@@ -61,9 +62,13 @@ def _check_raster(
 
     try:
         img = Image.open(path)
-        info["size_px"] = img.size  # (w, h)
-        dpi = img.info.get("dpi")
-        info["dpi"] = dpi
+        try:
+            info["size_px"] = img.size  # (w, h)
+            dpi = img.info.get("dpi")
+            info["dpi"] = dpi
+            img.verify()
+        finally:
+            img.close()
     except Exception as e:
         issues.append(("FAIL", f"Cannot read image: {e}"))
         return issues, info
@@ -88,9 +93,13 @@ def _check_raster(
                 )
                 return issues, info
             dx = dpi[0]
+            dy = dpi[1] if len(dpi) > 1 else dx
         else:
-            dx = dpi
-        dx_rounded = round(float(dx))
+            dx = dy = dpi
+        if not all(math.isfinite(float(d)) and float(d) > 0 for d in (dx, dy)):
+            issues.append(("FAIL", "DPI metadata must be positive and finite on both axes."))
+            return issues, info
+        dx_rounded = round(min(float(dx), float(dy)))
         if dx_rounded < min_dpi:
             issues.append(
                 (
@@ -102,7 +111,7 @@ def _check_raster(
         if target_inches is not None:
             tw, th = target_inches
             actual_w_in = info["size_px"][0] / float(dx)
-            actual_h_in = info["size_px"][1] / float(dx)
+            actual_h_in = info["size_px"][1] / float(dy)
             tol = 0.1
             if abs(actual_w_in - tw) > tol or abs(actual_h_in - th) > tol:
                 issues.append(
@@ -220,12 +229,14 @@ def check_figure(
     issues: list[tuple[str, str]] = []
     info: dict[str, Any] = {"path": path}
 
-    if not os.path.exists(path):
+    if not os.path.isfile(path):
         return [("FAIL", f"File not found: {path}")], info
 
     ext = _ext(path)
     info["ext"] = ext
     info["size_bytes"] = os.path.getsize(path)
+    if not info["size_bytes"]:
+        return [("FAIL", "Figure file is empty")], info
 
     if ext in VECTOR_FORMATS:
         info["category"] = "vector"

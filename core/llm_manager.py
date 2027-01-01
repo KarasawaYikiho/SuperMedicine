@@ -76,6 +76,12 @@ class LLMConfigManager:
         if "base_url" in values and values["base_url"] != existing.get("base_url"):
             existing = {}
         config_values = {**existing, **values}
+        # Responses names the same output limit differently. A partial edit
+        # replaces its previous spelling. Two options in one request still fail.
+        if "max_output_tokens" in values and "max_tokens" not in values:
+            config_values.pop("max_tokens", None)
+        if "max_tokens" in values and "max_output_tokens" not in values:
+            config_values.pop("max_output_tokens", None)
         if values.get("api_key_env") and not values.get("api_key"):
             config_values.pop("api_key", None)
         if values.get("api_key") and not values.get("api_key_env"):
@@ -85,6 +91,7 @@ class LLMConfigManager:
         config_values["provider"] = provider_name
         try:
             config_values.update(provider_options(config_values, config_values["api_format"]))
+            config_values.pop("max_output_tokens", None)
         except ValueError as exc:
             return self._error("invalid_provider_options", str(exc), provider=provider_name)
         headers = config_values.get("headers", {})

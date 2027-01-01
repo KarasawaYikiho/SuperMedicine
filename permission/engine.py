@@ -161,13 +161,11 @@ class PermissionEngine:
     def _full_access_denial_reason(context: dict[str, Any] | None) -> str | None:
         if not context or context.get("access_mode") != "full":
             return None
-        if context.get("high_risk_operation") and not context.get(
-            "explicit_authorization"
-        ):
+        if not context.get("high_risk_operation"):
+            return None
+        if context.get("explicit_authorization") is not True:
             return "full_access_high_risk_requires_explicit_authorization"
-        if context.get("high_risk_operation") and not context.get(
-            "risk_notice_acknowledged"
-        ):
+        if context.get("risk_notice_acknowledged") is not True:
             return "full_access_high_risk_requires_risk_notice_acknowledgement"
         return None
 

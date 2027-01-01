@@ -31,7 +31,7 @@ _ROUTE_LABELS = {
     "dashboard": "状态",
     "workspace": "工作区",
     "paper": "论文",
-    "experience": "经验",
+    "experience": "研究笔记",
     "tool": "工具",
     "dialog": "对话历史",
     "llm": "模型",
@@ -332,12 +332,24 @@ def _runtime_workspace(paths: RuntimePaths) -> str:
     return str(state.data.get("last_workspace_id") or "")
 
 
-def _execute_chat(value: str, target: Any) -> dict[str, Any]:
+def _workspace_changed() -> dict[str, Any]:
+    return ServiceResult.failure(
+        "workspace_changed", "工作区已变更，请重新选择工作区后重试。"
+    ).to_dict()
+
+
+def _execute_chat(
+    value: str, target: Any, *, expected_workspace: str | None = None,
+    progress_callback: Any = None,
+) -> dict[str, Any]:
     """Run TUI chat through the same Kernel runtime as Web."""
     from core.application import ApplicationFacade
     from core.web.runtime import WebRuntime
 
     paths = _paths(target)
+    workspace_id = _runtime_workspace(paths)
+    if expected_workspace is not None and expected_workspace != workspace_id:
+        return _workspace_changed()
     runtime = WebRuntime(
         {
             "agent_harness": AgentHarnessService,
@@ -354,7 +366,7 @@ def _execute_chat(value: str, target: Any) -> dict[str, Any]:
     )
     try:
         result = runtime.execute_chat_message(
-            value, workspace_id=_runtime_workspace(paths) or None
+            value, workspace_id=workspace_id or None, progress_callback=progress_callback
         )
         view = public_chat_result(result)
         meta = {"service": "opentui", "operation": "chat"}
@@ -447,10 +459,16 @@ def _preview_tool(tools: ExperimentToolService, workspace: str, value: str) -> d
     }).to_dict()
 
 
-def perform_action(route: str, value: str, target: Any) -> dict[str, Any]:
+def perform_action(
+    route: str, value: str, target: Any, *, expected_workspace: str | None = None
+) -> dict[str, Any]:
     """Execute the primary business action exposed by each TUI page."""
     paths = _paths(target)
-    workspace_id = _runtime_workspace(paths) if route in {"paper", "experience", "tool", "dialog"} else ""
+    workspace_id = ""
+    if route in {"paper", "experience", "tool", "dialog"}:
+        workspace_id = _runtime_workspace(paths)
+        if expected_workspace is not None and expected_workspace != workspace_id:
+            return _workspace_changed()
     if route == "dashboard":
         return _system(paths).application_status().to_dict()
     if route == "settings":
@@ -507,7 +525,7 @@ def perform_action(route: str, value: str, target: Any) -> dict[str, Any]:
         if not workspace_id or not value:
             return ServiceResult.failure(
                 "experience_input_required",
-                "请先选择工作区并输入经验摘要。",
+                "请先选择工作区并输入笔记内容。",
                 meta={"service": "opentui", "route": route},
             ).to_dict()
         return ExperienceEvolutionService(paths.project_root, config_path=paths.config_path).add_experience(
@@ -631,7 +649,10 @@ def activate_record(
     ).to_dict()
 
 
-def submit_value(route: str, value: str, project_root: str | Path | RuntimePaths) -> dict[str, Any]:
+def submit_value(
+    route: str, value: str, project_root: str | Path | RuntimePaths,
+    *, expected_workspace: str | None = None, progress_callback: Any = None,
+) -> dict[str, Any]:
     """Submit the OpenTUI input bar to a route-specific application service."""
     paths = _paths(project_root)
     if route == "workspace":
@@ -643,7 +664,9 @@ def submit_value(route: str, value: str, project_root: str | Path | RuntimePaths
         )
         return (created if saved.ok else saved).to_dict()
     if route == "chat":
-        return _execute_chat(value, paths)
+        return _execute_chat(
+            value, paths, expected_workspace=expected_workspace, progress_callback=progress_callback
+        )
     if route == "log":
         # The bridge needs an acknowledgement, not the entire launch log.
         return _system(paths).write_log(value, receipt_only=True).to_dict()
@@ -654,7 +677,9 @@ def submit_value(route: str, value: str, project_root: str | Path | RuntimePaths
     ).to_dict()
 
 
-def bridge_request(request: dict[str, Any], target: Any) -> dict[str, Any]:
+def bridge_request(
+    request: dict[str, Any], target: Any, *, progress_callback: Any = None
+) -> dict[str, Any]:
     paths = _paths(target)
     operation = str(request.get("operation") or "")
     if operation == "catalog":
@@ -686,12 +711,15 @@ def bridge_request(request: dict[str, Any], target: Any) -> dict[str, Any]:
             str(request.get("route") or ""),
             str(request.get("value") or ""),
             paths,
+            expected_workspace=request.get("workspace_id"),
+            progress_callback=progress_callback,
         )
     if operation == "action":
         return perform_action(
             str(request.get("route") or ""),
             str(request.get("value") or "").strip(),
             paths,
+            expected_workspace=request.get("workspace_id"),
         )
     return ServiceResult.failure(
         "unsupported_bridge_operation",

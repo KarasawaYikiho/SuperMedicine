@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import math
+import os
 import re
 import shlex
+import shutil
 import subprocess
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any, Protocol, cast, runtime_checkable
 
 from permission.redaction import redact_sensitive
@@ -211,13 +216,21 @@ class BaseAdapter:
                 cwd=workdir,
                 timeout=timeout,
             )
+            if result.returncode:
+                return self._resource_error(
+                    status="error", resource="bash",
+                    message=f"Command exited with status {result.returncode}: {result.stderr or result.stdout}",
+                )
             return result.stdout or result.stderr
         except subprocess.TimeoutExpired:
-            return f"Command timed out after {timeout}s"
+            return self._resource_error(
+                status="error", resource="bash",
+                message=f"Command timed out after {timeout:g}s", retryable=True,
+            )
 
     def _normalize_command(self, command: Any) -> list[str] | dict[str, Any]:
         """Return argv for subprocess without invoking a shell."""
-        if isinstance(command, (list, tuple)) and all(
+        if isinstance(command, (list, tuple)) and command and all(
             isinstance(part, str) and part for part in command
         ):
             return list(command)
@@ -252,20 +265,21 @@ class BaseAdapter:
         handler = handlers.get(tool_id)
         if handler is None:
             return {"status": "error", "tool": tool_id, "result": unsupported_message}
-        sandbox_denied = self._filesystem_tool_sandbox_denied(tool_id, params)
-        if sandbox_denied is not None:
-            return sandbox_denied
-        denied = self._tool_permission_denied(tool_id, params)
-        if denied is not None:
-            return denied
+        params = dict(params)
         try:
+            sandbox_denied = self._filesystem_tool_sandbox_denied(tool_id, params)
+            if sandbox_denied is not None:
+                return sandbox_denied
+            denied = self._tool_permission_denied(tool_id, params)
+            if denied is not None:
+                return denied
             result = handler(params)
             if isinstance(result, dict) and result.get("status") in {"denied", "error"}:
                 result.setdefault("tool", tool_id)
                 return result
             return {"status": "ok", "tool": tool_id, "result": result}
         except Exception as e:
-            return {"status": "error", "tool": tool_id, "result": str(e)}
+            return {"status": "error", "tool": tool_id, "result": redact_sensitive(str(e))}
 
     def _delegate_tool(
         self, params: dict[str, Any], kind: str, default_agent: str
@@ -446,6 +460,11 @@ class BaseAdapter:
                 resource=str(raw_path),
                 message=f"Path is outside project root sandbox: {raw_path}",
             )
+        if resolved.is_file() and resolved.stat().st_nlink > 1:
+            return self._sandbox_denied_result(
+                tool_id=resource_label, resource=str(raw_path),
+                message="Shared files are unavailable in the project sandbox",
+            )
         if must_exist and not resolved.exists():
             return self._resource_error(
                 status="error",
@@ -467,8 +486,8 @@ class BaseAdapter:
             timeout = float(fallback if requested is None else requested)
         except (TypeError, ValueError):
             timeout = float(fallback)
-        if timeout <= 0:
-            timeout = float(fallback)
+        if not math.isfinite(timeout) or timeout <= 0:
+            timeout = float(self.DEFAULT_TIMEOUT_SECONDS)
         return min(timeout, float(self.MAX_TIMEOUT_SECONDS))
 
     def _resource_error(
@@ -497,20 +516,36 @@ class BaseAdapter:
         )
         if isinstance(file_path, dict):
             return file_path
-        if not file_path.exists():
-            return f"File not found: {file_path}"
+        if not file_path.is_file():
+            return self._resource_error(status="error", resource="read", message="File not found")
+        offset = params.get("offset", 0)
+        limit = params.get("limit")
+        if any(type(n) is not int or n < 0 for n in (offset, limit) if n is not None):
+            return self._resource_error(
+                status="error", resource="read", message="Expected non-negative integer offset and limit"
+            )
         try:
             content = file_path.read_text(encoding="utf-8")
-            offset = params.get("offset", 0)
-            limit = params.get("limit")
-            lines = content.splitlines()
-            if offset > 0:
-                lines = lines[offset - 1 :]
-            if limit is not None:
-                lines = lines[:limit]
-            return "\n".join(lines)
         except UnicodeDecodeError:
-            return file_path.read_text(encoding="latin-1")
+            content = file_path.read_text(encoding="latin-1")
+        start = max(0, (offset or 0) - 1)
+        return "\n".join(content.splitlines()[start:None if limit is None else start + limit])
+
+    @staticmethod
+    def _save_text(path: Path, content: str) -> None:
+        """Finish encoding and writing before replacing a working file."""
+        data = content.encode("utf-8")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = NamedTemporaryFile(dir=path.parent, delete=False)
+        staged = Path(temporary.name)
+        try:
+            with temporary:
+                temporary.write(data)
+            if path.exists():
+                shutil.copymode(path, staged)
+            os.replace(staged, path)
+        finally:
+            staged.unlink(missing_ok=True)
 
     def _tool_write(self, params: dict[str, Any]) -> str | dict[str, Any]:
         """写入文件"""
@@ -519,10 +554,11 @@ class BaseAdapter:
         )
         if isinstance(file_path, dict):
             return file_path
-        content = params.get("content", "")
-        file_path.parent.mkdir(parents=True, exist_ok=True)
-        file_path.write_text(content, encoding="utf-8")
-        return f"Written {len(content)} bytes to {file_path}"
+        content = params.get("content")
+        if not isinstance(content, str):
+            return self._resource_error(status="error", resource="write", message="Text content is required")
+        self._save_text(file_path, content)
+        return f"Written {file_path.stat().st_size} bytes to {file_path}"
 
     def _tool_edit(self, params: dict[str, Any]) -> str | dict[str, Any]:
         """编辑文件（字符串替换）"""
@@ -532,25 +568,52 @@ class BaseAdapter:
         if isinstance(file_path, dict):
             return file_path
         old_string = params.get("oldString", "")
-        new_string = params.get("newString", "")
+        new_string = params.get("newString")
         replace_all = params.get("replaceAll", False)
 
-        if not file_path.exists():
-            return f"File not found: {file_path}"
+        if (not isinstance(old_string, str) or not old_string
+                or not isinstance(new_string, str) or type(replace_all) is not bool):
+            return self._resource_error(
+                status="error", resource="edit",
+                message="Expected non-empty oldString, text newString and boolean replaceAll",
+            )
+        if not file_path.is_file():
+            return self._resource_error(status="error", resource="edit", message="File not found")
 
-        content = file_path.read_text(encoding="utf-8")
-        if replace_all:
-            new_content = content.replace(old_string, new_string)
-        else:
-            count = content.count(old_string)
-            if count == 0:
-                return f"oldString not found in {file_path}"
-            if count > 1:
-                return f"Found {count} matches for oldString. Use replaceAll or provide more context."
-            new_content = content.replace(old_string, new_string, 1)
+        content = file_path.read_bytes().decode("utf-8")
+        # The read tool presents logical lines separated by LF. Match those
+        # lines on Windows too, retaining untouched bytes and local endings.
+        pattern = re.compile(r"\r\n|\r|\n")
+        line_break = r"(?:\r\n|\r(?!\n)|(?<!\r)\n)"
+        match_text = re.compile(line_break.join(map(re.escape, pattern.split(old_string))))
+        count = sum(1 for _ in match_text.finditer(content))
+        if count == 0 or (count > 1 and not replace_all):
+            return self._resource_error(
+                status="error", resource="edit",
+                message="oldString not found" if not count else f"Found {count} matches. Use replaceAll or provide more context.",
+            )
+        first = pattern.search(content)
+        default_newline = first.group() if first else "\n"
 
-        file_path.write_text(new_content, encoding="utf-8")
-        return f"Edited {file_path}: replaced '{old_string[:50]}...'"
+        def replace(match: re.Match[str]) -> str:
+            local = pattern.search(match.group())
+            return pattern.sub(local.group() if local else default_newline, new_string)
+
+        new_content = match_text.sub(replace, content)
+
+        self._save_text(file_path, new_content)
+        return f"Edited {file_path}: {count} replacements"
+
+    @staticmethod
+    def _matches(base: Path, pattern: str) -> Iterator[Path]:
+        if not pattern or Path(pattern).anchor or ".." in Path(pattern).parts:
+            raise ValueError("Expected a project-relative search pattern")
+        for item in base.rglob(pattern):
+            try:
+                if item.resolve() == item and (item.is_dir() or (item.is_file() and item.stat().st_nlink == 1)):
+                    yield item
+            except (OSError, RuntimeError):
+                continue
 
     def _tool_glob(self, params: dict[str, Any]) -> str | dict[str, Any]:
         """文件模式匹配"""
@@ -560,7 +623,7 @@ class BaseAdapter:
         )
         if isinstance(base_path, dict):
             return base_path
-        matches = sorted(base_path.rglob(pattern))
+        matches = sorted(self._matches(base_path, pattern))
         return "\n".join(str(m) for m in matches[:200])  # Limit to 200
 
     def _tool_grep(self, params: dict[str, Any]) -> str | dict[str, Any]:
@@ -573,14 +636,17 @@ class BaseAdapter:
             return base_path
         include = params.get("include", "*")
         results = []
-        for file_path in base_path.rglob(include):
+        expression = re.compile(pattern)
+        for file_path in self._matches(base_path, include):
             if not file_path.is_file():
                 continue
             try:
-                content = file_path.read_text(encoding="utf-8")
-                for i, line in enumerate(content.splitlines(), 1):
-                    if re.search(pattern, line):
-                        results.append(f"{file_path}:{i}: {line.strip()[:120]}")
+                with file_path.open(encoding="utf-8") as source:
+                    for i, line in enumerate(source, 1):
+                        if expression.search(line.rstrip("\r\n")):
+                            results.append(f"{file_path}:{i}: {line.strip()[:120]}")
+                            if len(results) == 100:
+                                return "\n".join(results)
             except (UnicodeDecodeError, OSError):
                 continue
         return "\n".join(results[:100])  # Limit to 100 matches

@@ -28,6 +28,17 @@ def main() -> int:
         if unavailable:
             print(json.dumps({"status": "missing", "packages": unavailable}))
             return 2
+        # A package may be present but unusable because of a missing dependency
+        # or incompatible binary. Exercise imports only for this explicit check.
+        for package in required:
+            try:
+                loaded = importlib.import_module(package)
+                if package == "seaborn" and not callable(getattr(loaded, "heatmap", None)):
+                    raise ImportError("Missing required API")
+            except Exception as exc:
+                print(json.dumps({"status": "error", "package": package,
+                                  "error": f"Import failed ({type(exc).__name__})"}))
+                return 2
         print(json.dumps({"status": "ok", "packages": required}))
         return 0
 
@@ -64,9 +75,11 @@ def main() -> int:
         if numeric_df.empty:
             raise ValueError("no numeric columns found for heatmap")
 
-        if args.input and args.output and Path(args.input).resolve() == Path(args.output).resolve():
+        if args.output and Path(args.output).suffix.lower() != ".png":
+            raise ValueError("expected a PNG output")
+        if args.input and args.output and Path(args.output).exists() and Path(args.input).samefile(args.output):
             raise ValueError("output would replace the input")
-        if numeric_df.isna().all().all() or numeric_df.isin([float("inf"), float("-inf")]).any().any():
+        if numeric_df.isna().any().any() or numeric_df.isin([float("inf"), float("-inf")]).any().any():
             raise ValueError("heatmap requires finite numeric values")
 
         result: dict[str, object]

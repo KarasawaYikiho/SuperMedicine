@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-import logging
+import json
 import math
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -11,8 +12,6 @@ from typing import Any
 from cli.logging_setup import _log_json
 from permission.redaction import redact_sensitive
 from core.services import ExperimentToolService, PermissionLogSystemService
-
-logger = logging.getLogger(__name__)
 
 
 def tool_init(cli, workspace_id: str) -> dict:
@@ -201,11 +200,16 @@ def log_write(cli, message: str, session_id: str | None = None) -> dict:
     return result
 
 
+def _display_log_view(value: object) -> None:
+    """Keep viewer output off the application logger, even in an attached CLI."""
+    print(json.dumps(redact_sensitive(value), ensure_ascii=False, indent=2), file=sys.stderr)
+
+
 def log_list(cli) -> list[dict]:
     """List redacted log report summaries."""
     service = cli.service(PermissionLogSystemService)
     result = service.require_data(service.list_logs())
-    _log_json(result)
+    _display_log_view(result)
     return result
 
 
@@ -213,7 +217,7 @@ def log_show(cli, file_name: str) -> dict:
     """Show a redacted log report."""
     service = cli.service(PermissionLogSystemService)
     result = service.require_data(service.show_log(file_name))
-    _log_json(result)
+    _display_log_view(result)
     return result
 
 
@@ -225,7 +229,7 @@ def log_location(
     result = service.require_data(
         service.log_storage(file_name=file_name, session_id=session_id)
     )
-    _log_json(result)
+    _display_log_view(result)
     return result
 
 
@@ -275,20 +279,17 @@ def log_follow(
             )
         )
         if rendered_snapshots and not no_clear:
-            logger.info("-" * 40)
-        logger.info(
-            "Log storage: %s",
-            latest.get("storage", {}).get("current_log_file")
-            or latest.get("storage", {}).get("log_dir"),
-        )
-        logger.info(
-            "Follow: interval=%ss max_entries=%s max_lines=%s exit=Ctrl+C",
-            refresh_interval,
-            latest.get("max_entries"),
-            latest.get("max_lines") or "unlimited",
+            print("-" * 40, file=sys.stderr)
+        storage = latest.get("storage", {})
+        location = storage.get("current_log_file") or storage.get("log_dir")
+        print(f"Log storage: {redact_sensitive(location)}", file=sys.stderr)
+        print(
+            f"Follow: interval={refresh_interval}s max_entries={latest.get('max_entries')} "
+            f"max_lines={latest.get('max_lines') or 'unlimited'} exit=Ctrl+C",
+            file=sys.stderr,
         )
         for line in latest.get("lines", []):
-            logger.info("%s", redact_sensitive(str(line)))
+            print(redact_sensitive(str(line)), file=sys.stderr)
         rendered_snapshots += 1
         if iterations is not None and rendered_snapshots >= iterations:
             break

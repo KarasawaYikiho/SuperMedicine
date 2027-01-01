@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hmac
 import json
+import math
 import multiprocessing
 import secrets
 import socket
@@ -123,7 +124,7 @@ _FACADE_METHODS = {
 
 
 def _call_facade(
-    application: ApplicationFacade, method: str, params: dict[str, Any]
+    application: ApplicationFacade, method: str, params: dict[str, Any], context: BridgeContext
 ) -> Any:
     if method == "status":
         return {
@@ -132,7 +133,16 @@ def _call_facade(
         }
     if method == "ui.request":
         from core.tui.service_bridge import bridge_request
+        from core.web.presentation import AssistantLines
 
+        if params.get("stream") is True and params.get("route") == "chat":
+            lines = AssistantLines()
+
+            def progress(info: dict[str, Any]) -> None:
+                if text := lines.take(info):
+                    context.emit("chunk", text)
+
+            return bridge_request(params, application.paths, progress_callback=progress)
         return bridge_request(params, application.paths)
     if method == "workspace.list":
         return application.list_workspaces(**params)
@@ -141,6 +151,22 @@ def _call_facade(
     if method == "workspace.create":
         return application.create_workspace(**params)
     return application.delete_workspace(**params)
+
+
+def _chat_budget(paths: RuntimePaths) -> float:
+    """Allow model time plus retrieval and finalization only for interactive chat."""
+    from core.config_center import ConfigCenter
+
+    config = ConfigCenter(paths.config_path)
+    try:
+        timeout = float(config.get_llm_provider_config().get("timeout", 60))
+        rag = config.validated_rag_config()
+        if rag["provider"] != "local":
+            timeout += rag["timeout_seconds"]
+    except (ValueError, TypeError, OverflowError):
+        return 0  # Leave invalid settings to the normal runtime diagnostics.
+    # Leave room below the JS signed 32-bit timer limit for transport latency.
+    return min(timeout + 10, 2_147_470) if math.isfinite(timeout) and timeout > 0 else 0
 
 
 def _request_worker(
@@ -216,11 +242,15 @@ def _request_worker(
             application._workspace_service()
             if method == "ui.request":
                 from core.tui import service_bridge  # noqa: F401
-        pipe.send(("ready",))
+        budget = 0.0
+        if (handler is None and method == "ui.request" and params.get("stream") is True
+                and params.get("operation") == "submit" and params.get("route") == "chat"):
+            budget = _chat_budget(paths)
+        pipe.send(("ready", budget))
         result = (
             handler(context, params)
             if handler is not None
-            else _call_facade(application, method, params)
+            else _call_facade(application, method, params, context)
         )
         if isinstance(result, AppResult):
             if result.ok:
@@ -314,7 +344,7 @@ class TUIBridgeServer:
         *,
         handlers: dict[str, Handler] | None = None,
         max_frame_bytes: int = DEFAULT_MAX_FRAME_BYTES,
-        request_timeout: float = 30.0,
+        request_timeout: float | None = None,
         worker_start_timeout: float = 5.0,
         concurrency_limit: int = 8,
         connection_limit: int | None = None,
@@ -322,6 +352,9 @@ class TUIBridgeServer:
         idle_timeout: float = 30.0,
         close_timeout: float = 2.0,
     ) -> None:
+        self._use_chat_budget = request_timeout is None
+        if request_timeout is None:
+            request_timeout = 30.0
         if connection_limit is None:
             connection_limit = max(4, concurrency_limit * 2)
         if (
@@ -542,7 +575,7 @@ class TUIBridgeServer:
     ) -> tuple[bool, bool]:
         try:
             frame = json.loads(raw, parse_constant=self._reject_constant)
-        except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
+        except (UnicodeDecodeError, json.JSONDecodeError, ValueError, RecursionError):
             self._error(connection, None, "invalid_json", "invalid JSON frame")
             return authenticated, authenticated
         request_id = frame.get("id") if isinstance(frame, dict) else None
@@ -551,7 +584,7 @@ class TUIBridgeServer:
             self._error(connection, request_id, "invalid_frame", "missing frame fields")
             return authenticated, authenticated
         token = frame["token"]
-        if not isinstance(token, str) or not hmac.compare_digest(token, self.token):
+        if not isinstance(token, str) or not token.isascii() or not hmac.compare_digest(token, self.token):
             self._error(
                 connection, request_id, "authentication_failed", "authentication failed"
             )
@@ -690,12 +723,20 @@ class TUIBridgeServer:
                     return
                 kind = message[0]
                 if kind == "ready":
+                    timeout = self.request_timeout
+                    if self._use_chat_budget and len(message) > 1 and message[1] > timeout:
+                        timeout = message[1]
+                        self._send_event_bytes(active, self._encode({
+                            "version": PROTOCOL_VERSION, "id": active.request_id,
+                            "type": "event", "event": "progress",
+                            "data": {"kind": "chat_timeout", "milliseconds": int(timeout * 1000) + 5000},
+                        }))
                     with active.lock:
                         if active.terminal:
                             return
                         startup_timer = active.timer
                         timer = threading.Timer(
-                            self.request_timeout,
+                            timeout,
                             lambda: self._terminate_error(
                                 active, "timeout", "request timed out"
                             ),

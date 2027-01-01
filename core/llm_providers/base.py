@@ -33,6 +33,9 @@ OPENAI_RESPONSES_PATH = "/responses"
 DEFAULT_OPENAI_OPTIONS: dict[str, Any] = {"temperature": 0.7, "max_tokens": 4096}
 DEFAULT_ANTHROPIC_OPTIONS: dict[str, Any] = {"temperature": 0.7, "max_tokens": 4096}
 
+_INCOMPLETE_CHAT = ("length", "content_filter", "error", "cancelled", "canceled")
+_INCOMPLETE_ANTHROPIC = ("max_tokens", "model_context_window_exceeded", "pause_turn")
+
 
 class UnsafeProviderURL(ValueError):
     """Raised when a configured provider URL is unsafe before network access."""
@@ -230,7 +233,7 @@ class ConfiguredLLMClient(LLMClient):
                         return
                     finish_reason = finish
         # A usage-only frame (empty choices) can follow the finish frame.
-        if not finish_reason or finish_reason in {"length", "content_filter"}:
+        if not finish_reason or finish_reason in _INCOMPLETE_CHAT:
             yield self.config.error("incomplete_response", "Incomplete chat response")
             return
         yield {"delta": "", "model": model, "usage": usage, "finish_reason": finish_reason}
@@ -334,7 +337,7 @@ class ConfiguredLLMClient(LLMClient):
     def _parse_openai_chat_response(self, response: dict[str, Any]) -> dict[str, Any]:
         choices = response.get("choices") or [{}]
         choice = choices[0] if isinstance(choices, list) and choices else {}
-        if isinstance(choice, dict) and choice.get("finish_reason") in ("length", "content_filter"):
+        if isinstance(choice, dict) and choice.get("finish_reason") in _INCOMPLETE_CHAT:
             return self.config.error("incomplete_response", "Incomplete chat response")
         message = choice.get("message", {}) if isinstance(choice, dict) else {}
         content = (
@@ -407,8 +410,8 @@ class ConfiguredLLMClient(LLMClient):
         response = self._post_json(ANTHROPIC_MESSAGES_PATH, payload, headers, timeout=kwargs.get("timeout"))
         if "error" in response:
             return response
-        if response.get("stop_reason") == "max_tokens":
-            return self.config.error("incomplete_response", "Response reached max_tokens")
+        if response.get("stop_reason") in _INCOMPLETE_ANTHROPIC:
+            return self.config.error("incomplete_response", "Response did not complete")
         content = self._content_to_text(response.get("content", []))
         if not content:
             return self._invalid_response(
@@ -484,8 +487,8 @@ class ConfiguredLLMClient(LLMClient):
                 if stop_reason:
                     finish_reason = stop_reason
             elif event_type == "message_stop":
-                if finish_reason == "max_tokens":
-                    yield self.config.error("incomplete_response", "Response reached max_tokens")
+                if finish_reason in _INCOMPLETE_ANTHROPIC:
+                    yield self.config.error("incomplete_response", "Response did not complete")
                     return
                 yield {
                     "delta": "",

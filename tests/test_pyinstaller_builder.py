@@ -93,6 +93,82 @@ def test_application_executable_preserves_console_mode(tmp_path, monkeypatch):
     assert "core.web.server" in captured["target"].hidden_imports
 
 
+def test_standalone_targets_include_web_and_only_declared_figure_references(monkeypatch):
+    import json
+    from pathlib import Path
+
+    import pytest
+
+    from scripts.ci import build_gui_exe as gui
+
+    root = Path(__file__).resolve().parents[1]
+    manifest = json.loads((root / "install.json").read_text(encoding="utf-8"))
+    references = {
+        name for name in manifest["components"]["cli"]["files"]
+        if name.startswith("docs/references/figure/")
+    }
+    assert len(references) == 7
+    frontend = {
+        f"core/web/frontend/{name}"
+        for name in (
+            "index.html", "app.js", "style.css",
+            "records.js", "records.css", "record-templates.json",
+            "reader.js", "reader.css",
+        )
+    }
+    targets = []
+
+    def capture(_root, target):
+        targets.append(target)
+
+    monkeypatch.setattr(builder, "build_executable", capture)
+    monkeypatch.setattr(gui, "build_executable", capture)
+    builder.build_application(root)
+    with pytest.raises(SystemExit, match="did not produce"):
+        gui.main()
+    assert {target.output_name for target in targets} == {"SuperMedicine", "SuperMedicineGUI"}
+    for target in targets:
+        assert references | frontend <= set(target.required_files)
+        assert all((root / name).is_file() for name in target.required_files)
+        assert "core" in target.data_items
+        docs = {name for name in target.data_items if isinstance(name, str) and name.startswith("docs")}
+        assert docs == references
+        # Exercise the real path translation without invoking PyInstaller.
+        args = builder._add_data_args(root, tuple(sorted(docs)) + ("core",))
+        for name in references:
+            assert f"--add-data={root / name}{builder._separator()}{Path(name).parent}" in args
+        assert f"--add-data={root / 'core'}{builder._separator()}core" in args
+
+
+def test_missing_runtime_file_stops_before_dependency_install_or_build(tmp_path, monkeypatch):
+    import pytest
+
+    (tmp_path / "entry.py").write_text("pass", encoding="utf-8")
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("No process should run with missing application resources")
+
+    monkeypatch.setattr(builder.subprocess, "run", unexpected)
+    for name in (
+        "docs/references/figure/journal_specs.md",
+        "core/web/frontend/app.js",
+        "core/web/frontend/records.js",
+        "core/web/frontend/reader.js",
+        "core/web/frontend/reader.css",
+        "core/web/frontend/records.css",
+        "core/web/frontend/record-templates.json",
+    ):
+        target = builder.PyInstallerTarget(
+            entry_script="entry.py", output_name="Demo",
+            data_items=(), hidden_imports=(), icon=tmp_path / "logo.ico",
+            required_files=(name,),
+        )
+        with pytest.raises(SystemExit, match="runtime resource") as error:
+            builder.build_executable(tmp_path, target)
+        assert name in str(error.value)
+    assert not (tmp_path / "dist").exists()
+
+
 def test_packaged_application_gate_uses_clean_cwd_and_real_opentui_modes(
     tmp_path, monkeypatch
 ):

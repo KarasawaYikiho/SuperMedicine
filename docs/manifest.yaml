@@ -6,6 +6,7 @@ documents:
   - {path: CONTRIBUTING.md, audience: contributor, role: policy}
   - {path: SECURITY.md, audience: user, role: security-policy}
   - {path: THIRD_PARTY_NOTICES.md, audience: user, role: legal, release_critical: true}
+  - {path: core/tui/notices/opentui/FFMPEG-SOURCE.md, audience: maintainer, role: legal, release_critical: true}
   - {path: docs/README.md, audience: user, role: documentation-index}
   - {path: docs/api/README.md, audience: developer, role: api-index}
   - {path: docs/architecture/README.md, audience: maintainer, role: architecture-index}

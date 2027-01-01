@@ -1,0 +1,130 @@
+// Exercise the production reader controller without a browser, desktop or network.
+import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import vm from "node:vm"
+
+class Control extends EventTarget {
+  value = ""
+  children = []
+  classList = {
+    toggle(name, on) { this[name] = Boolean(on) },
+    contains(name) { return Boolean(this[name]) },
+  }
+  set textContent(value) { this.raw = value; this.children = [] }
+  get textContent() { return (this.raw || "") + this.children.map(child => child.textContent).join("") }
+  replaceChildren(...nodes) { this.raw = ""; this.children = []; this.append(...nodes) }
+  append(...nodes) {
+    for (let node of nodes) {
+      if (typeof node === "string") node = Object.assign(new Control(), { textContent: node })
+      node.parent = this
+      this.children.push(node)
+    }
+  }
+  appendChild(node) { this.append(node) }
+  remove() { this.parent.children = this.parent.children.filter(node => node !== this) }
+  setAttribute(key, value) { this[key] = value }
+  querySelectorAll() { return [] }
+  querySelector(name) { return this.children.find(n => n.className?.split(" ").includes(name.slice(1))) }
+  emit(name) { this.dispatchEvent(new Event(name)) }
+  dataset = {}
+  showModal() { this.open = true }
+  close() { this.open = false }
+  scrollIntoView() {}
+}
+const tick = () => new Promise(resolve => setImmediate(resolve))
+const nodes = new Map()
+function id(name) {
+  if (!nodes.has(name)) nodes.set(name, new Control())
+  return nodes.get(name)
+}
+const el = name => id("reader-" + name)
+const document = Object.assign(new EventTarget(), {
+  createElement: () => new Control(),
+  getElementById: id,
+})
+const context = { document, AbortController }
+vm.runInNewContext(readFileSync(new URL("../core/web/frontend/reader.js", import.meta.url), "utf8"), context)
+const requests = []
+let delay
+const reader = context.createPaperReader({
+  authorize: async () => ({ expected_revision: "revision" }),
+  confirm: async () => true,
+  toggleTheme() {},
+  async api(method, path, body, signal) {
+    requests.push({ method, path, body, signal })
+    if (delay) return new Promise(resolve => { delay = resolve })
+    const [, paper, page] = path.match(/\/papers\/([^/]+)(?:\/pages\/(\d+))?/)
+    if (page) return { paper_id: paper, page: Number(page), text: "Text " + page }
+    if (method === "GET") return { id: paper, pages: 2, title: paper, imported_at: "v1" }
+    return {
+      status: "success", output: "An answer [2]", citations: [2],
+      sources: [{ paper_id: paper, page: 1 }, { paper_id: paper, page: 2, text: "Text 2" }],
+    }
+  },
+})
+function draft(value) {
+  el("question").value = value
+  el("question").emit("input")
+}
+async function submit(value) {
+  draft(value)
+  el("composer").emit("submit")
+  await tick()
+}
+
+await reader.open("ws", "paper")
+await submit("First question")
+assert.equal(requests.at(-1).body.page, 1)
+const references = el("messages").children[0].children.filter(c => c.className === "reader-reference")
+assert.equal(references.length, 1)
+assert.equal(references[0].textContent, "[2] 第 2 页")
+references[0].emit("click")
+await tick()
+assert.equal(el("text").textContent, "Text 2")
+await submit("Follow-up")
+const follow = requests.at(-1).body
+assert.equal(follow.page, 2)
+assert.equal(follow.history.length, 2)
+assert.equal(follow.history[1].content, "An answer [2]")
+draft("Not for other workspaces")
+reader.close()
+assert.equal(reader.hasDraft(), true)
+await reader.open("other", "paper")
+assert.equal(el("question").value, "")
+assert.equal(el("messages").textContent, "")
+await reader.open("ws", "another")
+assert.equal(el("question").value, "")
+assert.equal(el("messages").textContent, "")
+
+// A late metadata response must not expose the cached draft or repaint a new article.
+delay = true
+const loading = reader.open("ws", "paper")
+assert.equal(el("question").disabled, true)
+assert.equal(el("question").value, "")
+const old = requests.at(-1)
+const resolve = delay
+delay = null
+await reader.open("ws", "another")
+resolve({id: "paper", pages: 1, imported_at: "v1", title: "Late"})
+await loading
+assert.equal(old.signal.aborted, true)
+assert.equal(el("title").textContent, "another")
+await reader.open("ws", "paper")
+assert.equal(el("question").value, "Not for other workspaces")
+assert.equal(el("messages").children.length, 2)
+assert.equal(el("page").value, "2")
+
+delay = true
+await submit("Pending question")
+const pending = requests.at(-1)
+reader.forget("ws")
+assert.equal(pending.signal.aborted, true)
+delay({ status: "success", output: "late reply" })
+delay = null
+await tick()
+await reader.open("ws", "paper")
+assert.equal(reader.hasDraft(), false)
+assert.equal(el("question").value, "")
+assert.equal(el("messages").textContent, "")
+assert.equal(el("page").value, "1")
+console.log("Reader state, citations, history, retired workspaces and late responses passed")

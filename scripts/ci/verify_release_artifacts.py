@@ -14,19 +14,71 @@ from pathlib import Path
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from scripts.ci import validate_release_tag
+from scripts.ci._packaging_common import INCLUDE_DIRS, INCLUDE_FILES, should_exclude
+from scripts.ci.check_opentui_dependencies import NOTICE_FILES
+from scripts.ci.relink_sources import SOURCES
 from scripts.ci.validate_release_tag import package_version, validate
 
-REQUIRED_MEMBERS = {
-    "install.py",
-    "install_entry.py",
-    "install.json",
-    "pyproject.toml",
-    "core/__init__.py",
-    "installer/__init__.py",
+EXECUTABLES = {
+    "SuperMedicineNative.exe",
     "dist/SuperMedicine.exe",
     "SuperMedicineGUI.exe",
     "SuperMedicineInstaller.exe",
 }
+NATIVE_RESOURCES = {"NATIVE_NOTICES.txt"}
+REQUIRED_MEMBERS = {
+    *EXECUTABLES, *INCLUDE_FILES, *NOTICE_FILES, *NATIVE_RESOURCES, *SOURCES,
+    "core/__init__.py", "installer/__init__.py", "installer/entrypoint.py",
+    "installer/component_installer.py", "installer/exe_release.py",
+    "permission/default_policy.yaml", "plugins/rag/plugin.yaml", "plugins/harness/plugin.yaml",
+    "core/web/frontend/index.html", "core/web/frontend/app.js", "core/web/frontend/style.css",
+    "core/web/frontend/records.js", "core/web/frontend/records.css",
+    "core/web/frontend/reader.js", "core/web/frontend/reader.css",
+    "core/web/frontend/record-templates.json", "core/tui/opentui_runtime.mjs",
+}
+
+
+def _verify_source_files(archive: Path, root: str, members: set[str], sha: str) -> None:
+    """Compare the shipped source to the named Git tree, independent of the working copy."""
+    repo = validate_release_tag.REPOSITORY_ROOT
+    manifest = json.loads(subprocess.check_output(["git", "show", f"{sha}:install.json"], cwd=repo))
+    docs = [p for p in manifest["components"]["cli"]["files"] if p.startswith("docs/")]
+    files = set(INCLUDE_FILES).union(docs, NATIVE_RESOURCES)
+    listing = subprocess.check_output(
+        ["git", "ls-tree", "-r", "-z", sha], cwd=repo
+    )
+    objects = {}
+    for entry in listing.split(b"\0"):
+        if not entry:
+            continue
+        info, raw_name = entry.split(b"\t", 1)
+        name = raw_name.decode("utf-8")
+        if name not in files and name.partition("/")[0] not in INCLUDE_DIRS:
+            continue
+        mode, kind, oid = info.split()
+        if mode not in {b"100644", b"100755"} or kind != b"blob" or should_exclude(Path(name)):
+            raise ValueError(f"invalid release source: {name}")
+        objects[name] = oid
+    if files - objects.keys() or members != set(objects) | EXECUTABLES | set(SOURCES):
+        raise ValueError("release contents do not match the source inventory")
+    # Read all small tracked resources in one Git process. Generated EXEs
+    # are covered by the archive checksum and the separate Windows smoke job.
+    blobs = subprocess.check_output(
+        ["git", "cat-file", "--batch"], cwd=repo, input=b"\n".join(objects.values()) + b"\n"
+    )
+    offset = 0
+    with zipfile.ZipFile(archive) as bundle:
+        for name, oid in objects.items():
+            end = blobs.index(b"\n", offset)
+            actual, kind, size = blobs[offset:end].split()
+            start = end + 1
+            offset = start + int(size)
+            item = bundle.getinfo(f"{root}/{name}")
+            if (actual != oid or kind != b"blob" or item.file_size != int(size)
+                    or bundle.read(item) != blobs[start:offset]):
+                raise ValueError(f"release file differs from source commit: {name}")
+            offset += 1
 
 
 def sha256(path: Path) -> str:
@@ -52,6 +104,7 @@ def verify(archive: Path, checksum: Path) -> dict[str, object]:
 
     root = f"SuperMedicine v{package_version()}"
     members: set[str] = set()
+    binary_digests = {}
     try:
         with zipfile.ZipFile(archive) as bundle:
             for item in bundle.infolist():
@@ -75,6 +128,14 @@ def verify(archive: Path, checksum: Path) -> dict[str, object]:
                     raise ValueError(f"duplicate release archive member: {relative!r}")
                 if relative in REQUIRED_MEMBERS and not item.file_size:
                     raise ValueError(f"empty release archive member: {relative!r}")
+                if relative in EXECUTABLES or relative in SOURCES:
+                    hasher = hashlib.sha256()
+                    with bundle.open(item) as stream:
+                        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                            hasher.update(chunk)
+                    if relative in SOURCES and hasher.hexdigest() != SOURCES[relative][0]:
+                        raise ValueError(f"third-party source checksum mismatch: {relative}")
+                    binary_digests[relative] = hasher.hexdigest()
                 members.add(relative)
             missing = sorted(REQUIRED_MEMBERS - members)
             if missing:
@@ -90,6 +151,7 @@ def verify(archive: Path, checksum: Path) -> dict[str, object]:
         "sha256": digest,
         "checksum_sha256": hashlib.sha256(declaration).hexdigest(),
         "root": root,
+        "binary_sha256": binary_digests,
         "members": sorted(members),
     }
 
@@ -100,7 +162,11 @@ def verification_report(
     identity = validate(tag, sha, dry_run=dry_run, allow_non_tag=dry_run)
     if tag != identity["release_label"] or archive.name != identity["archive_name"]:
         raise ValueError("release artifact or tag does not match package version")
-    return {**verify(archive, checksum), "tag": tag, "source_sha": sha}
+    report = verify(archive, checksum)
+    members = report["members"]
+    assert isinstance(members, list)
+    _verify_source_files(archive, str(report["root"]), set(members), sha)
+    return {**report, "tag": tag, "source_sha": sha}
 
 
 def report_bytes(report: dict[str, object]) -> bytes:

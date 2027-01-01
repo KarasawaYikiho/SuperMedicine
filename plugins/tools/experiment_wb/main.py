@@ -1,10 +1,4 @@
-"""Western Blot experiment calculation plugin entry point.
-
-The plugin exposes deterministic bench-calculation helpers through the standard
-``plugin.yaml + main.py execute(action, params, context)`` contract. It performs
-only arithmetic and input validation; it does not provide clinical advice or
-replace local laboratory SOP review.
-"""
+"""Western blot calculation plugin entry point."""
 
 from __future__ import annotations
 
@@ -15,11 +9,7 @@ from plugins.base_plugin import plugin_result
 
 PLUGIN_NAME = "experiment-wb"
 
-MEDICAL_BOUNDARY = (
-    "Current-stage SuperMedicine output: deterministic experiment calculation "
-    "helper only; not clinical medical advice, not a validated wet-lab SOP, and "
-    "requires qualified human review before laboratory use."
-)
+MEDICAL_BOUNDARY = "Verify the source data and units."
 
 ACTION_CONTRACTS: dict[str, dict[str, Any]] = {
     "experiment.wb.normalize_loading": {

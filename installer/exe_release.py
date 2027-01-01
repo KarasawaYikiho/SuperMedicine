@@ -13,6 +13,7 @@ import os
 import shutil
 import sys
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -77,7 +78,7 @@ def resolve_desktop_dir(desktop_dir: str | os.PathLike[str] | None = None) -> Pa
     """Resolve the Desktop directory, allowing tests/callers to inject it."""
 
     if desktop_dir is not None:
-        return Path(desktop_dir).expanduser()
+        return Path(desktop_dir).expanduser().resolve()
     return Path.home() / "Desktop"
 
 
@@ -140,11 +141,15 @@ def validate_release_payload_root(
 ) -> Path:
     """Validate that a payload root follows the unified release layout."""
 
-    root = resolve_release_payload_root(source_root)
+    root = resolve_release_payload_root(source_root).resolve()
     missing = [
         relative.as_posix()
         for relative in RELEASE_PAYLOAD_REQUIRED_PATHS
-        if not (root / relative).exists()
+        if (root / relative).resolve() != root / relative
+        or not (
+            (root / relative).is_dir() if relative in (Path("core"), Path("permission"))
+            else (root / relative).is_file() and (root / relative).stat().st_size
+        )
     ]
     if missing:
         raise FileNotFoundError(
@@ -216,11 +221,17 @@ def release_payload_to_directory(
     source_root: str | os.PathLike[str] | None = None,
     overwrite: bool = False,
     dry_run: bool = False,
+    owned: set[str] | None = None,
+    on_copied: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     """Extract/copy the unified release payload into a user-selected directory."""
 
     payload_root = validate_release_payload_root(source_root)
-    install_dir = Path(target_dir).expanduser()
+    install_dir = Path(target_dir).expanduser().resolve()
+    if payload_root == install_dir or payload_root.is_relative_to(install_dir):
+        raise ExeReleaseError("Choose a separate directory outside the source payload")
+    if install_dir.is_relative_to(payload_root):
+        raise ExeReleaseError("The destination must be outside the source payload")
     files = iter_release_payload_files(payload_root)
     planned_targets = [
         _safe_directory_target(install_dir, relative) for _, relative in files
@@ -245,34 +256,19 @@ def release_payload_to_directory(
         )
         return result
 
-    if dry_run:
-        result.update({"status": "dry-run", "reason": "would-extract"})
-        logger.info(
-            "Release payload extraction dry-run: source=%s target=%s files=%s overwrite=%s",
-            payload_root,
-            install_dir,
-            len(files),
-            overwrite,
-        )
-        return result
+    from installer.component_installer import copy_install_files
 
-    try:
-        for source, relative in files:
-            target = _safe_directory_target(install_dir, relative)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, target)
-    except Exception as exc:
-        logger.error(
-            "Release payload extraction failed: source=%s target=%s error=%s",
-            payload_root,
-            install_dir,
-            exc,
-        )
-        raise
-
-    result.update(
-        {"status": "copied", "reason": "overwritten" if existing else "created"}
+    copy_install_files(
+        install_dir, files, result, overwrite=overwrite, dry_run=dry_run,
+        owned=owned, on_copied=on_copied,
     )
+    if dry_run:
+        result["reason"] = "would-extract"
+        logger.info("Release payload extraction dry-run: target=%s files=%s", install_dir, len(files))
+        return result
+    if result["status"] != "copied":
+        return result
+    result["reason"] = "overwritten" if existing else "created"
     logger.info(
         "Release payload extraction completed: target=%s files=%s",
         install_dir,
@@ -299,6 +295,11 @@ def _exe_search_candidates(requested: Path) -> list[Path]:
 
     for root in roots:
         _append_unique_path(candidates, root / requested)
+
+    if requested.name.casefold() not in {
+        DEFAULT_GUI_TARGET_FILENAME.casefold(), DEFAULT_TARGET_FILENAME.casefold()
+    }:
+        return candidates
 
     search_paths = (
         DEFAULT_GUI_EXE_SEARCH_RELATIVE_PATHS

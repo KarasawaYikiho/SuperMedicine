@@ -18,6 +18,8 @@ TEXT_SUFFIXES = {
     ".ps1",
     ".py",
     ".pyi",
+    ".rs",
+    ".sql",
     ".sh",
     ".toml",
     ".txt",
@@ -40,6 +42,7 @@ FORBIDDEN_PARTS = {
     "build",
     "dist",
     "node_modules",
+    "target",
 }
 FORBIDDEN_TEST_PATTERNS = (
     "tests/test_tmp_*.py",

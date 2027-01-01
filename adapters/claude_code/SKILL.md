@@ -1,17 +1,17 @@
 ---
 name: supermedicine
-description: SuperMedicine is the single user-facing Claude Code optional-adapter surface for the modular medical research assistant framework with RAG, Harness, statistical analysis tools, medical writing standards (CONSORT/STROBE/PRISMA/STARD), citation formatting (AMA/Vancouver), internal role-context orchestration, and runtime permission enforcement.
+description: Check the local Claude Code CLI and run authorized SuperMedicine requests.
 ---
 
 # SuperMedicine · optional Claude Code adapter
 
-Use this adapter to check the local CLI or request an authorized invocation. The only user-facing Agent/surface is **SuperMedicine**. Each internal role is workflow context, not a Claude Code Agent. A missing CLI is an optional integration failure, not a SuperMedicine core failure.
+Users interact with **SuperMedicine**. Internal roles supply workflow context. If the Claude Code CLI is missing, the rest of SuperMedicine remains available.
 
 ## Installation Manifest Entry
 
 `install.json` registers `claude-code` with entry file: `adapters/claude_code/SKILL.md` and module `adapters/claude_code/adapter.py`.
 
-Supported adapter tool IDs are limited to:
+The adapter supports three tools.
 
 | Tool | Result |
 | --- | --- |
@@ -19,15 +19,15 @@ Supported adapter tool IDs are limited to:
 | `claude.runtime_status` | Availability of the local CLI |
 | `claude.invoke` | `claude --print` only after runtime authorization |
 
-Return denial, timeout, invalid input, unsupported operation or unavailable runtime explicitly. No native Claude Code skill loading is implemented. No native Claude Code subagent dispatch is implemented.
+Report denials, timeouts, invalid input, unsupported operations and unavailable runtimes separately. Native Claude Code skill loading and subagent dispatch are unavailable.
 
 ## Provider and data policy
 
-Use SuperMedicine settings, `SM_LLM_*` or provider environment references such as `OPENAI_API_KEY` and `ANTHROPIC_API_KEY`. OpenAI-compatible and Anthropic-compatible endpoints and OpenRouter are provider configurations, not permission to send data. Use `<redacted>`, never plaintext API key examples, private endpoints or raw logs.
+Use SuperMedicine settings, `SM_LLM_*` or environment references such as `OPENAI_API_KEY` and `ANTHROPIC_API_KEY`. Confirm authorization before sending data to OpenAI-compatible and Anthropic-compatible endpoints or OpenRouter. Replace secrets with `<redacted>` and omit private endpoints and raw logs.
 
 ## Core examples
 
-These local Python examples illustrate plugin behavior, not additional adapter tools. For a disposable search:
+These Python examples call local plugins directly. The first creates a temporary search index.
 
 ```python
 from tempfile import TemporaryDirectory
@@ -42,7 +42,7 @@ with TemporaryDirectory() as folder:
     assert result["status"] == "success" and result["output"]["items"]
 ```
 
-For formatting, supply known metadata. This example is fictional:
+The formatter accepts bibliographic metadata. This example uses a fictional article.
 
 ```python
 from plugins.standards.medical_citation.ama_format import AMAFormatter, JournalArticle
@@ -55,4 +55,4 @@ citation = formatter.format_journal(JournalArticle(
 assert "Example only" in citation
 ```
 
-Use the shared runtime for real requests. Keep citations tied to sources and distinguish missing evidence from a negative finding. SuperMedicine does not provide clinical advice. Research outputs require human expert review.
+Use the shared runtime for real requests. Cite the source and page for each claim. If the search finds no evidence, report that gap separately from any negative findings in the papers.

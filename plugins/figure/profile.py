@@ -8,23 +8,13 @@ and preliminary chart-type suggestions.
 
 from __future__ import annotations
 
-import io
 import math
 import os
-import sys
 import warnings
 from typing import Any
 
 import numpy as np
 import pandas as pd
-
-# Windows GBK terminal: force UTF-8 for unicode arrows/brackets
-if sys.stdout.encoding and sys.stdout.encoding.lower() != "utf-8":
-    try:
-        sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8")
-    except Exception:
-        pass
-
 
 # Data type constants
 TYPE_CONTINUOUS = "continuous"
@@ -38,6 +28,8 @@ TYPE_UNKNOWN = "unknown"
 
 def _detect_column_type(s: pd.Series) -> str:
     """Identify column data type. Rules ordered by decreasing reliability."""
+    if s.isna().all():
+        return TYPE_UNKNOWN
     if pd.api.types.is_datetime64_any_dtype(s):
         return TYPE_DATETIME
     if pd.api.types.is_bool_dtype(s):
@@ -53,7 +45,7 @@ def _detect_column_type(s: pd.Series) -> str:
         if s.cat.ordered:
             return TYPE_ORDINAL
         return TYPE_CATEGORICAL
-    if pd.api.types.is_object_dtype(s):
+    if pd.api.types.is_object_dtype(s) or pd.api.types.is_string_dtype(s.dtype):
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
@@ -108,11 +100,11 @@ def _profile_continuous(s: pd.Series) -> dict:
         "sd": float(s.std(ddof=1)) if len(s) > 1 else 0.0,
         "min": float(s.min()),
         "max": float(s.max()),
-        "skewness": skew,
+        "skewness": skew if math.isfinite(skew) else None,
         "skew_label": _label_skew(skew),
         "n_outliers_iqr": out_n,
-        "outlier_lo": out_lo,
-        "outlier_hi": out_hi,
+        "outlier_lo": out_lo if math.isfinite(out_lo) else None,
+        "outlier_hi": out_hi if math.isfinite(out_hi) else None,
         "needs_log_axis": _suggest_log_axis(s),
     }
 
@@ -133,7 +125,7 @@ def _suggest_log_axis(s: pd.Series) -> bool:
     s = s.dropna()
     if (s <= 0).any() or len(s) < 5:
         return False
-    return s.max() / max(s.min(), 1e-300) > 100
+    return bool(s.max() / max(s.min(), 1e-300) > 100)
 
 
 def _profile_categorical(s: pd.Series) -> dict:
@@ -161,9 +153,12 @@ def _correlation_matrix(df: pd.DataFrame, cont_cols: list[str]) -> dict | None:
     for i, a in enumerate(cols):
         for b in cols[i + 1 :]:
             r = float(corr.loc[a, b])
+            if not math.isfinite(r):
+                continue
             pairs.append({"a": a, "b": b, "r": r, "magnitude": _label_r(r)})
     pairs.sort(key=lambda x: -abs(x["r"]))
-    return {"columns": cols, "matrix": corr.round(3).to_dict(), "pairs_sorted": pairs}
+    matrix = corr.round(3).astype(object).where(corr.notna(), None)
+    return {"columns": cols, "matrix": matrix.to_dict(), "pairs_sorted": pairs}
 
 
 def _label_r(r: float) -> str:
@@ -286,7 +281,7 @@ def profile_data(source, group_cols: list[str] | None = None) -> dict:
     if isinstance(source, pd.DataFrame):
         df = source.copy()
         path_label = "<DataFrame>"
-    elif isinstance(source, str) and os.path.exists(source):
+    elif isinstance(source, (str, os.PathLike)) and os.path.isfile(source):
         ext = os.path.splitext(source)[1].lower()
         if ext in (".xlsx", ".xls"):
             df = pd.read_excel(source)
@@ -294,10 +289,14 @@ def profile_data(source, group_cols: list[str] | None = None) -> dict:
             df = pd.read_csv(source, sep="\t")
         else:
             df = pd.read_csv(source)
-        path_label = source
+        path_label = str(source)
     else:
         raise ValueError(f"Cannot read data from {source!r}")
 
+    if df.empty or not df.columns.is_unique:
+        raise ValueError("Expected a non-empty table with unique column names")
+    if group_cols is not None and not isinstance(group_cols, list):
+        raise ValueError("group_cols must be a list of column names")
     group_cols = group_cols or []
     for g in group_cols:
         if g not in df.columns:
@@ -309,6 +308,8 @@ def profile_data(source, group_cols: list[str] | None = None) -> dict:
     warn_list: list[str] = []
     for c in df.columns:
         s = df[c]
+        if pd.api.types.is_numeric_dtype(s) and s.isin([np.inf, -np.inf]).any():
+            raise ValueError("Numeric columns cannot contain infinite values")
         ctype = _detect_column_type(s)
         n_total = len(s)
         n_null = int(s.isnull().sum())
@@ -371,10 +372,12 @@ def render_report(info: dict) -> str:
     for c, m in info["columns"].items():
         summary = ""
         if m["type"] == TYPE_CONTINUOUS:
+            skew = m.get("skewness")
+            skew_display = f"{skew:.2f}" if skew is not None else "unknown"
             summary = (
                 f"mean={m.get('mean', 0):.3g}, sd={m.get('sd', 0):.3g}, "
                 f"range=[{m.get('min', 0):.3g}, {m.get('max', 0):.3g}], "
-                f"skew={m.get('skewness', 0):.2f} ({m.get('skew_label')})"
+                f"skew={skew_display} ({m.get('skew_label')})"
             )
             if m.get("n_outliers_iqr", 0):
                 summary += f"; outliers={m['n_outliers_iqr']} (IQR)"

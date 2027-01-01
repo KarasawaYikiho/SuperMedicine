@@ -34,6 +34,28 @@ def clean_text(value: Any) -> str:
     return str(redact_sensitive(_CONTROL.sub("", _ESCAPE.sub("", text))))
 
 
+class AssistantLines:
+    """Expose only complete redacted lines, even when a credential spans chunks."""
+
+    def __init__(self) -> None:
+        self._pending: list[str] = []
+
+    def take(self, info: dict[str, Any]) -> str:
+        if info.get("kind") != "assistant_delta":
+            return ""
+        chunk = info.get("content") or info.get("message")
+        if not isinstance(chunk, str):
+            return ""
+        line, separator, tail = chunk.rpartition("\n")
+        if not separator:
+            self._pending.append(chunk)
+            return ""
+        self._pending.append(line + separator)
+        text = clean_text("".join(self._pending))
+        self._pending = [tail] if tail else []
+        return text
+
+
 def _source_view(item: Any) -> dict[str, Any]:
     if isinstance(item, str):
         return {"id": clean_text(item).strip()} if item.strip() else {}
@@ -42,7 +64,7 @@ def _source_view(item: Any) -> dict[str, Any]:
     source: dict[str, Any] = {}
     nested = item.get("metadata")
     nested = nested if isinstance(nested, dict) else {}
-    for key in ("id", "source_id", "title", "chunk_id", "page", "doi", "pmid", "snippet"):
+    for key in ("id", "paper_id", "source_id", "title", "chunk_id", "page", "doi", "pmid", "snippet"):
         value = item.get(key)
         if value in (None, ""):
             value = nested.get(key)
@@ -114,19 +136,19 @@ def public_chat_result(result: Any) -> dict[str, Any]:
     paragraphs = [text.strip()]
     rag_status = rag.get("status")
     if rag_status == "degraded":
-        paragraphs.append("部分检索服务不可用，以下结果可能不完整。")
+        paragraphs.append("部分检索服务不可用。")
     if any(sources):
-        paragraphs.append("检索来源（不代表已核实结论）\n" + "\n".join(
+        paragraphs.append("检索来源\n" + "\n".join(
             f"[{index}] {_source_label(source)}" for index, source in enumerate(sources, 1) if source
         ))
     elif rag_status in ("empty", "degraded", "used"):
-        paragraphs.append("未检索到可用来源，请勿将回答视为已有文献证实。")
+        paragraphs.append("未检索到可用来源。")
     review = metadata.get("citation_review")
     review_status = review.get("status") if isinstance(review, dict) else review
     if review_status == "unknown_reference":
-        paragraphs.append("回答包含未在检索来源中找到的引用，请核对原文。")
+        paragraphs.append("部分引用未在检索来源中找到。")
     elif review_status == "unverified":
-        paragraphs.append("引用尚未核实，请核对原文。")
+        paragraphs.append("引用待核实。")
     public: dict[str, Any] = {
         "status": "success",
         "output": text,

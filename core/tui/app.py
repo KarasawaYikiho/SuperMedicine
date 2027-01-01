@@ -27,8 +27,8 @@ class TUIStatus:
     message: str
     labels: dict[str, str]
     interactive: bool
-    runtime_name: str = "@opentui/core"
-    runtime_version: str = "0.4.3"
+    runtime_name: str = runtime_info().package
+    runtime_version: str = runtime_info().version
 
 
 def _project_root(project_root: Path | str | None) -> Path:

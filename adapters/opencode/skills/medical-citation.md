@@ -36,4 +36,6 @@ result = execute("standard.citation.ama", {
 assert result["status"] == "success" and result["output"]["citation"]
 ```
 
-Formatting does not verify a source or prove that it supports a claim. Human review is required. Use only configured OpenAI-compatible, Anthropic-compatible or OpenRouter metadata; show secrets as `<redacted>`. Without a runtime bridge, report degraded dispatch.
+Compare the reference with the original record. Check the cited passage for support before attaching it to a claim.
+
+Use configured OpenAI-compatible, Anthropic-compatible or OpenRouter settings. Mask secrets as `<redacted>`. If the runtime bridge is missing, report that dispatch is unavailable.

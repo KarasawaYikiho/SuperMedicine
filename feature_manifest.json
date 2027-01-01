@@ -166,19 +166,19 @@
       "feature_id": "adapter:claude-code",
       "category": "adapter",
       "entrypoint": "adapter:claude-code",
-      "expected_result": "Preserves declared adapter entrypoint."
+      "expected_result": "Reports local CLI availability and returns a permission-checked invocation result or a structured unavailable state."
     },
     {
       "feature_id": "adapter:opencode",
       "category": "adapter",
       "entrypoint": "adapter:opencode",
-      "expected_result": "Preserves declared adapter entrypoint."
+      "expected_result": "Lists the optional integration and reports degraded dispatch when no orchestrator is attached."
     },
     {
       "feature_id": "adapter:standalone",
       "category": "adapter",
       "entrypoint": "adapter:standalone",
-      "expected_result": "Preserves declared adapter entrypoint."
+      "expected_result": "Runs local tools under project path and permission checks and identifies simulated dispatch."
     },
     {
       "feature_id": "agent:alpha",
@@ -215,326 +215,326 @@
     {
       "feature_id": "cli:add",
       "category": "cli",
-      "entrypoint": "cli:add",
-      "expected_result": "Preserves declared cli entrypoint."
+      "entrypoint": "supermedicine tool add | supermedicine llm add | supermedicine experience add",
+      "expected_result": "Adds a provider, a selected workspace tool or a confirmed note through the corresponding command group."
     },
     {
       "feature_id": "cli:add-config",
       "category": "cli",
-      "entrypoint": "cli:add-config",
-      "expected_result": "Preserves declared cli entrypoint."
+      "entrypoint": "supermedicine experiment add-config",
+      "expected_result": "Registers a named configuration or reports a validation error."
     },
     {
       "feature_id": "cli:authorize",
       "category": "cli",
-      "entrypoint": "cli:authorize",
-      "expected_result": "Preserves declared cli entrypoint."
+      "entrypoint": "supermedicine permission authorize",
+      "expected_result": "Grants access to the selected directory under the active path policy."
     },
     {
       "feature_id": "cli:context",
       "category": "cli",
-      "entrypoint": "cli:context",
-      "expected_result": "Preserves declared cli entrypoint."
+      "entrypoint": "supermedicine experiment context",
+      "expected_result": "Shows the selected session context without submitting changes."
     },
     {
       "feature_id": "cli:delete",
       "category": "cli",
-      "entrypoint": "cli:delete",
-      "expected_result": "Preserves declared cli entrypoint."
+      "entrypoint": "supermedicine workspace delete | supermedicine paper delete | supermedicine experience delete",
+      "expected_result": "Checks the target confirmation before removing a workspace, paper or note."
     },
     {
       "feature_id": "cli:diagnose",
       "category": "cli",
-      "entrypoint": "cli:diagnose",
-      "expected_result": "Preserves declared cli entrypoint."
+      "entrypoint": "supermedicine diagnose",
+      "expected_result": "Shows configuration, model and installation diagnostics without exposing API keys."
     },
     {
       "feature_id": "cli:edit",
       "category": "cli",
-      "entrypoint": "cli:edit",
-      "expected_result": "Preserves declared cli entrypoint."
+      "entrypoint": "supermedicine paper edit | supermedicine experience edit",
+      "expected_result": "Updates the selected paper metadata or note while preserving its identity."
     },
     {
       "feature_id": "cli:enrich",
       "category": "cli",
-      "entrypoint": "cli:enrich",
-      "expected_result": "Preserves declared cli entrypoint."
+      "entrypoint": "supermedicine paper enrich",
+      "expected_result": "Requires confirmation for external metadata enrichment and reports the result."
     },
     {
       "feature_id": "cli:experience",
       "category": "cli",
-      "entrypoint": "cli:experience",
-      "expected_result": "Preserves declared cli entrypoint."
+      "entrypoint": "supermedicine experience",
+      "expected_result": "Offers note suggestion, review, editing and export commands."
     },
     {
       "feature_id": "cli:experiment",
       "category": "cli",
-      "entrypoint": "cli:experiment",
-      "expected_result": "Preserves declared cli entrypoint."
+      "entrypoint": "supermedicine experiment",
+      "expected_result": "Lists and manages saved session records."
     },
     {
       "feature_id": "cli:export",
       "category": "cli",
-      "entrypoint": "cli:export",
-      "expected_result": "Preserves declared cli entrypoint."
+      "entrypoint": "supermedicine experience export",
+      "expected_result": "Exports the requested notes in the selected supported format."
     },
     {
       "feature_id": "cli:follow",
       "category": "cli",
-      "entrypoint": "cli:follow",
-      "expected_result": "Preserves declared cli entrypoint."
+      "entrypoint": "supermedicine log follow",
+      "expected_result": "Tails redacted log entries with optional file or session filtering."
     },
     {
       "feature_id": "cli:import",
       "category": "cli",
-      "entrypoint": "cli:import",
-      "expected_result": "Preserves declared cli entrypoint."
+      "entrypoint": "supermedicine paper import",
+      "expected_result": "Copies an eligible paper to the workspace and reports indexing or OCR status."
     },
     {
       "feature_id": "cli:import-online",
       "category": "cli",
-      "entrypoint": "cli:paper import-online",
+      "entrypoint": "supermedicine paper import-online",
       "expected_result": "Imports a selected public paper into the named workspace and reports indexing status."
     },
     {
       "feature_id": "cli:init",
       "category": "cli",
-      "entrypoint": "cli:init",
-      "expected_result": "Preserves declared cli entrypoint."
+      "entrypoint": "supermedicine init | supermedicine workspace init | supermedicine tool init",
+      "expected_result": "Initializes project configuration, a named workspace or a workspace tool directory."
     },
     {
       "feature_id": "cli:list",
       "category": "cli",
-      "entrypoint": "cli:list",
-      "expected_result": "Preserves declared cli entrypoint."
+      "entrypoint": "supermedicine experiment list | supermedicine log list | supermedicine workspace list | supermedicine tool list | supermedicine llm list | supermedicine paper list | supermedicine experience list",
+      "expected_result": "Lists records in the chosen command group and respects workspace and language filters where applicable."
     },
     {
       "feature_id": "cli:llm",
       "category": "cli",
-      "entrypoint": "cli:llm",
-      "expected_result": "Preserves declared cli entrypoint."
+      "entrypoint": "supermedicine llm",
+      "expected_result": "Manages configured providers and the active model without printing stored secrets."
     },
     {
       "feature_id": "cli:location",
       "category": "cli",
-      "entrypoint": "cli:location",
-      "expected_result": "Preserves declared cli entrypoint."
+      "entrypoint": "supermedicine log location",
+      "expected_result": "Shows the active log storage location for a file or session."
     },
     {
       "feature_id": "cli:log",
       "category": "cli",
-      "entrypoint": "cli:log",
-      "expected_result": "Preserves declared cli entrypoint."
+      "entrypoint": "supermedicine log",
+      "expected_result": "Writes, lists, displays and follows local log reports."
     },
     {
       "feature_id": "cli:log-limit",
       "category": "cli",
-      "entrypoint": "cli:settings log-limit",
+      "entrypoint": "supermedicine settings log-limit",
       "expected_result": "Persists a validated application log size limit."
     },
     {
       "feature_id": "cli:mode",
       "category": "cli",
-      "entrypoint": "cli:mode",
-      "expected_result": "Preserves declared cli entrypoint."
+      "entrypoint": "supermedicine permission mode",
+      "expected_result": "Changes the file access mode and requires explicit consent for full access."
     },
     {
       "feature_id": "cli:paper",
       "category": "cli",
-      "entrypoint": "cli:paper",
-      "expected_result": "Preserves declared cli entrypoint."
+      "entrypoint": "supermedicine paper",
+      "expected_result": "Manages the workspace library and supports both local import and online metadata search."
     },
     {
       "feature_id": "cli:permission",
       "category": "cli",
-      "entrypoint": "cli:permission",
-      "expected_result": "Preserves declared cli entrypoint."
+      "entrypoint": "supermedicine permission",
+      "expected_result": "Reports the access policy and manages the external directory allowlist."
     },
     {
       "feature_id": "cli:multi-agent",
       "category": "cli",
-      "entrypoint": "cli:multi-agent",
+      "entrypoint": "supermedicine multi-agent",
       "expected_result": "Exposes the persisted optional four-role pipeline switch."
     },
     {
       "feature_id": "cli:enable",
       "category": "cli",
-      "entrypoint": "cli:enable",
+      "entrypoint": "supermedicine multi-agent enable",
       "expected_result": "Enables the full Alpha/Beta/Gamma/Delta pipeline."
     },
     {
       "feature_id": "cli:disable",
       "category": "cli",
-      "entrypoint": "cli:disable",
+      "entrypoint": "supermedicine multi-agent disable",
       "expected_result": "Restores the lightweight single-flow runtime."
     },
     {
       "feature_id": "cli:revoke",
       "category": "cli",
-      "entrypoint": "cli:revoke",
-      "expected_result": "Preserves declared cli entrypoint."
+      "entrypoint": "supermedicine permission revoke",
+      "expected_result": "Revokes the selected external directory authorization."
     },
     {
       "feature_id": "cli:roots",
       "category": "cli",
-      "entrypoint": "cli:roots",
-      "expected_result": "Preserves declared cli entrypoint."
+      "entrypoint": "supermedicine permission roots",
+      "expected_result": "Lists authorized roots for the current access policy."
     },
     {
       "feature_id": "cli:run",
       "category": "cli",
-      "entrypoint": "cli:run",
-      "expected_result": "Preserves declared cli entrypoint."
+      "entrypoint": "supermedicine run | supermedicine tool run",
+      "expected_result": "Runs a task through the shared runtime or prepares a workspace tool command without executing the script."
     },
     {
       "feature_id": "cli:sandbox",
       "category": "cli",
-      "entrypoint": "cli:sandbox",
-      "expected_result": "Preserves declared cli entrypoint."
+      "entrypoint": "supermedicine sandbox",
+      "expected_result": "Explains sandbox limits and the separate confirmation needed for generated files."
     },
     {
       "feature_id": "cli:scan",
       "category": "cli",
-      "entrypoint": "cli:scan",
-      "expected_result": "Preserves declared cli entrypoint."
+      "entrypoint": "supermedicine tool scan",
+      "expected_result": "Lists importable tools and optionally filters the catalog by language."
     },
     {
       "feature_id": "cli:search",
       "category": "cli",
-      "entrypoint": "cli:paper search",
+      "entrypoint": "supermedicine paper search",
       "expected_result": "Searches a selected public metadata provider without importing records."
     },
     {
       "feature_id": "cli:self-evolve",
       "category": "cli",
-      "entrypoint": "cli:self-evolve",
-      "expected_result": "Preserves declared cli entrypoint."
+      "entrypoint": "supermedicine self-evolve | supermedicine self-evolution",
+      "expected_result": "Previews generated content and requires explicit authorization before writing to a permitted location."
     },
     {
       "feature_id": "cli:show",
       "category": "cli",
-      "entrypoint": "cli:show",
-      "expected_result": "Preserves declared cli entrypoint."
+      "entrypoint": "supermedicine experiment show | supermedicine log show | supermedicine settings show | supermedicine workspace show | supermedicine tool show | supermedicine llm show | supermedicine paper show",
+      "expected_result": "Displays the selected resource or settings, with secrets masked."
     },
     {
       "feature_id": "cli:start",
       "category": "cli",
-      "entrypoint": "cli:start",
-      "expected_result": "Preserves declared cli entrypoint."
+      "entrypoint": "supermedicine experiment start",
+      "expected_result": "Creates a session record for a selected saved configuration."
     },
     {
       "feature_id": "cli:status",
       "category": "cli",
-      "entrypoint": "cli:status",
-      "expected_result": "Preserves declared cli entrypoint."
+      "entrypoint": "supermedicine status | supermedicine permission status | supermedicine multi-agent status",
+      "expected_result": "Reports project readiness, permission status or the persisted multi-agent switch in the selected command group."
     },
     {
       "feature_id": "cli:settings",
       "category": "cli",
-      "entrypoint": "cli:settings",
+      "entrypoint": "supermedicine settings",
       "expected_result": "Shows all persistent settings and updates the readable log size limit."
     },
     {
       "feature_id": "cli:submit",
       "category": "cli",
-      "entrypoint": "cli:submit",
-      "expected_result": "Preserves declared cli entrypoint."
+      "entrypoint": "supermedicine experiment submit",
+      "expected_result": "Validates and records a submission for the specified session."
     },
     {
       "feature_id": "cli:suggest",
       "category": "cli",
-      "entrypoint": "cli:suggest",
-      "expected_result": "Preserves declared cli entrypoint."
+      "entrypoint": "supermedicine experience suggest",
+      "expected_result": "Suggests scope and tags for a note without saving it."
     },
     {
       "feature_id": "cli:switch",
       "category": "cli",
-      "entrypoint": "cli:switch",
-      "expected_result": "Preserves declared cli entrypoint."
+      "entrypoint": "supermedicine llm switch",
+      "expected_result": "Selects an existing provider or reports that the requested provider is unavailable."
     },
     {
       "feature_id": "cli:test",
       "category": "cli",
-      "entrypoint": "cli:test",
-      "expected_result": "Preserves declared cli entrypoint."
+      "entrypoint": "supermedicine test",
+      "expected_result": "Runs the maintainer suite from a source installation or explains why it is unavailable."
     },
     {
       "feature_id": "cli:tool",
       "category": "cli",
-      "entrypoint": "cli:tool",
-      "expected_result": "Preserves declared cli entrypoint."
+      "entrypoint": "supermedicine tool",
+      "expected_result": "Discovers and imports tools and prepares a command for inspection."
     },
     {
       "feature_id": "cli:tui",
       "category": "cli",
-      "entrypoint": "cli:tui",
-      "expected_result": "Preserves declared cli entrypoint."
+      "entrypoint": "supermedicine tui",
+      "expected_result": "Starts the OpenTUI renderer or prints its launch plan in dry-run mode."
     },
     {
       "feature_id": "cli:view",
       "category": "cli",
-      "entrypoint": "cli:view",
-      "expected_result": "Preserves declared cli entrypoint."
+      "entrypoint": "supermedicine experience view",
+      "expected_result": "Reads one selected note in the requested scope."
     },
     {
       "feature_id": "cli:web",
       "category": "cli",
-      "entrypoint": "cli:web",
-      "expected_result": "Preserves declared cli entrypoint."
+      "entrypoint": "supermedicine web",
+      "expected_result": "Starts the Web service and requires authentication for non-loopback bindings."
     },
     {
       "feature_id": "cli:workspace",
       "category": "cli",
-      "entrypoint": "cli:workspace",
-      "expected_result": "Preserves declared cli entrypoint."
+      "entrypoint": "supermedicine workspace",
+      "expected_result": "Creates, lists, inspects and removes named workspaces."
     },
     {
       "feature_id": "cli:write",
       "category": "cli",
-      "entrypoint": "cli:write",
-      "expected_result": "Preserves declared cli entrypoint."
+      "entrypoint": "supermedicine log write",
+      "expected_result": "Writes a redacted log report with an optional session identifier."
     },
     {
       "feature_id": "config_env:SM_",
       "category": "config_env",
       "entrypoint": "config_env:SM_",
-      "expected_result": "Preserves declared config env entrypoint."
+      "expected_result": "Maps a top-level configuration key to its uppercase SM_ override with hyphens converted to underscores."
     },
     {
       "feature_id": "config_env:SM_* environment variables",
       "category": "config_env",
       "entrypoint": "config_env:SM_* environment variables",
-      "expected_result": "Preserves declared config env entrypoint."
+      "expected_result": "ConfigCenter.get reads top-level environment overrides in memory. Explicit init commands save supplied SM_LLM_* settings, including the API key, to the project configuration."
     },
     {
       "feature_id": "config_env:SM_CONFIG",
       "category": "config_env",
       "entrypoint": "config_env:SM_CONFIG",
-      "expected_result": "Preserves declared config env entrypoint."
+      "expected_result": "Uses the supplied configuration file and its parent for configuration-scoped state."
     },
     {
       "feature_id": "config_env:SM_LLM_API_KEY",
       "category": "config_env",
       "entrypoint": "config_env:SM_LLM_API_KEY",
-      "expected_result": "Preserves declared config env entrypoint."
+      "expected_result": "Supplies the key during initialization. The saved provider configuration contains the key and installer diagnostics redact it."
     },
     {
       "feature_id": "config_env:SM_LLM_BASE_URL",
       "category": "config_env",
       "entrypoint": "config_env:SM_LLM_BASE_URL",
-      "expected_result": "Preserves declared config env entrypoint."
+      "expected_result": "Supplies the provider endpoint for model configuration."
     },
     {
       "feature_id": "config_env:SM_LLM_MODEL",
       "category": "config_env",
       "entrypoint": "config_env:SM_LLM_MODEL",
-      "expected_result": "Preserves declared config env entrypoint."
+      "expected_result": "Supplies the model identifier for model configuration."
     },
     {
       "feature_id": "config_env:SM_LLM_PROVIDER",
       "category": "config_env",
       "entrypoint": "config_env:SM_LLM_PROVIDER",
-      "expected_result": "Preserves declared config env entrypoint."
+      "expected_result": "Selects the provider used for model configuration."
     },
     {
       "feature_id": "config_env:SM_PROJECT_ROOT",
@@ -546,151 +546,151 @@
       "feature_id": "database_table:agents",
       "category": "database_table",
       "entrypoint": "database_table:agents",
-      "expected_result": "Preserves declared database table entrypoint."
+      "expected_result": "Stores agent state by ID and makes it available after reopening the database."
     },
     {
       "feature_id": "database_table:migrations",
       "category": "database_table",
       "entrypoint": "database_table:migrations",
-      "expected_result": "Preserves declared database table entrypoint."
+      "expected_result": "Records applied migration versions so a completed change is not applied twice."
     },
     {
       "feature_id": "database_table:plugins",
       "category": "database_table",
       "entrypoint": "database_table:plugins",
-      "expected_result": "Preserves declared database table entrypoint."
+      "expected_result": "Persists plugin identity, version, configuration and enablement."
     },
     {
       "feature_id": "database_table:sessions",
       "category": "database_table",
       "entrypoint": "database_table:sessions",
-      "expected_result": "Preserves declared database table entrypoint."
+      "expected_result": "Stores serialized session data by ID for later retrieval."
     },
     {
       "feature_id": "database_table:users",
       "category": "database_table",
       "entrypoint": "database_table:users",
-      "expected_result": "Preserves declared database table entrypoint."
+      "expected_result": "Persists user records and enforces unique usernames."
     },
     {
       "feature_id": "entrypoint:cli_entry.py",
       "category": "release_entrypoint",
       "entrypoint": "entrypoint:cli_entry.py",
-      "expected_result": "Preserves declared release entrypoint entrypoint."
+      "expected_result": "Invokes the same command parser and dispatch as the installed CLI."
     },
     {
       "feature_id": "entrypoint:gui_entry.py",
       "category": "release_entrypoint",
       "entrypoint": "entrypoint:gui_entry.py",
-      "expected_result": "Preserves declared release entrypoint entrypoint."
+      "expected_result": "Starts the desktop application or returns a machine-readable self-test report."
     },
     {
       "feature_id": "entrypoint:install_entry.py",
       "category": "release_entrypoint",
       "entrypoint": "entrypoint:install_entry.py",
-      "expected_result": "Preserves declared release entrypoint entrypoint."
+      "expected_result": "Offers the installer and its scripted options, including help in a minimal environment."
     },
     {
       "feature_id": "entrypoint:uninstall_entry.py",
       "category": "release_entrypoint",
       "entrypoint": "entrypoint:uninstall_entry.py",
-      "expected_result": "Preserves declared release entrypoint entrypoint."
+      "expected_result": "Previews or removes inventoried files while preserving user data by default."
     },
     {
       "feature_id": "installer:gui_entry.py",
       "category": "installer",
       "entrypoint": "installer:gui_entry.py",
-      "expected_result": "Preserves a documented installation or desktop entrypoint."
+      "expected_result": "Starts the desktop client from the installed program directory."
     },
     {
       "feature_id": "installer:gui_standalone.py",
       "category": "installer",
       "entrypoint": "installer:gui_standalone.py",
-      "expected_result": "Preserves a documented installation or desktop entrypoint."
+      "expected_result": "Delegates to the desktop application for standalone launches."
     },
     {
       "feature_id": "installer:install_entry.py",
       "category": "installer",
       "entrypoint": "installer:install_entry.py",
-      "expected_result": "Preserves a documented installation or desktop entrypoint."
+      "expected_result": "Supports interactive destination selection and scripted setup."
     },
     {
       "feature_id": "installer:uninstall_entry.py",
       "category": "installer",
       "entrypoint": "installer:uninstall_entry.py",
-      "expected_result": "Preserves a documented installation or desktop entrypoint."
+      "expected_result": "Restricts removal to authorized paths and requires separate consent to purge user data."
     },
     {
       "feature_id": "plugin_provide:experiment.wb.antibody_dilution",
       "category": "plugin_provide",
       "entrypoint": "plugin_provide:experiment.wb.antibody_dilution",
-      "expected_result": "Preserves declared plugin provide entrypoint."
+      "expected_result": "Exposes the named optional plugin action in the registry."
     },
     {
       "feature_id": "plugin_provide:experiment.wb.normalize_loading",
       "category": "plugin_provide",
       "entrypoint": "plugin_provide:experiment.wb.normalize_loading",
-      "expected_result": "Preserves declared plugin provide entrypoint."
+      "expected_result": "Exposes the named optional plugin action in the registry."
     },
     {
       "feature_id": "plugin_provide:figure-check.audit",
       "category": "plugin_provide",
       "entrypoint": "plugin_provide:figure-check.audit",
-      "expected_result": "Preserves declared plugin provide entrypoint."
+      "expected_result": "Reports file-level figure checks and any unresolved compliance issues."
     },
     {
       "feature_id": "plugin_provide:figure-export.export",
       "category": "plugin_provide",
       "entrypoint": "plugin_provide:figure-export.export",
-      "expected_result": "Preserves declared plugin provide entrypoint."
+      "expected_result": "Writes the selected figure formats or reports the failed export."
     },
     {
       "feature_id": "plugin_provide:figure-layout.finalize",
       "category": "plugin_provide",
       "entrypoint": "plugin_provide:figure-layout.finalize",
-      "expected_result": "Preserves declared plugin provide entrypoint."
+      "expected_result": "Adjusts figure layout and reports the result."
     },
     {
       "feature_id": "plugin_provide:figure-layout.labels",
       "category": "plugin_provide",
       "entrypoint": "plugin_provide:figure-layout.labels",
-      "expected_result": "Preserves declared plugin provide entrypoint."
+      "expected_result": "Applies panel labels to the supplied figure."
     },
     {
       "feature_id": "plugin_provide:figure-profile.profile",
       "category": "plugin_provide",
       "entrypoint": "plugin_provide:figure-profile.profile",
-      "expected_result": "Preserves declared plugin provide entrypoint."
+      "expected_result": "Summarizes input columns and suggests chart types."
     },
     {
       "feature_id": "plugin_provide:figure-qa.audit",
       "category": "plugin_provide",
       "entrypoint": "plugin_provide:figure-qa.audit",
-      "expected_result": "Preserves declared plugin provide entrypoint."
+      "expected_result": "Reports layout or rendering issues for review."
     },
     {
       "feature_id": "plugin_provide:figure-qa.preview",
       "category": "plugin_provide",
       "entrypoint": "plugin_provide:figure-qa.preview",
-      "expected_result": "Preserves declared plugin provide entrypoint."
+      "expected_result": "Creates a PNG preview without overwriting the original source."
     },
     {
       "feature_id": "plugin_provide:figure-style.list-fonts",
       "category": "plugin_provide",
       "entrypoint": "plugin_provide:figure-style.list-fonts",
-      "expected_result": "Preserves declared plugin provide entrypoint."
+      "expected_result": "Lists available fonts for rendering."
     },
     {
       "feature_id": "plugin_provide:figure-style.setup",
       "category": "plugin_provide",
       "entrypoint": "plugin_provide:figure-style.setup",
-      "expected_result": "Preserves declared plugin provide entrypoint."
+      "expected_result": "Applies the selected figure style preset."
     },
     {
       "feature_id": "plugin_provide:figure.workflow",
       "category": "plugin_provide",
       "entrypoint": "plugin_provide:figure.workflow",
-      "expected_result": "Preserves declared plugin provide entrypoint."
+      "expected_result": "Reports each stage of the figure workflow and surfaces failed steps before export."
     },
     {
       "feature_id": "plugin_provide:harness.runtime.health",
@@ -702,139 +702,139 @@
       "feature_id": "plugin_provide:harness.integration.checkpoint",
       "category": "plugin_provide",
       "entrypoint": "plugin_provide:harness.integration.checkpoint",
-      "expected_result": "Preserves declared plugin provide entrypoint."
+      "expected_result": "Reports structural completeness and the final status of one task."
     },
     {
       "feature_id": "plugin_provide:harness.integration.checkpoint_all",
       "category": "plugin_provide",
       "entrypoint": "plugin_provide:harness.integration.checkpoint_all",
-      "expected_result": "Preserves declared plugin provide entrypoint."
+      "expected_result": "Summarizes checkpoint completeness across the selected task directory."
     },
     {
       "feature_id": "plugin_provide:harness.monitor.anomaly",
       "category": "plugin_provide",
       "entrypoint": "plugin_provide:harness.monitor.anomaly",
-      "expected_result": "Preserves declared plugin provide entrypoint."
+      "expected_result": "Reports anomalous activity from the supplied audit records."
     },
     {
       "feature_id": "plugin_provide:harness.monitor.denied_actions",
       "category": "plugin_provide",
       "entrypoint": "plugin_provide:harness.monitor.denied_actions",
-      "expected_result": "Preserves declared plugin provide entrypoint."
+      "expected_result": "Lists denied actions found in the supplied log."
     },
     {
       "feature_id": "plugin_provide:harness.monitor.failure_patterns",
       "category": "plugin_provide",
       "entrypoint": "plugin_provide:harness.monitor.failure_patterns",
-      "expected_result": "Preserves declared plugin provide entrypoint."
+      "expected_result": "Summarizes recurring failures in the supplied performance records."
     },
     {
       "feature_id": "plugin_provide:harness.monitor.performance",
       "category": "plugin_provide",
       "entrypoint": "plugin_provide:harness.monitor.performance",
-      "expected_result": "Preserves declared plugin provide entrypoint."
+      "expected_result": "Summarizes recorded durations and outcomes."
     },
     {
       "feature_id": "plugin_provide:harness.monitor.permission_audit",
       "category": "plugin_provide",
       "entrypoint": "plugin_provide:harness.monitor.permission_audit",
-      "expected_result": "Preserves declared plugin provide entrypoint."
+      "expected_result": "Counts permission events and reports malformed records."
     },
     {
       "feature_id": "plugin_provide:r.survival.cox",
       "category": "plugin_provide",
       "entrypoint": "plugin_provide:r.survival.cox",
-      "expected_result": "Preserves declared plugin provide entrypoint."
+      "expected_result": "Estimates proportional hazards coefficients and uncertainty or reports an invalid or unidentifiable fit."
     },
     {
       "feature_id": "plugin_provide:r.survival.km",
       "category": "plugin_provide",
       "entrypoint": "plugin_provide:r.survival.km",
-      "expected_result": "Preserves declared plugin provide entrypoint."
+      "expected_result": "Reports survival estimates and the risk set at each event time, accounting for censoring."
     },
     {
       "feature_id": "plugin_provide:r.survival.logrank",
       "category": "plugin_provide",
       "entrypoint": "plugin_provide:r.survival.logrank",
-      "expected_result": "Preserves declared plugin provide entrypoint."
+      "expected_result": "Reports the two-group log-rank statistic and tail probability when the comparison is defined."
     },
     {
       "feature_id": "plugin_provide:rag.context.retrieve",
       "category": "plugin_provide",
       "entrypoint": "plugin_provide:rag.context.retrieve",
-      "expected_result": "Preserves declared plugin provide entrypoint."
+      "expected_result": "Retrieves the stored context by key from the selected storage directory."
     },
     {
       "feature_id": "plugin_provide:rag.context.store",
       "category": "plugin_provide",
       "entrypoint": "plugin_provide:rag.context.store",
-      "expected_result": "Preserves declared plugin provide entrypoint."
+      "expected_result": "Saves a named context for subsequent retrieval."
     },
     {
       "feature_id": "plugin_provide:rag.query",
       "category": "plugin_provide",
       "entrypoint": "plugin_provide:rag.query",
-      "expected_result": "Preserves declared plugin provide entrypoint."
+      "expected_result": "Returns ranked source snippets, scores and retrieval diagnostics for a query."
     },
     {
       "feature_id": "plugin_provide:standard.citation.ama",
       "category": "plugin_provide",
       "entrypoint": "plugin_provide:standard.citation.ama",
-      "expected_result": "Preserves declared plugin provide entrypoint."
+      "expected_result": "Formats the selected reference in AMA style or reports unavailable source data."
     },
     {
       "feature_id": "plugin_provide:standard.citation.vancouver",
       "category": "plugin_provide",
       "entrypoint": "plugin_provide:standard.citation.vancouver",
-      "expected_result": "Preserves declared plugin provide entrypoint."
+      "expected_result": "Formats the selected reference in Vancouver style or reports unavailable source data."
     },
     {
       "feature_id": "plugin_provide:standard.consort",
       "category": "plugin_provide",
       "entrypoint": "plugin_provide:standard.consort",
-      "expected_result": "Preserves declared plugin provide entrypoint."
+      "expected_result": "Reports CONSORT checklist matches and gaps for expert review."
     },
     {
       "feature_id": "plugin_provide:standard.prisma",
       "category": "plugin_provide",
       "entrypoint": "plugin_provide:standard.prisma",
-      "expected_result": "Preserves declared plugin provide entrypoint."
+      "expected_result": "Reports PRISMA checklist matches and gaps for expert review."
     },
     {
       "feature_id": "plugin_provide:standard.stard",
       "category": "plugin_provide",
       "entrypoint": "plugin_provide:standard.stard",
-      "expected_result": "Preserves declared plugin provide entrypoint."
+      "expected_result": "Reports STARD checklist matches and gaps for expert review."
     },
     {
       "feature_id": "plugin_provide:standard.strobe",
       "category": "plugin_provide",
       "entrypoint": "plugin_provide:standard.strobe",
-      "expected_result": "Preserves declared plugin provide entrypoint."
+      "expected_result": "Reports STROBE checklist matches and gaps for expert review."
     },
     {
       "feature_id": "plugin_provide:stats.anova",
       "category": "plugin_provide",
       "entrypoint": "plugin_provide:stats.anova",
-      "expected_result": "Preserves declared plugin provide entrypoint."
+      "expected_result": "Reports one-way ANOVA statistics or rejects insufficient group variance or degrees of freedom."
     },
     {
       "feature_id": "plugin_provide:stats.descriptive",
       "category": "plugin_provide",
       "entrypoint": "plugin_provide:stats.descriptive",
-      "expected_result": "Preserves declared plugin provide entrypoint."
+      "expected_result": "Summarizes finite observations with count, mean, spread, range and median."
     },
     {
       "feature_id": "plugin_provide:stats.regression",
       "category": "plugin_provide",
       "entrypoint": "plugin_provide:stats.regression",
-      "expected_result": "Preserves declared plugin provide entrypoint."
+      "expected_result": "Fits a simple linear regression to paired values or rejects an invalid design."
     },
     {
       "feature_id": "plugin_provide:stats.ttest",
       "category": "plugin_provide",
       "entrypoint": "plugin_provide:stats.ttest",
-      "expected_result": "Preserves declared plugin provide entrypoint."
+      "expected_result": "Reports the Welch two-sample statistic, degrees of freedom and two-sided probability for valid inputs."
     },
     {
       "feature_id": "plugin:harness-core",
@@ -858,67 +858,67 @@
       "feature_id": "release_builder:scripts/ci/build_gui_exe.py",
       "category": "release_entrypoint",
       "entrypoint": "release_builder:scripts/ci/build_gui_exe.py",
-      "expected_result": "Preserves declared release entrypoint entrypoint."
+      "expected_result": "Produces the desktop executable and checks its self-test report."
     },
     {
       "feature_id": "release_builder:scripts/ci/build_installer_exe.py",
       "category": "release_entrypoint",
       "entrypoint": "release_builder:scripts/ci/build_installer_exe.py",
-      "expected_result": "Preserves declared release entrypoint entrypoint."
+      "expected_result": "Produces the installer executable and checks its self-test exit status."
     },
     {
       "feature_id": "release_builder:scripts/ci/build_installer_payload.py",
       "category": "release_entrypoint",
       "entrypoint": "release_builder:scripts/ci/build_installer_payload.py",
-      "expected_result": "Preserves declared release entrypoint entrypoint."
+      "expected_result": "Stages the CLI and GUI executables with the installer resources and runtime files."
     },
     {
       "feature_id": "release_builder:scripts/ci/build_release_zip.py",
       "category": "release_entrypoint",
       "entrypoint": "release_builder:scripts/ci/build_release_zip.py",
-      "expected_result": "Preserves declared release entrypoint entrypoint."
+      "expected_result": "Assembles the versioned Windows archive with the three executables and source resources."
     },
     {
       "feature_id": "opentui:page:chat",
       "category": "opentui",
       "entrypoint": "opentui:page:chat",
-      "expected_result": "Preserves the OpenTUI page contract."
+      "expected_result": "Submits a question in the selected workspace and shows the final answer or a recoverable error."
     },
     {
       "feature_id": "opentui:page:dashboard",
       "category": "opentui",
       "entrypoint": "opentui:page:dashboard",
-      "expected_result": "Preserves the OpenTUI page contract."
+      "expected_result": "Shows runtime readiness and the current workspace and model."
     },
     {
       "feature_id": "opentui:page:workspace",
       "category": "opentui",
       "entrypoint": "opentui:page:workspace",
-      "expected_result": "Preserves the OpenTUI page contract."
+      "expected_result": "Lists workspaces and lets the user create and select one."
     },
     {
       "feature_id": "opentui:page:paper-rag",
       "category": "opentui",
       "entrypoint": "opentui:page:paper-rag",
-      "expected_result": "Preserves the OpenTUI page contract."
+      "expected_result": "Searches for papers and imports selected sources into the active workspace."
     },
     {
       "feature_id": "opentui:page:experience",
       "category": "opentui",
       "entrypoint": "opentui:page:experience",
-      "expected_result": "Preserves the OpenTUI page contract."
+      "expected_result": "Lists and adds notes in the selected workspace."
     },
     {
       "feature_id": "opentui:page:tool",
       "category": "opentui",
       "entrypoint": "opentui:page:tool",
-      "expected_result": "Preserves the OpenTUI page contract."
+      "expected_result": "Scans the catalog, imports a selected tool and previews its parameters."
     },
     {
       "feature_id": "opentui:page:dialog",
       "category": "opentui",
       "entrypoint": "opentui:page:dialog",
-      "expected_result": "Preserves the OpenTUI page contract."
+      "expected_result": "Shows redacted dialogue history for the selected workspace."
     },
     {
       "feature_id": "opentui:page:settings",
@@ -930,163 +930,163 @@
       "feature_id": "opentui:page:llm",
       "category": "opentui",
       "entrypoint": "opentui:page:llm",
-      "expected_result": "Preserves the OpenTUI page contract."
+      "expected_result": "Lists available providers and supports configuration and selection."
     },
     {
       "feature_id": "opentui:page:experiment",
       "category": "opentui",
       "entrypoint": "opentui:page:experiment",
-      "expected_result": "Preserves the OpenTUI page contract."
+      "expected_result": "Displays session information for the selected record."
     },
     {
       "feature_id": "opentui:page:log",
       "category": "opentui",
       "entrypoint": "opentui:page:log",
-      "expected_result": "Preserves the OpenTUI page contract."
+      "expected_result": "Lists log reports and accepts a new message."
     },
     {
       "feature_id": "opentui:page:permission",
       "category": "opentui",
       "entrypoint": "opentui:page:permission",
-      "expected_result": "Preserves the OpenTUI page contract."
+      "expected_result": "Shows access status and lets the user change the multi-agent setting."
     },
     {
       "feature_id": "opentui:page:self-evolution",
       "category": "opentui",
       "entrypoint": "opentui:page:self-evolution",
-      "expected_result": "Preserves the OpenTUI page contract."
+      "expected_result": "Shows pending generated artifacts for review."
     },
     {
       "feature_id": "opentui:page:diagnose",
       "category": "opentui",
       "entrypoint": "opentui:page:diagnose",
-      "expected_result": "Preserves the OpenTUI page contract."
+      "expected_result": "Shows configuration, provider and installation diagnostics."
     },
     {
       "feature_id": "opentui:interaction:keyboard",
       "category": "opentui",
       "entrypoint": "opentui:interaction:keyboard",
-      "expected_result": "Preserves the OpenTUI interaction contract."
+      "expected_result": "Navigates and activates controls without a mouse."
     },
     {
       "feature_id": "opentui:interaction:mouse",
       "category": "opentui",
       "entrypoint": "opentui:interaction:mouse",
-      "expected_result": "Preserves the OpenTUI interaction contract."
+      "expected_result": "Activates a page on a primary click and leaves the selection unchanged on a secondary click."
     },
     {
       "feature_id": "opentui:interaction:scroll",
       "category": "opentui",
       "entrypoint": "opentui:interaction:scroll",
-      "expected_result": "Preserves the OpenTUI interaction contract."
+      "expected_result": "Scrolls content with page keys or the mouse wheel."
     },
     {
       "feature_id": "opentui:interaction:focus",
       "category": "opentui",
       "entrypoint": "opentui:interaction:focus",
-      "expected_result": "Preserves the OpenTUI interaction contract."
+      "expected_result": "Moves focus between controls and keeps typed text in the active editor."
     },
     {
       "feature_id": "opentui:interaction:resize",
       "category": "opentui",
       "entrypoint": "opentui:interaction:resize",
-      "expected_result": "Preserves the OpenTUI interaction contract."
+      "expected_result": "Adapts navigation to narrow and wide windows while retaining the active page."
     },
     {
       "feature_id": "opentui:interaction:unicode-long-text",
       "category": "opentui",
       "entrypoint": "opentui:interaction:unicode-long-text",
-      "expected_result": "Preserves the OpenTUI interaction contract."
+      "expected_result": "Renders long Unicode text within the scrollable content area."
     },
     {
       "feature_id": "opentui:interaction:stream-cancel",
       "category": "opentui",
       "entrypoint": "opentui:interaction:stream-cancel",
-      "expected_result": "Preserves the OpenTUI interaction contract."
+      "expected_result": "Cancels the pending chat on Escape and keeps the question available for a retry."
     },
     {
       "feature_id": "opentui:interaction:error-recovery",
       "category": "opentui",
       "entrypoint": "opentui:interaction:error-recovery",
-      "expected_result": "Preserves the OpenTUI interaction contract."
+      "expected_result": "Clears the busy indicator on failure and permits another request."
     },
     {
       "feature_id": "opentui:interaction:state-restore",
       "category": "opentui",
       "entrypoint": "opentui:interaction:state-restore",
-      "expected_result": "Preserves the OpenTUI interaction contract."
+      "expected_result": "Restores a valid saved view and workspace selection on startup."
     },
     {
       "feature_id": "opentui:interaction:jsonl-bridge",
       "category": "opentui",
       "entrypoint": "opentui:interaction:jsonl-bridge",
-      "expected_result": "Preserves the OpenTUI interaction contract."
+      "expected_result": "Exchanges authenticated newline-delimited requests, events and terminal responses with the Python bridge."
     },
     {
       "feature_id": "tui_action:status",
       "category": "tui_action",
-      "entrypoint": "tui_action:status",
-      "expected_result": "Preserves the authenticated OpenTUI status bridge action."
+      "entrypoint": "bridge:status",
+      "expected_result": "Returns status over the authenticated bridge."
     },
     {
       "feature_id": "tui_action:ui_request",
       "category": "tui_action",
-      "entrypoint": "tui_action:ui_request",
-      "expected_result": "Preserves the authenticated OpenTUI service request action."
+      "entrypoint": "bridge:ui.request",
+      "expected_result": "Dispatches a supported service operation and returns the result to the renderer."
     },
     {
       "feature_id": "tui_action:workspace_create",
       "category": "tui_action",
-      "entrypoint": "tui_action:workspace_create",
-      "expected_result": "Preserves the authenticated OpenTUI workspace create action."
+      "entrypoint": "bridge:workspace.create",
+      "expected_result": "Creates the requested workspace through the shared workspace service."
     },
     {
       "feature_id": "tui_action:workspace_delete",
       "category": "tui_action",
-      "entrypoint": "tui_action:workspace_delete",
-      "expected_result": "Preserves the authenticated OpenTUI workspace delete action."
+      "entrypoint": "bridge:workspace.delete",
+      "expected_result": "Requires a matching identifier before deleting the workspace."
     },
     {
       "feature_id": "tui_action:workspace_get",
       "category": "tui_action",
-      "entrypoint": "tui_action:workspace_get",
-      "expected_result": "Preserves the authenticated OpenTUI workspace read action."
+      "entrypoint": "bridge:workspace.get",
+      "expected_result": "Returns the requested workspace metadata."
     },
     {
       "feature_id": "tui_action:workspace_list",
       "category": "tui_action",
-      "entrypoint": "tui_action:workspace_list",
-      "expected_result": "Preserves the authenticated OpenTUI workspace list action."
+      "entrypoint": "bridge:workspace.list",
+      "expected_result": "Lists available workspaces without changing the active one."
     },
     {
       "feature_id": "tui_action:command_palette",
       "category": "tui_action",
       "entrypoint": "tui_action:command_palette",
-      "expected_result": "Preserves declared tui action entrypoint."
+      "expected_result": "Opens the searchable command palette with Ctrl+K and activates the selected action with Enter."
     },
     {
       "feature_id": "tui_action:open_menu",
       "category": "tui_action",
       "entrypoint": "tui_action:open_menu",
-      "expected_result": "Preserves declared tui action entrypoint."
+      "expected_result": "Focuses the navigation menu with M outside an editor."
     },
     {
       "feature_id": "tui_action:show_help",
       "category": "tui_action",
       "entrypoint": "tui_action:show_help",
-      "expected_result": "Preserves declared tui action entrypoint."
+      "expected_result": "Opens keyboard help with ? outside an editor."
     },
     {
       "feature_id": "tui_action:switch_view",
       "category": "tui_action",
       "entrypoint": "tui_action:switch_view",
-      "expected_result": "Preserves declared tui action entrypoint."
+      "expected_result": "Switches to the selected page using navigation or the page shortcut."
     },
     {
       "feature_id": "tui_action:toggle_maximize",
       "category": "tui_action",
       "entrypoint": "tui_action:toggle_maximize",
-      "expected_result": "Preserves declared tui action entrypoint."
+      "expected_result": "Expands or restores the active page with F outside an editor."
     },
     {
       "feature_id": "web:GET /api/v1/health",
@@ -1098,133 +1098,133 @@
       "feature_id": "web:DELETE /api/v1/llm/providers/{name}",
       "category": "web",
       "entrypoint": "web:DELETE /api/v1/llm/providers/{name}",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Removes the named model provider or returns a configuration error."
     },
     {
       "feature_id": "web:DELETE /api/v1/self-evolution/{artifact_id}",
       "category": "web",
       "entrypoint": "web:DELETE /api/v1/self-evolution/{artifact_id}",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Deletes the selected generated artifact or reports why it cannot be removed."
     },
     {
       "feature_id": "web:DELETE /api/v1/workspaces/{workspace_id}",
       "category": "web",
       "entrypoint": "web:DELETE /api/v1/workspaces/{workspace_id}",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Removes the named workspace after its identifier is confirmed."
     },
     {
       "feature_id": "web:DELETE /api/v1/workspaces/{workspace_id}/experiences/{experience_id}",
       "category": "web",
       "entrypoint": "web:DELETE /api/v1/workspaces/{workspace_id}/experiences/{experience_id}",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Removes one confirmed note in the supplied workspace and scope."
     },
     {
       "feature_id": "web:DELETE /api/v1/workspaces/{workspace_id}/papers/{paper_id}",
       "category": "web",
       "entrypoint": "web:DELETE /api/v1/workspaces/{workspace_id}/papers/{paper_id}",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Removes the confirmed paper and its local retrieval records."
     },
     {
       "feature_id": "web:GET /",
       "category": "web",
       "entrypoint": "web:GET /",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Serves the local Web application."
     },
     {
       "feature_id": "web:GET /api/v1/diagnose",
       "category": "web",
       "entrypoint": "web:GET /api/v1/diagnose",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Reports combined system diagnostics."
     },
     {
       "feature_id": "web:GET /api/v1/diagnose/all",
       "category": "web",
       "entrypoint": "web:GET /api/v1/diagnose/all",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Returns the same diagnostic information as the primary diagnostics route."
     },
     {
       "feature_id": "web:GET /api/v1/diagnose/config",
       "category": "web",
       "entrypoint": "web:GET /api/v1/diagnose/config",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Reports configuration load status without exposing secret values."
     },
     {
       "feature_id": "web:GET /api/v1/diagnose/install",
       "category": "web",
       "entrypoint": "web:GET /api/v1/diagnose/install",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Reports installation status and missing runtime resources."
     },
     {
       "feature_id": "web:GET /api/v1/diagnose/llm",
       "category": "web",
       "entrypoint": "web:GET /api/v1/diagnose/llm",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Reports provider readiness and missing settings without disclosing credentials."
     },
     {
       "feature_id": "web:GET /api/v1/experiments",
       "category": "web",
       "entrypoint": "web:GET /api/v1/experiments",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Lists session records or returns a requested session."
     },
     {
       "feature_id": "web:GET /api/v1/experiments/context",
       "category": "web",
       "entrypoint": "web:GET /api/v1/experiments/context",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Returns context for the selected configuration."
     },
     {
       "feature_id": "web:GET /api/v1/llm/providers",
       "category": "web",
       "entrypoint": "web:GET /api/v1/llm/providers",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Lists configured model providers without plaintext credentials."
     },
     {
       "feature_id": "web:GET /api/v1/llm/providers/{name}",
       "category": "web",
       "entrypoint": "web:GET /api/v1/llm/providers/{name}",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Returns the named provider with secrets masked."
     },
     {
       "feature_id": "web:GET /api/v1/logs",
       "category": "web",
       "entrypoint": "web:GET /api/v1/logs",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Lists available log reports or their names."
     },
     {
       "feature_id": "web:GET /api/v1/logs/{name}",
       "category": "web",
       "entrypoint": "web:GET /api/v1/logs/{name}",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Reads the selected log report."
     },
     {
       "feature_id": "web:GET /api/v1/papers/search",
       "category": "web",
       "entrypoint": "web:GET /api/v1/papers/search",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Returns public metadata matches without adding them to a workspace."
     },
     {
       "feature_id": "web:GET /api/v1/permissions",
       "category": "web",
       "entrypoint": "web:GET /api/v1/permissions",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Reports the active file access policy."
     },
     {
       "feature_id": "web:GET /api/v1/self-evolution",
       "category": "web",
       "entrypoint": "web:GET /api/v1/self-evolution",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Lists generated artifacts and pending recommendations."
     },
     {
       "feature_id": "web:GET /api/v1/self-evolution/{artifact_id}",
       "category": "web",
       "entrypoint": "web:GET /api/v1/self-evolution/{artifact_id}",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Reads the selected generated artifact for review."
     },
     {
       "feature_id": "web:GET /api/v1/status",
       "category": "web",
       "entrypoint": "web:GET /api/v1/status",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Reports the shared runtime and mandatory component status."
     },
     {
       "feature_id": "web:GET /api/v1/settings",
@@ -1236,109 +1236,109 @@
       "feature_id": "web:GET /api/v1/tools/scan",
       "category": "web",
       "entrypoint": "web:GET /api/v1/tools/scan",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Lists candidate tools with optional language filtering."
     },
     {
       "feature_id": "web:GET /api/v1/workspaces",
       "category": "web",
       "entrypoint": "web:GET /api/v1/workspaces",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Lists workspaces available under the project root."
     },
     {
       "feature_id": "web:GET /api/v1/workspaces/{workspace_id}",
       "category": "web",
       "entrypoint": "web:GET /api/v1/workspaces/{workspace_id}",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Returns metadata for a single workspace."
     },
     {
       "feature_id": "web:GET /api/v1/workspaces/{workspace_id}/dialog-history",
       "category": "web",
       "entrypoint": "web:GET /api/v1/workspaces/{workspace_id}/dialog-history",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Lists the selected workspace's dialogue history."
     },
     {
       "feature_id": "web:GET /api/v1/workspaces/{workspace_id}/experiences",
       "category": "web",
       "entrypoint": "web:GET /api/v1/workspaces/{workspace_id}/experiences",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Lists workspace notes and includes general notes only on request."
     },
     {
       "feature_id": "web:GET /api/v1/workspaces/{workspace_id}/experiences/{experience_id}",
       "category": "web",
       "entrypoint": "web:GET /api/v1/workspaces/{workspace_id}/experiences/{experience_id}",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Returns the selected note in its requested scope."
     },
     {
       "feature_id": "web:GET /api/v1/workspaces/{workspace_id}/papers",
       "category": "web",
       "entrypoint": "web:GET /api/v1/workspaces/{workspace_id}/papers",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Lists papers in the selected workspace."
     },
     {
       "feature_id": "web:GET /api/v1/workspaces/{workspace_id}/papers/{paper_id}",
       "category": "web",
       "entrypoint": "web:GET /api/v1/workspaces/{workspace_id}/papers/{paper_id}",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Returns the requested paper record."
     },
     {
       "feature_id": "web:GET /api/v1/workspaces/{workspace_id}/tools",
       "category": "web",
       "entrypoint": "web:GET /api/v1/workspaces/{workspace_id}/tools",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Lists installed workspace tools by language."
     },
     {
       "feature_id": "web:GET /api/v1/workspaces/{workspace_id}/tools/{language}/{tool_id}",
       "category": "web",
       "entrypoint": "web:GET /api/v1/workspaces/{workspace_id}/tools/{language}/{tool_id}",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Returns the tool matching both language and ID."
     },
     {
       "feature_id": "web:PATCH /api/v1/workspaces/{workspace_id}/experiences/{experience_id}",
       "category": "web",
       "entrypoint": "web:PATCH /api/v1/workspaces/{workspace_id}/experiences/{experience_id}",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Updates the selected note in its scope."
     },
     {
       "feature_id": "web:PATCH /api/v1/workspaces/{workspace_id}/papers/{paper_id}",
       "category": "web",
       "entrypoint": "web:PATCH /api/v1/workspaces/{workspace_id}/papers/{paper_id}",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Updates paper metadata and refreshes the corresponding citation record."
     },
     {
       "feature_id": "web:POST /api/v1/chat",
       "category": "web",
       "entrypoint": "web:POST /api/v1/chat",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Returns the shared runtime answer or a controlled error for the submitted workspace request."
     },
     {
       "feature_id": "web:POST /api/v1/experiments",
       "category": "web",
       "entrypoint": "web:POST /api/v1/experiments",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Creates a session record for the selected configuration."
     },
     {
       "feature_id": "web:POST /api/v1/experiments/configs",
       "category": "web",
       "entrypoint": "web:POST /api/v1/experiments/configs",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Validates and stores a submitted configuration."
     },
     {
       "feature_id": "web:POST /api/v1/experiments/{session_file}/submit",
       "category": "web",
       "entrypoint": "web:POST /api/v1/experiments/{session_file}/submit",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Validates the submission for the named session and reports its status."
     },
     {
       "feature_id": "web:POST /api/v1/llm/providers",
       "category": "web",
       "entrypoint": "web:POST /api/v1/llm/providers",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Validates and saves provider settings without returning the key."
     },
     {
       "feature_id": "web:POST /api/v1/llm/switch",
       "category": "web",
       "entrypoint": "web:POST /api/v1/llm/switch",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Selects an existing model provider."
     },
     {
       "feature_id": "web:GET /api/v1/multi-agent",
@@ -1356,7 +1356,7 @@
       "feature_id": "web:POST /api/v1/logs",
       "category": "web",
       "entrypoint": "web:POST /api/v1/logs",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Writes a local log entry and returns its metadata."
     },
     {
       "feature_id": "web:POST /api/v1/settings/application-log",
@@ -1368,103 +1368,103 @@
       "feature_id": "web:POST /api/v1/permissions/authorize",
       "category": "web",
       "entrypoint": "web:POST /api/v1/permissions/authorize",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Authorizes an external directory under the current policy."
     },
     {
       "feature_id": "web:POST /api/v1/permissions/check",
       "category": "web",
       "entrypoint": "web:POST /api/v1/permissions/check",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Evaluates one path operation without performing it."
     },
     {
       "feature_id": "web:POST /api/v1/permissions/mode",
       "category": "web",
       "entrypoint": "web:POST /api/v1/permissions/mode",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Updates the access mode and requires explicit confirmation for full access."
     },
     {
       "feature_id": "web:POST /api/v1/permissions/revoke",
       "category": "web",
       "entrypoint": "web:POST /api/v1/permissions/revoke",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Revokes authorization for the supplied directory."
     },
     {
       "feature_id": "web:POST /api/v1/self-evolution/{artifact_id}/confirm",
       "category": "web",
       "entrypoint": "web:POST /api/v1/self-evolution/{artifact_id}/confirm",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Confirms the identified pending recommendation or reports why writing was refused."
     },
     {
       "feature_id": "web:POST /api/v1/self-evolution/generate",
       "category": "web",
       "entrypoint": "web:POST /api/v1/self-evolution/generate",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Creates a recommendation for review from the submitted instruction."
     },
     {
       "feature_id": "web:POST /api/v1/shutdown",
       "category": "web",
       "entrypoint": "web:POST /api/v1/shutdown",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Requests managed shutdown or returns an unavailable response when no controller exists."
     },
     {
       "feature_id": "web:POST /api/v1/workspaces",
       "category": "web",
       "entrypoint": "web:POST /api/v1/workspaces",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Creates a named workspace and reports the saved metadata."
     },
     {
       "feature_id": "web:POST /api/v1/workspaces/{workspace_id}/experiences",
       "category": "web",
       "entrypoint": "web:POST /api/v1/workspaces/{workspace_id}/experiences",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Stores a workspace note and requires explicit confirmation for general notes."
     },
     {
       "feature_id": "web:POST /api/v1/workspaces/{workspace_id}/experiences/export",
       "category": "web",
       "entrypoint": "web:POST /api/v1/workspaces/{workspace_id}/experiences/export",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Exports selected notes as JSON or Markdown under managed storage."
     },
     {
       "feature_id": "web:POST /api/v1/workspaces/{workspace_id}/experiences/suggest",
       "category": "web",
       "entrypoint": "web:POST /api/v1/workspaces/{workspace_id}/experiences/suggest",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Suggests a scope and tags without saving a note."
     },
     {
       "feature_id": "web:POST /api/v1/workspaces/{workspace_id}/papers",
       "category": "web",
       "entrypoint": "web:POST /api/v1/workspaces/{workspace_id}/papers",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Imports a local paper and reports the indexing outcome."
     },
     {
       "feature_id": "web:POST /api/v1/workspaces/{workspace_id}/papers/import-online",
       "category": "web",
       "entrypoint": "web:POST /api/v1/workspaces/{workspace_id}/papers/import-online",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Imports the chosen online record into the named workspace."
     },
     {
       "feature_id": "web:POST /api/v1/workspaces/{workspace_id}/papers/{paper_id}/enrich",
       "category": "web",
       "entrypoint": "web:POST /api/v1/workspaces/{workspace_id}/papers/{paper_id}/enrich",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Requests metadata enrichment for the selected paper after confirmation."
     },
     {
       "feature_id": "web:POST /api/v1/workspaces/{workspace_id}/tools",
       "category": "web",
       "entrypoint": "web:POST /api/v1/workspaces/{workspace_id}/tools",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Imports the selected candidate into the workspace tool directory."
     },
     {
       "feature_id": "web:POST /api/v1/workspaces/{workspace_id}/tools/initialize",
       "category": "web",
       "entrypoint": "web:POST /api/v1/workspaces/{workspace_id}/tools/initialize",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Initializes tool storage without replacing existing workspace metadata."
     },
     {
       "feature_id": "web:POST /api/v1/workspaces/{workspace_id}/tools/{language}/{tool_id}/prepare",
       "category": "web",
       "entrypoint": "web:POST /api/v1/workspaces/{workspace_id}/tools/{language}/{tool_id}/prepare",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Validates paths and parameters and returns the prepared command without executing it."
     },
     {
       "feature_id": "installer:windows-component-lifecycle",
@@ -1476,13 +1476,43 @@
       "feature_id": "tools:preview-parameters",
       "category": "cli",
       "entrypoint": "supermedicine tool run --dry-run",
-      "expected_result": "Validate analysis columns, algorithm, UMAP dimensions, neighbors and seed before preparing a command without execution."
+      "expected_result": "Checks analysis options and UMAP parameter ranges without executing the tool. Constraints that depend on a supplied dataset are checked by the runner."
+    },
+    {
+      "feature_id": "records:oncology-catalog",
+      "category": "study_records",
+      "entrypoint": "Web / Desktop > 实验 | supermedicine experiment-record templates",
+      "expected_result": "Search a shared catalog of oncology record forms by name, abbreviation, field or category and export and reopen a versioned JSON record."
+    },
+    {
+      "feature_id": "records:workspace-archive",
+      "category": "study_records",
+      "entrypoint": "Native Web / Desktop > 实验 | supermedicine experiment-record",
+      "expected_result": "Save, find, edit, export and remove instance-bound study records with revision checks, isolated from evidence retrieval."
+    },
+    {
+      "feature_id": "web:GET /api/v1/workspaces/{workspace_id}/papers/{paper_id}/pages/{page}",
+      "category": "web",
+      "entrypoint": "web:GET /api/v1/workspaces/{workspace_id}/papers/{paper_id}/pages/{page}",
+      "expected_result": "Reads the specified page from the selected paper in the active workspace."
+    },
+    {
+      "feature_id": "web:POST /api/v1/workspaces/{workspace_id}/papers/{paper_id}/ask",
+      "category": "web",
+      "entrypoint": "web:POST /api/v1/workspaces/{workspace_id}/papers/{paper_id}/ask",
+      "expected_result": "Answers with evidence scoped to the selected paper and validates quoted text and prior turns."
+    },
+    {
+      "feature_id": "reader:paper",
+      "category": "paper_reader",
+      "entrypoint": "Web / Desktop > 论文库 > 阅读",
+      "expected_result": "Read paged text alongside a paper-specific chat, find text, quote a selection, and revisit cited pages."
     },
     {
       "feature_id": "web:WEBSOCKET /ws/chat",
       "category": "web",
       "entrypoint": "web:WEBSOCKET /ws/chat",
-      "expected_result": "Preserves declared web entrypoint."
+      "expected_result": "Delivers progress and the final chat result or a controlled error for the submitted workspace."
     }
   ]
 }

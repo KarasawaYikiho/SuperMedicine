@@ -7,27 +7,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from permission.redaction import REDACTION_PLACEHOLDER, is_sensitive_key, redact_sensitive
 from permission.state_files import atomic_write, read_snapshot, state_path
-
-SENSITIVE_KEYS = {
-    "api_key",
-    "apikey",
-    "authorization",
-    "cookie",
-    "password",
-    "secret",
-    "token",
-}
 
 
 def sanitize_for_checkpoint(value: Any, max_string: int = 500) -> Any:
     """Return a JSON-safe summary with common secret fields redacted."""
     if isinstance(value, dict):
         return {
-            str(k): "[REDACTED]"
-            if any(
-                marker in str(k).lower().replace("-", "_") for marker in SENSITIVE_KEYS
-            )
+            str(k): REDACTION_PLACEHOLDER
+            if is_sensitive_key(k, allow_env_names=False)
             else sanitize_for_checkpoint(v, max_string)
             for k, v in value.items()
         }
@@ -35,11 +24,12 @@ def sanitize_for_checkpoint(value: Any, max_string: int = 500) -> Any:
         return [sanitize_for_checkpoint(item, max_string) for item in value[:20]]
     if isinstance(value, tuple):
         return [sanitize_for_checkpoint(item, max_string) for item in value[:20]]
-    if isinstance(value, (str, int, float, bool)) or value is None:
-        if isinstance(value, str) and len(value) > max_string:
-            return value[:max_string] + "...[truncated]"
+    if isinstance(value, (int, float, bool)) or value is None:
         return value
-    return repr(value)[:max_string]
+    # Redact before shortening: otherwise a split credential may no longer
+    # match the redactor and its prefix would survive in the saved summary.
+    text = redact_sensitive(value if isinstance(value, str) else repr(value))
+    return text if len(text) <= max_string else text[:max_string] + "...[truncated]"
 
 
 @dataclass(frozen=True, slots=True)
@@ -211,7 +201,7 @@ class CheckpointManager:
             if error is not None
             else None,
             "recoverable": recoverable,
-            "not_recoverable_reason": not_recoverable_reason,
+            "not_recoverable_reason": sanitize_for_checkpoint(not_recoverable_reason),
             "stage_history": sanitize_for_checkpoint(stage_history or []),
             "result": safe_result,
         }

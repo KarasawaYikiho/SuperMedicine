@@ -130,11 +130,9 @@ def self_evolve(
     acknowledge_risk: bool = False,
 ) -> dict[str, Any]:
     """Generate a self-evolution preview or confirmed artifact write."""
-    project_dir = cli.paths.project_root
-    confirmed = bool(confirm_write and not preview)
-    audit_log = project_dir / ".supermedicine" / "policies" / "audit.jsonl"
-
+    confirmed = confirm_write is True and preview is False
     service = cli.service(ExperienceEvolutionService)
+    audit_log = service.state_root / "policies" / "audit.jsonl"
     result = service.require_data(service.generate_evolution(
         instruction=instruction,
         artifact_type=artifact_type,

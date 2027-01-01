@@ -2,6 +2,10 @@
 
 | Path | Responsibility |
 | --- | --- |
+| `Cargo.toml`, `Cargo.lock`, `src/` | Native application, dependencies and embedded resources |
+| `src/web/`, `src/desktop.rs`, `src/terminal/` | Native HTTP, Windows and terminal surfaces. Both Web runtimes share `core/web/frontend/` |
+| `src/library/`, `src/research/` | Separate library and research schemas, retrieval, model policy and run records |
+| `src/tools/`, `src/analysis/`, `src/figure/`, `src/citation/` | Built-in tools and domain validation |
 | `cli/`, `desktop/` | Public command and desktop entrypoints |
 | `core/` | Application services, Kernel, configuration, LLM routing, persistence, workspaces, Web and terminal UI |
 | `permission/` | Enforcement, operation guards and audit records |

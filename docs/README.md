@@ -18,5 +18,3 @@
 | Understand the runtime or distribution | [Architecture](architecture/README.md) |
 | Change code or run release checks | [Maintainer guide](maintainers/README.md) |
 | Review changes by version | [Changelog](../CHANGELOG.md) |
-
-Research support only. Check citations and calculations against primary material before relying on them.

@@ -482,10 +482,8 @@ class TestKernel:
         assert captured["messages"][0]["role"] == "system"
         assert "SuperMedicine" in captured["messages"][0]["content"]
         assert "project assistant" in captured["messages"][0]["content"]
-        assert (
-            "prototype/interface-stage research assistance"
-            in captured["messages"][0]["content"]
-        )
+        assert "Do not diagnose" in captured["messages"][0]["content"]
+        assert "unsupported claims" in captured["messages"][0]["content"]
         assert "runtime wiring" in captured["messages"][0]["content"]
         assert captured["messages"][0]["content"] == SUPERMEDICINE_SYSTEM_PROMPT
         assert captured["messages"][1]["role"] == "system"

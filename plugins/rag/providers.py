@@ -244,11 +244,13 @@ class LocalRAGProvider(RAGProvider):
             documents = self._load_index()
             counts: Counter[str] = Counter()
             seen: dict[tuple[str, str], set[str]] = {}
+            chunk_keys: set[tuple[str, str]] = set()
             for doc in documents:
                 metadata = doc.get("metadata", {})
                 source = str(metadata.get("document_id", ""))
                 counts[source] += 1
                 seen.setdefault((source, doc["text"]), set()).add(str(metadata.get("chunk_id")))
+                chunk_keys.add((source, str(metadata.get("chunk_id"))))
             original_size = len(documents)
             for text, values in batch:
                 source = str(
@@ -257,9 +259,16 @@ class LocalRAGProvider(RAGProvider):
                 chunks = seen.setdefault((source, text), set())
                 if chunks and ("chunk_id" not in values or str(values["chunk_id"]) in chunks):
                     continue
+                if "chunk_id" in values:
+                    if (source, str(values["chunk_id"])) in chunk_keys:
+                        raise ValueError("Conflicting text for an existing document chunk")
+                else:
+                    while (source, f"{source}:{counts[source]}") in chunk_keys:
+                        counts[source] += 1
                 record = self._record(source, counts[source], text, values)
                 documents.append(record)
                 chunks.add(str(record["metadata"]["chunk_id"]))
+                chunk_keys.add((source, str(record["metadata"]["chunk_id"])))
                 counts[source] += 1
             if len(documents) != original_size:
                 atomic_json_write(self._index_file, documents, compact=True)
@@ -315,6 +324,8 @@ class LocalRAGProvider(RAGProvider):
             self._record(document_id, index, text, metadata)
             for index, (text, metadata) in enumerate(chunks)
         ]
+        if len({str(record["id"]) for record in records}) != len(records):
+            raise ValueError("A document cannot contain duplicate chunk identifiers")
         self._replace(document_id, records)
 
     def _replace(self, document_id: str, records: list[dict[str, Any]]) -> int:
@@ -398,11 +409,15 @@ class LocalRAGProvider(RAGProvider):
 
     def retrieve_context(self, key: str) -> Any | None:
         """检索项目上下文"""
+        return self.lookup_context(key)[1]
+
+    def lookup_context(self, key: str) -> tuple[bool, Any]:
+        """Read once, distinguishing an explicitly stored JSON null from absence."""
         context_file = self._context_file_for_key(key)
         try:
-            return json.loads(read_snapshot(context_file))
+            return True, json.loads(read_snapshot(context_file))
         except FileNotFoundError:
-            return None
+            return False, None
 
     def _context_file_for_key(self, key: str) -> Path:
         """Return a context JSON path for a restricted safe key.

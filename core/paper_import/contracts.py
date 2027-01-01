@@ -33,6 +33,7 @@ class PaperMetadata:
     pmid: str | None = None
     notes: str = ""
     tags: list[str] = field(default_factory=list)
+    pages: int | None = None
 
 
 @dataclass(slots=True)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 import fnmatch
 import os
+import re
 from importlib import resources
 import shutil
 from dataclasses import dataclass, field
@@ -117,6 +118,24 @@ class PermissionRule:
         return os.path.normcase(normalized)
 
 
+_BYTE_UNITS = {
+    "B": 1, "KB": 1000, "MB": 1000**2, "GB": 1000**3,
+    "KiB": 1024, "MiB": 1024**2, "GiB": 1024**3,
+}
+
+
+def _numeric_limit(name: str, value: Any) -> int:
+    """Normalize legacy policy literals to bytes or seconds before comparison."""
+    if type(value) is int and value >= 0:
+        return value
+    if isinstance(value, str):
+        match = re.fullmatch(r"([0-9]+)([a-zA-Z]+)", value)
+        units = {"s": 1} if name == "max_execution_time" else _BYTE_UNITS
+        if match and match[2] in units:
+            return int(match[1]) * units[match[2]]
+    raise ValueError(f"hard_limits.{name} must be a non-negative integer or a valid unit literal")
+
+
 @dataclass
 class HardLimits:
     max_file_size: int = 0
@@ -139,7 +158,16 @@ class HardLimits:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> HardLimits:
-        return cls(**{k: v for k, v in data.items() if k in cls.__dataclass_fields__})
+        if not isinstance(data, dict):
+            raise ValueError("hard_limits must be a mapping")
+        for name in ("network_access", "external_api"):
+            if name in data and type(data[name]) is not bool:
+                raise ValueError(f"hard_limits.{name} must be a boolean")
+        values = {k: v for k, v in data.items() if k in cls.__dataclass_fields__}
+        for name in ("max_file_size", "max_execution_time", "max_memory"):
+            if name in values:
+                values[name] = _numeric_limit(name, values[name])
+        return cls(**values)
 
 
 @dataclass
@@ -154,6 +182,8 @@ class PermissionPolicy:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> PermissionPolicy:
         perms = data.get("permissions", {})
+        if not isinstance(perms, dict):
+            raise ValueError("permissions must be a mapping")
         allowed = [
             PermissionRule(action=r["action"], scope=r["scope"])
             for r in perms.get("allowed", [])

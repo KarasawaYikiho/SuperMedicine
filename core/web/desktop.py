@@ -53,8 +53,12 @@ def frontend_directory() -> Path:
     """Resolve packaged frontend resources independently of the current directory."""
     resource = importlib.resources.files("core.web").joinpath("frontend")
     directory = Path(str(resource))
-    required = (directory / "index.html", directory / "app.js", directory / "style.css")
-    if not directory.is_dir() or not all(path.is_file() for path in required):
+    required = (
+        "index.html", "app.js", "style.css",
+        "records.js", "records.css", "record-templates.json",
+        "reader.js", "reader.css",
+    )
+    if not directory.is_dir() or not all((directory / name).is_file() for name in required):
         raise FileNotFoundError(
             "SuperMedicine frontend resources are missing; reinstall the desktop package"
         )

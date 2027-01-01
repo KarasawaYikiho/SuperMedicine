@@ -57,7 +57,10 @@ def _read_limited_text(path: Path, *, max_bytes: int = MAX_TOOL_MANIFEST_BYTES) 
 
 
 def _safe_load_manifest(path: Path) -> dict[str, Any]:
-    data = yaml.safe_load(_read_limited_text(path)) or {}
+    try:
+        data = yaml.safe_load(_read_limited_text(path)) or {}
+    except (OSError, UnicodeError, yaml.YAMLError, RecursionError) as exc:
+        raise ToolManifestError(f"Cannot read tool manifest: {path}") from exc
     if not isinstance(data, dict):
         raise ToolManifestError("Tool manifest must be a mapping")
     return data
@@ -66,7 +69,7 @@ def _safe_load_manifest(path: Path) -> dict[str, Any]:
 def _load_candidate_metadata(path: Path, warnings: list[str]) -> dict[str, Any]:
     try:
         return _safe_load_manifest(path)
-    except (ToolManifestError, yaml.YAMLError) as exc:
+    except ToolManifestError as exc:
         warnings.append(str(exc))
         return {}
 
@@ -165,6 +168,9 @@ class ToolManifest:
             raise ToolManifestError(
                 "Tool manifest entrypoint must be a relative path inside the tool folder"
             )
+        expected_suffix = ".py" if language == "python" else ".r"
+        if Path(entrypoint).suffix.lower() != expected_suffix:
+            raise ToolManifestError(f"{language} tool entrypoint must be a {expected_suffix} file")
 
         return cls(
             id=tool_id,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from typing import Any
 
 from plugins.base_plugin import plugin_result
@@ -11,6 +12,7 @@ from plugins.standards.medical_citation.utils import (
     CitationSource,
     JournalArticle,
     citation_state_from_validation,
+    valid_confidence,
     validate_source_id,
 )
 from plugins.standards.medical_citation.ama_format import VancouverFormatter
@@ -19,10 +21,7 @@ from plugins.tools._common import required_str
 
 PLUGIN_NAME = "medical-citation"
 MEDICAL_BOUNDARY = (
-    "Medical citation output is deterministic formatting of user-provided, "
-    "validated source metadata only; citations are not generated when the "
-    "source is missing, unknown, or invalid, and all output requires human "
-    "expert review before research, regulatory, or clinical use."
+    "References use the supplied metadata. Check the citation and supporting passage against the original source."
 )
 
 ACTION_CONTRACTS: dict[str, dict[str, Any]] = {
@@ -113,8 +112,10 @@ def _execute_citation(action: str, params: dict[str, Any]) -> dict[str, Any]:
     citation_format = "AMA" if action == "standard.citation.ama" else "Vancouver"
 
     if isinstance(reference, JournalArticle):
+        reference = _journal_from_dict(asdict(reference))
         citation = formatter.format_journal(reference)
     elif isinstance(reference, Book):
+        reference = _book_from_dict(asdict(reference))
         citation = formatter.format_book(reference)
     else:
         raise ValueError("source reference must be structured journal or book metadata")
@@ -159,7 +160,9 @@ def _sources_from_params(value: Any) -> dict[str, CitationSource]:
 
     sources: dict[str, CitationSource] = {}
     for key, item in value.items():
-        source_id = str(key)
+        if not isinstance(key, str) or not key.strip():
+            raise ValueError("source_id must be a non-empty string")
+        source_id = key
         if isinstance(item, CitationSource):
             if item.source_id != source_id:
                 raise ValueError("source_id must match its sources dictionary key")
@@ -178,8 +181,8 @@ def _source_from_dict(source_id: str, item: dict[str, Any]) -> CitationSource:
     if declared_id != source_id:
         raise ValueError("source_id must match its sources dictionary key")
     confidence = item.get("confidence", 1.0)
-    if not isinstance(confidence, (int, float)):
-        raise ValueError("source confidence must be numeric when provided")
+    if not valid_confidence(confidence):
+        raise ValueError("source confidence must be a number from 0 to 1")
     valid = item.get("valid", True)
     if not isinstance(valid, bool):
         raise ValueError("source valid must be boolean when provided")
@@ -285,12 +288,11 @@ def _optional_metadata_str(value: Any, default: str) -> str:
 
 
 def _year(value: Any) -> int:
-    if isinstance(value, bool):
-        raise ValueError("year must be an integer")
-    try:
-        return int(value)
-    except (TypeError, ValueError) as exc:
-        raise ValueError("year must be an integer") from exc
+    if isinstance(value, str) and value.strip().isdecimal():
+        value = int(value)
+    if type(value) is not int or not 1 <= value <= 9999:
+        raise ValueError("year must be an integer from 1 to 9999")
+    return value
 
 
 def _reference_type(reference: JournalArticle | Book) -> str:

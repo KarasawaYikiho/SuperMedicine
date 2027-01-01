@@ -3,6 +3,8 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 
+import pytest
+
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 
@@ -41,6 +43,21 @@ def test_release_metadata_mirrors_are_current() -> None:
         if path.read_text(encoding="utf-8") != desired
     ]
     assert stale == []
+
+
+@pytest.mark.parametrize(
+    ("package", "tag", "native"),
+    [("1.2.3", "v1.2.3", "1.2.3"), ("1.2.3b0", "Beta1.2.3", "1.2.3-beta.0")],
+)
+def test_native_mirror_changes_only_the_local_version(package, tag, native) -> None:
+    metadata = _load("scripts/maintainers/sync_release_metadata.py")
+    assert metadata.release_versions(package) == (tag, "1.2.3")
+    before = metadata.native_mirrors(package)
+    after = metadata.native_mirrors("1.2.4")
+    assert {p.name for p in before} == {"Cargo.lock", "Cargo.toml"}
+    for path, old in before.items():
+        changed = [(a, b) for a, b in zip(old.splitlines(), after[path].splitlines()) if a != b]
+        assert changed == [(f'version = "{native}"', 'version = "1.2.4"')]
 
 
 def test_maintainer_gates_preserve_runtime_and_clean_wheel_contracts() -> None:

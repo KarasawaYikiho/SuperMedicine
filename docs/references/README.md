@@ -1,6 +1,6 @@
 # Research references
 
-Use these notes to plan a review. They do not certify compliance or replace a journal's instructions, an official checklist or qualified human review.
+Choose a checklist for the study design and compare it with the target journal’s current instructions.
 
 ## Figures
 

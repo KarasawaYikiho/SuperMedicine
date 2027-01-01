@@ -173,7 +173,10 @@ class OnlinePaperClient:
             message = self._json(url).get("message")
             if not isinstance(message, dict):
                 raise OnlinePaperError("Crossref 未返回该论文。")
-            return _crossref_record(message)
+            record = _crossref_record(message)
+            if not record.doi or record.doi.casefold() != identifier.casefold():
+                raise OnlinePaperError("Crossref 返回的 DOI 与所请求的论文不符。")
+            return record
         if normalized == "pubmed":
             return self._fetch_pubmed(identifier)
         raise AssertionError("unreachable")
@@ -264,7 +267,11 @@ class OnlinePaperClient:
             raise OnlinePaperError("PubMed 返回了无法解析的数据。") from exc
         if article is None:
             raise OnlinePaperError("PubMed 未返回该论文。")
-        title = _clean_markup("".join(article.findtext(".//ArticleTitle") or ""))
+        returned_pmid = (article.findtext("./MedlineCitation/PMID") or "").strip()
+        if returned_pmid and returned_pmid != pmid:
+            raise OnlinePaperError("PubMed 返回的 PMID 与所请求的论文不符。")
+        title_node = article.find(".//ArticleTitle")
+        title = _clean_markup("".join(title_node.itertext())) if title_node is not None else ""
         authors = []
         for author in article.findall(".//Author"):
             name = " ".join(
@@ -275,6 +282,7 @@ class OnlinePaperClient:
                 )
                 if part
             )
+            name = name or _clean_markup(author.findtext("CollectiveName"))
             if name:
                 authors.append(name)
         abstracts = [

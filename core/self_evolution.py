@@ -15,7 +15,7 @@ from pathlib import Path
 import re
 from typing import Any, Literal, Sequence
 
-from core.experience import ExperienceRecord, ExperienceStore
+from core.experience import ExperienceRecord, ExperienceStore, validate_confirmed_record
 from core.operation_guard import authorize_dangerous_operation
 from core.path_safety import (
     DangerousOverwriteError,
@@ -26,12 +26,13 @@ from core.path_safety import (
     validate_sandbox_write_path,
 )
 from permission.redaction import redact_sensitive
+from permission.state_files import atomic_write
 from core.serialization import json_ready
 from core.time_utils import utc_now
 from permission.access_mode import AccessModePolicy, FileAccessOperation
 from permission.audit import AuditLogger
 from permission.engine import PermissionEngine
-from permission.policy import ensure_default_policy
+from permission.policy import ensure_default_policy_in
 
 
 ArtifactType = Literal["markdown", "python_tool", "r_tool"]
@@ -116,8 +117,11 @@ class SelfEvolutionResult:
 class SelfEvolutionService:
     """Generate whitelisted self-evolution previews and confirmed artifacts."""
 
-    def __init__(self, project_root: str | Path | None = None) -> None:
+    def __init__(
+        self, project_root: str | Path | None = None, *, state_root: Path | None = None
+    ) -> None:
         self.project_root = resolve_project_root(project_root)
+        self.state_root = state_root or self.project_root / ".supermedicine"
         self.experience_store = ExperienceStore(self.project_root)
 
     def generate(
@@ -211,11 +215,11 @@ class SelfEvolutionService:
                 output_path,
                 exc,
                 access_mode=access_mode,
-                confirmed=confirmed,
+                confirmed=confirmed is True,
             )
             return SelfEvolutionResult(
                 status="failed",
-                mode="confirmed" if confirmed else "preview",
+                mode="confirmed" if confirmed is True else "preview",
                 artifact_type=str(artifact_type),
                 plan={},
                 artifacts=[],
@@ -253,6 +257,9 @@ class SelfEvolutionService:
             )
         if not str(kwargs["output_path"]).strip():
             raise SelfEvolutionValidationError("Output path is required")
+        for flag in ("confirmed", "overwrite", "full_access_confirmed", "risk_notice_acknowledged"):
+            if type(kwargs.get(flag)) is not bool:
+                raise SelfEvolutionValidationError(f"{flag} must be a boolean")
         return SelfEvolutionRequest(
             user_intent=intent,
             artifact_type=artifact_type,  # type: ignore[arg-type]
@@ -260,13 +267,11 @@ class SelfEvolutionService:
             access_mode=access_mode,  # type: ignore[arg-type]
             experience_source=kwargs.get("experience_source"),
             workspace_id=kwargs.get("workspace_id"),
-            confirmed=bool(kwargs.get("confirmed", False)),
-            overwrite=bool(kwargs.get("overwrite", False)),
+            confirmed=kwargs["confirmed"],
+            overwrite=kwargs["overwrite"],
             agent_id=str(kwargs.get("agent_id") or "delta"),
-            full_access_confirmed=bool(kwargs.get("full_access_confirmed", False)),
-            risk_notice_acknowledged=bool(
-                kwargs.get("risk_notice_acknowledged", False)
-            ),
+            full_access_confirmed=kwargs["full_access_confirmed"],
+            risk_notice_acknowledged=kwargs["risk_notice_acknowledged"],
             metadata=dict(kwargs.get("metadata") or {}),
         )
 
@@ -301,7 +306,7 @@ class SelfEvolutionService:
         path = self._resolve_output_file(
             request.output_path,
             request,
-            allowed_extensions=ALLOWED_TOOL_EXTENSIONS,
+            allowed_extensions=(extension,),
             default_filename=filename,
         )
         content = (
@@ -313,7 +318,7 @@ class SelfEvolutionService:
         readme = self._validate_candidate_path(
             readme,
             request,
-            allowed_extensions=ALLOWED_TOOL_EXTENSIONS,
+            allowed_extensions=ALLOWED_MARKDOWN_EXTENSIONS,
         )
         artifacts = [
             GeneratedArtifact(
@@ -414,10 +419,10 @@ class SelfEvolutionService:
         permission_engine: PermissionEngine | None,
         audit_logger: AuditLogger | None,
     ) -> list[dict[str, Any]]:
-        policies_dir = self.project_root / ".supermedicine" / "policies"
+        policies_dir = self.state_root / "policies"
         audit_log = policies_dir / "audit.jsonl"
         if permission_engine is None:
-            ensure_default_policy(self.project_root)
+            ensure_default_policy_in(policies_dir, source_root=self.project_root)
         engine = permission_engine or PermissionEngine(policies_dir, audit_log)
         audit = audit_logger or AuditLogger(audit_log)
         access_policy = self._access_policy(request)
@@ -452,12 +457,18 @@ class SelfEvolutionService:
     def _write_artifacts(self, artifacts: list[GeneratedArtifact]) -> list[Path]:
         written: list[Path] = []
         for artifact in artifacts:
-            if artifact.path.exists() and artifact.exists is False:
-                raise DangerousOverwriteError(
-                    f"Sandbox write would overwrite an existing file: {artifact.path}"
-                )
             artifact.path.parent.mkdir(parents=True, exist_ok=True)
-            artifact.path.write_text(artifact.content, encoding="utf-8", newline="\n")
+            if artifact.exists:
+                atomic_write(artifact.path, artifact.content.encode("utf-8"))
+            else:
+                # A file created after authorization must never be truncated.
+                try:
+                    with artifact.path.open("x", encoding="utf-8", newline="\n") as output:
+                        output.write(artifact.content)
+                except FileExistsError as exc:
+                    raise DangerousOverwriteError(
+                        f"Sandbox write would overwrite an existing file: {artifact.path}"
+                    ) from exc
             written.append(artifact.path)
         return written
 
@@ -489,10 +500,13 @@ class SelfEvolutionService:
     ) -> list[ExperienceRecord]:
         if source is None:
             return []
-        if isinstance(source, ExperienceRecord):
-            return [source]
         if isinstance(source, dict):
-            return [ExperienceRecord.from_dict(source)]
+            source = ExperienceRecord.from_dict(source)
+        if isinstance(source, ExperienceRecord):
+            validate_confirmed_record(source)
+            if source.scope == "workspace" and source.workspace_id != workspace_id:
+                raise SelfEvolutionValidationError("Experience belongs to a different workspace")
+            return [source]
         if isinstance(source, str):
             if not workspace_id:
                 raise SelfEvolutionValidationError(
@@ -603,7 +617,8 @@ class SelfEvolutionService:
             "        allow_overwrite=False,\n"
             "    )\n"
             "    target.parent.mkdir(parents=True, exist_ok=True)\n"
-            "    target.write_text('Self-evolution helper prepared.\\n', encoding='utf-8')\n\n"
+            "    with target.open('x', encoding='utf-8') as output:\n"
+            "        output.write('Self-evolution helper prepared.\\n')\n\n"
             "def main() -> int:\n"
             "    parser = argparse.ArgumentParser(description=INTENT)\n"
             "    parser.add_argument('--input', default='')\n"
@@ -757,7 +772,7 @@ class SelfEvolutionService:
         context: dict[str, Any],
     ) -> None:
         try:
-            audit = audit_logger or AuditLogger.for_project(self.project_root)
+            audit = audit_logger or AuditLogger(self.state_root / "policies" / "audit.jsonl")
             audit.log(
                 agent_id=agent_id,
                 action=SELF_EVOLUTION_ACTION,
@@ -771,12 +786,11 @@ class SelfEvolutionService:
 
     def _write_log_event(self, event: dict[str, Any], *, severity: str) -> None:
         try:
-            from core.config_center import resolve_config_path
             from core.logs.session import ApplicationEventLogAdapter
 
             ApplicationEventLogAdapter(
                 self.project_root,
-                data_root=resolve_config_path(self.project_root).parent,
+                data_root=self.state_root,
                 surface="SERVICE",
             ).append(
                 json.dumps(event, ensure_ascii=False, sort_keys=True),

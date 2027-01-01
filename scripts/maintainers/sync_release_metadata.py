@@ -16,10 +16,15 @@ except ModuleNotFoundError:  # pragma: no cover - Python 3.10
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
+if not __package__ and str(REPOSITORY_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPOSITORY_ROOT))
+
+from scripts.ci.release_version import release_names  # noqa: E402
+
+
 START = "<!-- BEGIN GENERATED: release-metadata -->"
 END = "<!-- END GENERATED: release-metadata -->"
 JSON_VERSION = re.compile(r'^(\s*"version"\s*:\s*)"[^"]*"', re.MULTILINE)
-PEP_440_BETA = re.compile(r"^(\d+\.\d+\.\d+)b0$")
 
 
 def project_version() -> str:
@@ -28,11 +33,7 @@ def project_version() -> str:
 
 
 def release_versions(version: str) -> tuple[str, str]:
-    match = PEP_440_BETA.fullmatch(version)
-    if match is None:
-        raise ValueError("project version must use the supported X.Y.Zb0 form")
-    api_version = match.group(1)
-    return f"Beta{api_version}", api_version
+    return release_names(version)[0], version.removesuffix("b0")
 
 
 def _replace_block(text: str, body: str) -> str:
@@ -59,44 +60,48 @@ def _replace_once(text: str, pattern: str, replacement: str) -> str:
     return updated
 
 
+def native_mirrors(package_version: str) -> dict[Path, str]:
+    """Mirror the local package only, leaving dependency versions untouched."""
+    _, api_version = release_versions(package_version)
+    version = f"{api_version}-beta.0" if package_version.endswith("b0") else api_version
+    names = {
+        "Cargo.toml": r"\[package\]",
+        "Cargo.lock": r"\[\[package\]\]",
+    }
+    desired = {}
+    for filename, section in names.items():
+        path = REPOSITORY_ROOT / filename
+        text = path.read_text(encoding="utf-8")
+        pattern = rf'(^\s*{section}\s*\nname = "supermedicine"\s*\nversion = )"[^"]+"'
+        updated, count = re.subn(pattern, rf'\g<1>"{version}"', text, flags=re.MULTILINE)
+        if count != 1:
+            raise ValueError(f"{filename} must contain exactly one native package entry")
+        packages = tomllib.loads(updated)["package"]
+        if isinstance(packages, dict):
+            packages = [packages]
+        local = [p for p in packages if p.get("name") == "supermedicine" and "source" not in p]
+        if len(local) != 1 or local[0]["version"] != version:
+            raise ValueError(f"{filename} has no unambiguous local native package")
+        desired[path] = updated
+    return desired
+
+
 def desired_files() -> dict[Path, str]:
     version = project_version()
     public_version, api_version = release_versions(version)
-    desired: dict[Path, str] = {}
+    desired = native_mirrors(version)
+    release_link = f"[{public_version}](https://github.com/KarasawaYikiho/SuperMedicine/releases/tag/{public_version})"
     readmes = {
-        REPOSITORY_ROOT / "README.md": f"Current release: **{version}**",
-        REPOSITORY_ROOT / "README.zh-CN.md": f"当前版本：**{version}**",
+        REPOSITORY_ROOT / "README.md": f"Current release **{release_link}**",
+        REPOSITORY_ROOT / "README.zh-CN.md": f"当前版本 **{release_link}**",
     }
     for path, body in readmes.items():
-        updated = _replace_block(path.read_text(encoding="utf-8"), body)
-        label = (
-            f"Release series: **{public_version}**"
-            if path.name == "README.md"
-            else f"发布系列：**{public_version}**"
-        )
-        pattern = (
-            r"^Release series: \*\*Beta[^*]+\*\*$"
-            if path.name == "README.md"
-            else r"^发布系列：\*\*Beta[^*]+\*\*$"
-        )
-        desired[path] = _replace_once(
-            updated,
-            pattern,
-            label,
-        )
+        desired[path] = _replace_block(path.read_text(encoding="utf-8"), body)
 
     for relative in ("install.json", "adapters/opencode/plugin.json"):
         path = REPOSITORY_ROOT / relative
         current = path.read_text(encoding="utf-8")
-        updated = _replace_json_version(current, version)
-        if relative == "install.json":
-            updated = re.sub(
-                r"the Beta\d+\.\d+\.\d+ fixed layout",
-                f"the {public_version} fixed layout",
-                updated,
-                count=1,
-            )
-        desired[path] = updated
+        desired[path] = _replace_json_version(current, version)
 
     replacements = {
         "core/__init__.py": (
@@ -106,24 +111,19 @@ def desired_files() -> dict[Path, str]:
         ),
         "CHANGELOG.md": (
             (
-                r"^(is not PEP 440-compatible\. Current public/release label: )"
-                r"\*\*Beta[^*]+\*\*(\. Current)$",
-                rf"\g<1>**{public_version}**\g<2>",
-            ),
-            (
-                r"^(Python package fallback version: )\*\*[^*]+\*\*\.$",
-                rf"\g<1>**{version}**.",
+                r"^Current release \*\*[^*]+\*\*\.$",
+                f"Current release **{public_version}**.",
             ),
         ),
         "SECURITY.md": (
             (
-                r"^This policy applies to \*\*Beta[^*]+\*\*\.$",
+                r"^This policy applies to \*\*[^*]+\*\*\.$",
                 f"This policy applies to **{public_version}**.",
             ),
         ),
         "docs/guides/INSTALL.md": (
             (
-                r"^SuperMedicine \*\*Beta[^*]+\*\*\.$",
+                r"^SuperMedicine \*\*[^*]+\*\*\.$",
                 f"SuperMedicine **{public_version}**.",
             ),
         ),

@@ -159,8 +159,8 @@ def _execute_context(action: str, params: dict[str, Any]) -> dict[str, Any]:
             raise ValueError("data is required")
         provider.store_context(key, params["data"])
         return {"key": key, "stored": True, "provider": "local"}
-    data = provider.retrieve_context(key)
-    return {"key": key, "data": data, "found": data is not None, "provider": "local"}
+    found, data = provider.lookup_context(key)
+    return {"key": key, "data": data, "found": found, "provider": "local"}
 
 
 def _base_metadata(context: dict[str, Any]) -> dict[str, Any]:

@@ -92,7 +92,9 @@ def _request(request_id: str, method: str, params=None, *, token: str) -> dict:
 class BridgePeer:
     def __init__(self, server: TUIBridgeServer) -> None:
         self.socket = socket.create_connection(server.address, timeout=2)
-        self.socket.settimeout(2)
+        # A spawned worker can take longer than the TCP handshake on Windows.
+        # Wait for the server's own startup deadline and terminal response.
+        self.socket.settimeout(max(2.0, server.worker_start_timeout + 1.0))
         self.reader = self.socket.makefile("r", encoding="utf-8", newline="\n")
 
     def send(self, frame: dict) -> None:
@@ -165,10 +167,40 @@ def test_loopback_authentication_request_ids_and_workspace_facade(bridge) -> Non
     peer.close()
 
 
+@pytest.mark.parametrize("override", [None, 5])
+def test_streaming_chat_budgets_for_active_provider_and_respects_explicit_limit(tmp_path, override):
+    paths = RuntimePaths.resolve(project_root=tmp_path, source_root=tmp_path, environ={})
+    paths.config_path.parent.mkdir(parents=True, exist_ok=True)
+    paths.config_path.write_text(
+        "llm:\n  provider: demo\n  providers:\n    demo:\n      timeout: 97\n"
+        "rag:\n  provider: local\n", encoding="utf-8",
+    )
+    server = TUIBridgeServer(ApplicationFacade(paths), request_timeout=override).start()
+    peer = BridgePeer(server)
+    peer.socket.settimeout(8)
+    try:
+        # A stale workspace safely stops dispatch before any model call.
+        peer.send(_request("chat", "ui.request", {
+            "operation": "submit", "route": "chat", "value": "ask",
+            "workspace_id": "stale", "stream": True,
+        }, token=server.token))
+        if override is None:
+            event = peer.receive()
+            assert event["type"] == "event" and event["event"] == "progress"
+            assert event["data"] == {"kind": "chat_timeout", "milliseconds": 112_000}
+        terminal = peer.receive()
+        assert terminal["type"] == "result"
+        assert terminal["result"]["error"]["code"] == "workspace_changed"
+    finally:
+        peer.close()
+        server.close()
+
+
 @pytest.mark.parametrize(
     "payload,code",
     [
         (b"not-json\n", "invalid_json"),
+        ((json.dumps(_request("unicode", "status", token="错误")) + "\n").encode(), "authentication_failed"),
         (None, "authentication_failed"),
     ],
 )
@@ -321,6 +353,8 @@ def test_noncooperative_handler_is_terminated_before_terminal_and_close(
         assert response["error"]["code"] == terminal
         assert _wait_until(lambda: server.active_request_count == 0)
 
+        # Only the uncooperative handler needs the deliberately short deadline.
+        server.request_timeout = 2.0
         peer.send(_request("after", "status", token=server.token))
         after = peer.receive()
         assert after["type"] == "result", after
@@ -397,6 +431,7 @@ def test_worker_bootstrap_is_bounded_before_ready_and_slot_is_reusable(
 
         server._worker_target = normal_target
         server.worker_start_timeout = 5
+        peer.socket.settimeout(server.worker_start_timeout + 1.0)
         peer.send(_request("after-bootstrap", "status", token=server.token))
         assert peer.receive()["type"] == "result"
     finally:
@@ -564,6 +599,8 @@ def test_python_launcher_passes_bridge_only_in_environment_and_closes_it(
                 ),
                 timeout=2,
             ) as peer:
+                # The first response includes spawning and initializing a worker.
+                peer.settimeout(8.0)
                 peer.sendall(
                     (
                         json.dumps(

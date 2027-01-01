@@ -1,15 +1,11 @@
-"""Log-rank prototype test implementation.
-
-Interface boundary: deterministic test fixture path only. This implementation is
-not a production-grade, clinical-grade, or regulatory survival analysis engine.
-"""
+"""Log-rank comparison of two survival curves."""
 
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass
 
-from plugins.tools._common import validate_survival_sample
+from plugins.tools._common import survival_counts, validate_survival_sample
 
 
 @dataclass
@@ -48,7 +44,9 @@ def logrank_test(
     n2 = len(times2)
 
     # 合并所有时间点
-    all_times = sorted(set(times1 + times2))
+    deaths1, censored1 = survival_counts(times1, events1)
+    deaths2, censored2 = survival_counts(times2, events2)
+    all_times = sorted(deaths1.keys() | deaths2.keys() | censored1.keys() | censored2.keys())
 
     # 计算观察-期望统计量
     o_minus_e = 0.0
@@ -59,8 +57,7 @@ def logrank_test(
 
     for t in all_times:
         # 在时间 t 的事件数
-        d1 = sum(1 for ti, ei in zip(times1, events1) if ti == t and ei == 1)
-        d2 = sum(1 for ti, ei in zip(times2, events2) if ti == t and ei == 1)
+        d1, d2 = deaths1[t], deaths2[t]
         d = d1 + d2
 
         # 在时间 t 的风险集
@@ -76,20 +73,16 @@ def logrank_test(
                 variance += d * at_risk1 * at_risk2 * (n - d) / (n * n * (n - 1))
 
         # 更新风险集（移除事件和删失）
-        censored1 = sum(1 for ti, ei in zip(times1, events1) if ti == t and ei == 0)
-        censored2 = sum(1 for ti, ei in zip(times2, events2) if ti == t and ei == 0)
-
-        at_risk1 -= d1 + censored1
-        at_risk2 -= d2 + censored2
+        at_risk1 -= d1 + censored1[t]
+        at_risk2 -= d2 + censored2[t]
 
     # 卡方统计量
-    if variance > 0:
-        chi2 = o_minus_e**2 / variance
-    else:
-        chi2 = 0.0
+    if variance <= 0:
+        raise ValueError("log-rank requires a positive variance across groups")
+    chi2 = o_minus_e**2 / variance
 
     # p 值（自由度为 1 的卡方分布）
-    p_value = 1 - _chi2_cdf(chi2, 1)
+    p_value = math.erfc(math.sqrt(chi2 / 2))
 
     # 计算中位生存时间
     from .kaplan_meier import kaplan_meier
@@ -99,17 +92,8 @@ def logrank_test(
 
     return LogRankResult(
         statistic=round(chi2, 4),
-        p_value=round(p_value, 6),
+        p_value=p_value,
         df=1,
         median_group1=km1.median_survival,
         median_group2=km2.median_survival,
     )
-
-
-def _chi2_cdf(x: float, k: int) -> float:
-    """卡方分布 CDF（正态近似）"""
-    if x <= 0:
-        return 0
-    # 使用正态近似
-    z = math.sqrt(2 * x) - math.sqrt(2 * k - 1)
-    return 0.5 * (1 + math.erf(z / math.sqrt(2)))

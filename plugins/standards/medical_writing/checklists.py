@@ -30,7 +30,8 @@ class Checklist(ChecklistBase):
                     section=item.section,
                     item=item.item,
                     description=item.description,
-                    keywords=[item.item, item.section],  # 从 Item 和 Section 生成关键词
+                    # A section heading alone does not cover all of its items.
+                    keywords=item.keywords or [item.item],
                 )
             )
         super().__init__(name=name, version=version, items=base_items)

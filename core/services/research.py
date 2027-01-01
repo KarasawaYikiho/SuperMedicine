@@ -29,8 +29,9 @@ from core.paper_import.contracts import (
 from core.paper_import.enrichment import PaperEnricher, PaperEnrichmentResult
 from core.paper_import.importer import PaperImporter
 from core.paper_import.online import OnlinePaperClient, OnlinePaperError
+from core.paper_import.reader import PaperPage, StaleWorkspaceError
 from core.path_safety import reject_sensitive_content, validate_destructive_path
-from core.secure_files import atomic_write, exclusive_writer, read_snapshot, state_path
+from core.secure_files import atomic_write, exclusive_writer, read_snapshot, read_snapshot_bytes, state_path
 from core.self_evolution import ARTIFACT_TYPE_WHITELIST, SelfEvolutionService
 from core.time_utils import utc_now
 from core.workspace import (
@@ -43,7 +44,7 @@ from core.workspace import (
 )
 from permission.audit import AuditLogger
 from permission.engine import PermissionEngine
-from permission.policy import ensure_default_policy, ensure_default_policy_in
+from permission.policy import ensure_default_policy_in
 
 from . import result as _result
 from .result import ServiceResult
@@ -105,7 +106,7 @@ class WorkspaceService:
                     )
             info = self.manager.initialize_workspace_atomic(slug, name=name)
             return ServiceResult.success(
-                self._workspace_data(info, name=name),
+                self._workspace_data(info),
                 request_id=request_id,
                 meta=self._meta("create"),
             )
@@ -208,8 +209,17 @@ class WorkspaceService:
                 )
 
             self.manager.get_workspace(slug)
+            if workspace_path != self.manager.workspace_anchor(slug):
+                audit_logger.log(
+                    agent_id=agent_id,
+                    action="workspace.delete",
+                    resource=str(workspace_path),
+                    result="denied",
+                    reason="linked_workspace",
+                )
+                raise PermissionError("Cannot delete a linked workspace target")
             safe_path = validate_destructive_path(workspace_path, self.project_root)
-            ensure_default_policy_in(policies_dir)
+            ensure_default_policy_in(policies_dir, source_root=self.project_root)
             authorization = authorize_dangerous_operation(
                 permission_engine=PermissionEngine(policies_dir, audit_path),
                 agent_id=agent_id,
@@ -277,21 +287,15 @@ class WorkspaceService:
         )
 
     @staticmethod
-    def _workspace_data(
-        info: WorkspaceInfo, *, name: str | None = None
-    ) -> dict[str, Any]:
+    def _workspace_data(info: WorkspaceInfo) -> dict[str, Any]:
         metadata = info.metadata.to_dict()
-        metadata_path = info.path / "workspace.yaml"
-        if metadata_path.is_file():
-            raw = yaml.safe_load(metadata_path.read_text(encoding="utf-8")) or {}
-            if isinstance(raw, dict) and raw.get("display_name") is not None:
-                metadata["display_name"] = str(raw["display_name"])
         data: dict[str, Any] = {
             "id": info.id,
+            "instance_id": info.metadata.instance_id,
             "path": str(info.path),
             "metadata": metadata,
         }
-        display_name = name if name is not None else metadata.get("display_name")
+        display_name = metadata.get("display_name")
         if display_name is not None:
             data["name"] = display_name
         return data
@@ -356,13 +360,11 @@ class PaperRAGService:
     ) -> ServiceResult[dict[str, Any]]:
         def action() -> dict[str, Any]:
             record = self.online_client.get(source, external_id)
-            cache = self.config_path.parent / "paper-import-cache"
+            cache = state_path(self.config_path.parent, "paper-import-cache")
             cache.mkdir(parents=True, exist_ok=True)
             cache_key = sha256(
                 f"{record.source}\0{record.external_id}".encode("utf-8")
             ).hexdigest()
-            source_path = cache / f"{record.source}-{cache_key}.md"
-            temporary_path = source_path.with_suffix(".tmp")
             content = "\n".join(
                     [
                         f"# {record.title}",
@@ -382,28 +384,34 @@ class PaperRAGService:
                         "",
                     ]
                 )
-            try:
-                temporary_path.write_text(content, encoding="utf-8")
-                temporary_path.replace(source_path)
-                imported = self.importer.import_file(
-                    workspace_id,
-                    source_path,
-                    {
-                        "title": record.title,
-                        "authors": list(record.authors),
-                        "doi": record.doi,
-                        "pmid": record.pmid,
-                        "notes": (
-                            f"从 {record.source} 在线检索并导入；"
-                            f"原始链接：{record.url}"
-                        ),
-                        "tags": ["online-import", record.source],
-                    },
-                )
-            except Exception:
-                temporary_path.unlink(missing_ok=True)
-                source_path.unlink(missing_ok=True)
-                raise
+            # Serialise this identifier through import so one failing retry
+            # cannot delete or restore over another workspace's successful copy.
+            with exclusive_writer(state_path(cache, f"{cache_key}.lock")):
+                source_path = state_path(cache, f"{record.source}-{cache_key}.md")
+                previous = read_snapshot_bytes(source_path) if source_path.exists() else None
+                atomic_write(source_path, content.encode("utf-8"))
+                try:
+                    imported = self.importer.import_file(
+                        workspace_id,
+                        source_path,
+                        {
+                            "title": record.title,
+                            "authors": list(record.authors),
+                            "doi": record.doi,
+                            "pmid": record.pmid,
+                            "notes": (
+                                f"从 {record.source} 在线检索并导入；"
+                                f"原始链接：{record.url}"
+                            ),
+                            "tags": ["online-import", record.source],
+                        },
+                    )
+                except Exception:
+                    if previous is None:
+                        source_path.unlink(missing_ok=True)
+                    else:
+                        atomic_write(source_path, previous)
+                    raise
             return {
                 **self.import_payload(imported),
                 "online_source": record.to_dict(),
@@ -453,7 +461,7 @@ class PaperRAGService:
             "list_papers",
             request_id,
             lambda: [
-                self.metadata_payload(paper)
+                self._readable_metadata(workspace_id, paper)
                 for paper in self.importer.list_papers(workspace_id)
             ],
             workspace_id=workspace_id,
@@ -464,16 +472,38 @@ class PaperRAGService:
         workspace_id: str,
         paper_id: str,
         *,
+        instance: str | None = None,
         request_id: str | None = None,
     ) -> ServiceResult[dict[str, Any]]:
+        def action() -> dict[str, Any]:
+            paper = self.importer.get_paper(workspace_id, paper_id)
+            if paper.id != paper_id:
+                raise MissingPaperSourceError("论文标识无效。")
+            result = self._readable_metadata(workspace_id, paper)
+            if instance is not None and self.importer.workspace_manager.load_metadata(workspace_id).instance_id != instance:
+                raise StaleWorkspaceError("工作区已更换，请重新打开论文。")
+            return result
+
         return self._call(
             "show_paper",
             request_id,
-            lambda: self.metadata_payload(
-                self.importer.get_paper(workspace_id, paper_id)
-            ),
+            action,
             workspace_id=workspace_id,
             paper_id=paper_id,
+        )
+
+    def _readable_metadata(self, workspace_id: str, paper: PaperMetadata) -> dict[str, Any]:
+        return {
+            **self.metadata_payload(paper),
+            "pages": self.importer.page_count(workspace_id, paper),
+        }
+
+    def read_page(
+        self, workspace_id: str, paper_id: str, page: int, *, instance: str | None = None
+    ) -> ServiceResult[PaperPage]:
+        return self._call(
+            "read_page", None,
+            lambda: self.importer.read_page(workspace_id, paper_id, page, instance=instance),
         )
 
     def edit_metadata(
@@ -549,14 +579,11 @@ class PaperRAGService:
     def _enrich(
         self, metadata: PaperMetadata, confirmed: bool
     ) -> PaperEnrichmentResult:
-        ensure_default_policy(self.project_root)
-        audit_log = (
-            self.project_root / ".supermedicine" / "policies" / "audit.jsonl"
-        )
+        policies = self.config_path.parent / "policies"
+        ensure_default_policy_in(policies, source_root=self.project_root)
+        audit_log = policies / "audit.jsonl"
         return PaperEnricher(
-            PermissionEngine(
-                self.project_root / ".supermedicine" / "policies", audit_log
-            ),
+            PermissionEngine(policies, audit_log),
             AuditLogger(audit_log),
         ).enrich(metadata, confirmed=confirmed)
 
@@ -598,15 +625,19 @@ class PaperRAGService:
         request_id: str | None,
         details: dict[str, str],
     ) -> ServiceResult[Any]:
-        if isinstance(exc, WorkspaceNotFoundError):
+        if isinstance(exc, StaleWorkspaceError):
+            code = "stale_workspace"
+        elif isinstance(exc, WorkspaceNotFoundError):
             code = "workspace_not_found"
         elif isinstance(exc, UnsupportedPaperFormatError):
             code = "unsupported_paper_format"
-        elif isinstance(exc, MissingPaperSourceError):
+        elif isinstance(exc, MissingPaperSourceError) or (
+            operation == "read_page" and isinstance(exc, FileNotFoundError)
+        ):
             code = (
                 "paper_not_found"
                 if operation
-                in {"show_paper", "edit_metadata", "enrich_metadata", "delete_paper"}
+                in {"show_paper", "edit_metadata", "enrich_metadata", "delete_paper", "read_page"}
                 else "paper_source_missing"
             )
         elif isinstance(exc, InvalidWorkspaceId):
@@ -617,12 +648,16 @@ class PaperRAGService:
             code = "invalid_paper_request"
         else:
             code = "paper_error"
+        message = str(exc)
+        if operation == "read_page":
+            message = {
+                "workspace_not_found": "找不到所选工作区。",
+                "paper_not_found": "论文原件缺失或已更改，请重新导入。",
+                "invalid_paper_request": "页码或原文无效，请重新打开论文。",
+                "invalid_workspace_id": "工作区标识无效。",
+            }.get(code, message)
         return ServiceResult.failure(
-            code,
-            str(exc),
-            request_id=request_id,
-            details=details,
-            meta=self._meta(operation),
+            code, message, request_id=request_id, details=details, meta=self._meta(operation),
         )
 
     @staticmethod
@@ -691,7 +726,7 @@ class ExperienceEvolutionService:
             else resolve_config_path(self.project_root)
         )
         self.state_root = self.config_path.parent
-        self.evolution = SelfEvolutionService(self.project_root)
+        self.evolution = SelfEvolutionService(self.project_root, state_root=self.state_root)
 
     def suggest_experience(
         self,
@@ -727,7 +762,7 @@ class ExperienceEvolutionService:
         confirm: bool,
         source: dict[str, Any] | None = None,
     ) -> ServiceResult[dict[str, Any]]:
-        if not confirm:
+        if confirm is not True:
             return ServiceResult.failure(
                 "confirmation_required",
                 "experience add requires explicit confirmation",
@@ -862,7 +897,7 @@ class ExperienceEvolutionService:
                 workspace_id=workspace_id,
                 confirmed=confirmed,
                 overwrite=overwrite,
-                audit_logger=AuditLogger(audit_path) if confirmed else None,
+                audit_logger=AuditLogger(audit_path) if confirmed is True else None,
                 full_access_confirmed=confirm_full_access,
                 risk_notice_acknowledged=acknowledge_risk,
                 metadata=metadata,

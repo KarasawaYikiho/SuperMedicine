@@ -1,6 +1,6 @@
 ---
 name: supermedicine-medical-writing
-description: Medical writing standards compliance checking — CONSORT, STROBE, PRISMA, STARD
+description: Screen a manuscript against CONSORT, STROBE, PRISMA or STARD reporting items.
 ---
 
 # Review reporting coverage
@@ -22,6 +22,6 @@ assert result["status"] == "success"
 details = result["output"]["details"]
 ```
 
-Check each flagged item in the manuscript and return its location or a request for clarification. A keyword match is not proof of compliance or clinical validity. Do not fill gaps with invented methods or results.
+The checklist uses keyword matches. Check each flagged item in the manuscript, record its location and ask about missing methods or results.
 
-Human review is required. Use only configured OpenAI-compatible, Anthropic-compatible or OpenRouter metadata; show secrets as `<redacted>`. Without a runtime bridge, report degraded dispatch.
+Use configured OpenAI-compatible, Anthropic-compatible or OpenRouter settings. Mask secrets as `<redacted>`. If the runtime bridge is missing, report that dispatch is unavailable.

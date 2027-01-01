@@ -19,6 +19,7 @@ from core.logs.models import (
     resolve_log_storage_locations,
 )
 from permission.redaction import redact_path_for_display, redact_sensitive
+from permission.state_files import atomic_write, state_path
 from core.time_utils import utc_now
 
 
@@ -382,13 +383,12 @@ class LogReportStore:
         return safe_session_id
 
     def _safe_log_path(self, file_name: str) -> Path:
-        if not _SAFE_LOG_NAME.match(file_name):
+        if not _SAFE_LOG_NAME.fullmatch(file_name):
             raise LogReportError("--file must be a safe log JSON file name")
-        path = (self.log_dir / file_name).resolve()
-        log_root = self.log_dir.resolve()
-        if path.parent != log_root:
-            raise LogReportError("unsafe log report path")
-        return path
+        try:
+            return state_path(self.log_dir.parent, self.log_dir.name, file_name)
+        except ValueError as exc:
+            raise LogReportError("unsafe log report path") from exc
 
     def _write_payload(
         self, path: Path, payload: dict[str, Any], *, allow_existing: bool
@@ -404,7 +404,7 @@ class LogReportStore:
         if len(text.encode("utf-8")) > self.max_file_bytes:
             raise LogReportError("log report file size limit exceeded")
         if allow_existing:
-            path.write_text(text, encoding="utf-8")
+            atomic_write(path, text.encode("utf-8"))
         else:
             with path.open("x", encoding="utf-8") as handle:
                 handle.write(text)
@@ -643,8 +643,12 @@ class LogReportStore:
 
     def _read_path(self, path: Path) -> dict[str, Any]:
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
+            with self._safe_log_path(path.name).open("rb") as stream:
+                raw = stream.read(self.max_file_bytes + 1)
+            if len(raw) > self.max_file_bytes:
+                raise LogReportError("log report file size limit exceeded")
+            data = json.loads(raw.decode("utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError, RecursionError) as exc:
             raise LogReportError(
                 f"could not read log report {path.name}: {exc}"
             ) from exc

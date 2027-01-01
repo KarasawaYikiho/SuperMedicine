@@ -1,25 +1,17 @@
-"""Cox proportional hazards prototype model.
-
-Interface boundary: deterministic test fixture path only. This simplified
-gradient path is not a production-grade, clinical-grade, or regulatory survival
-analysis engine.
-"""
+"""Exploratory Cox proportional hazards fit using Breslow's method for ties."""
 
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from itertools import groupby
 
-from plugins.tools._common import (
-    normal_cdf,
-    validate_survival_covariates,
-    validate_survival_sample,
-)
+from plugins.tools._common import validate_survival_covariates, validate_survival_sample
 
 
 @dataclass
 class CoxResult:
-    """Cox 模型结果"""
+    """An unconverged fit has no standard errors, intervals or p-values."""
 
     coefficients: list[float]
     hazard_ratios: list[float]
@@ -29,6 +21,71 @@ class CoxResult:
     log_likelihood: float
     n_subjects: int
     n_events: int
+    converged: bool = True
+
+
+def _inverse_information(matrix: list[list[float]]) -> list[list[float]]:
+    """Invert the full information matrix, rejecting unidentified predictors."""
+    size = len(matrix)
+    rows = [row + [float(i == j) for j in range(size)] for i, row in enumerate(matrix)]
+    for i in range(size):
+        pivot = rows[i][i]
+        # Predictors have unit range. A non-positive or near-zero Schur
+        # complement signals a singular or numerically unstable fit.
+        if not math.isfinite(pivot) or pivot <= 1e-12:
+            raise ValueError("Cox information is singular; check collinearity or separation")
+        rows[i] = [v / pivot for v in rows[i]]
+        for j in range(size):
+            if i != j:
+                factor = rows[j][i]
+                rows[j] = [v - factor * w for v, w in zip(rows[j], rows[i])]
+    return [row[size:] for row in rows]
+
+
+def _evaluate(
+    beta: list[float],
+    rows: list[tuple[float, int, tuple[float, ...]]],
+) -> tuple[float, list[float], list[list[float]]]:
+    """Accumulate each risk set once, from latest observation to earliest."""
+    size = len(beta)
+    gradient = [0.0] * size
+    information = [[0.0] * size for _ in beta]
+    first = [0.0] * size
+    second = [[0.0] * size for _ in beta]
+    log_likelihood = total = 0.0
+    offset = -math.inf
+    for _, group in groupby(rows, key=lambda row: row[0]):
+        failures = 0
+        for _, event, predictors in group:
+            score = math.fsum(b * x for b, x in zip(beta, predictors))
+            if score > offset:
+                # Rescale earlier contributions before adding a larger score.
+                factor = math.exp(offset - score)
+                total *= factor
+                for i in range(size):
+                    first[i] *= factor
+                    for j in range(size):
+                        second[i][j] *= factor
+                offset = score
+            weight = math.exp(score - offset)
+            total += weight
+            for i, x in enumerate(predictors):
+                first[i] += weight * x
+                for j, y in enumerate(predictors):
+                    second[i][j] += weight * x * y
+                if event:
+                    gradient[i] += x
+            if event:
+                failures += 1
+                log_likelihood += score
+        if failures:
+            log_likelihood -= failures * (offset + math.log(total))
+            means = [value / total for value in first]
+            for i, x_mean in enumerate(means):
+                gradient[i] -= failures * x_mean
+                for j, y_mean in enumerate(means):
+                    information[i][j] += failures * (second[i][j] / total - x_mean * y_mean)
+    return log_likelihood, gradient, information
 
 
 def cox_ph(
@@ -36,122 +93,60 @@ def cox_ph(
     events: list[int],
     covariates: list[list[float]],
 ) -> CoxResult:
-    """
-    Cox 比例风险模型（简化版，梯度下降优化）
-
-    Args:
-        times: 观察时间
-        events: 事件指示 (1=事件, 0=删失)
-        covariates: 协变量列表，每个元素是一个协变量的值列表
-
-    Returns:
-        CoxResult 包含系数估计、风险比、置信区间等
-    """
-    n = len(times)
-    n_covs = len(covariates)
-
+    """Fit a Cox model with one list of observations per covariate."""
     validate_survival_sample(times, events)
-    validate_survival_covariates(covariates, n)
+    validate_survival_covariates(covariates, len(times))
+    if not any(events):
+        raise ValueError("Cox regression requires observed events")
 
-    # 初始化系数
-    beta = [0.0] * n_covs
+    scales = [max(col) - min(col) for col in covariates]
+    if any(not scale or not math.isfinite(scale) for scale in scales):
+        raise ValueError("Cox covariates require finite, non-zero variation")
+    scaled = []
+    for col, scale in zip(covariates, scales):
+        low = min(col)
+        scaled.append([(x - low) / scale for x in col])
+    rows = sorted(zip(times, events, zip(*scaled)), key=lambda row: row[0], reverse=True)
 
-    # 梯度下降
-    learning_rate = 0.01
-    max_iterations = 1000
-    tolerance = 1e-6
-
-    for iteration in range(max_iterations):
-        # 计算梯度和 Hessian
-        gradient = [0.0] * n_covs
-        hessian = [[0.0] * n_covs for _ in range(n_covs)]
-
-        # 按时间排序
-        sorted_indices = sorted(range(n), key=lambda i: times[i])
-
-        for idx in sorted_indices:
-            if events[idx] == 1:
-                # 计算风险集
-                risk_set = [i for i in sorted_indices if times[i] >= times[idx]]
-
-                # 计算 Exp(Beta * X)
-                exp_bx = [_exp_dot(beta, covariates, i) for i in risk_set]
-                sum_exp_bx = sum(exp_bx)
-
-                # 计算加权平均
-                weighted_x = [0.0] * n_covs
-                weighted_xx = [[0.0] * n_covs for _ in range(n_covs)]
-
-                for j, i in enumerate(risk_set):
-                    w = exp_bx[j] / sum_exp_bx
-                    for k in range(n_covs):
-                        weighted_x[k] += w * covariates[k][i]
-                        for m in range(n_covs):
-                            weighted_xx[k][m] += w * covariates[k][i] * covariates[m][i]
-
-                # 更新梯度和 Hessian
-                for k in range(n_covs):
-                    gradient[k] += covariates[k][idx] - weighted_x[k]
-                    for m in range(n_covs):
-                        hessian[k][m] += (
-                            weighted_xx[k][m] - weighted_x[k] * weighted_x[m]
-                        )
-
-        # Newton-Raphson 更新
-        # 简化：使用梯度下降
-        max_grad = max(abs(g) for g in gradient)
-        if max_grad < tolerance:
+    beta = [0.0] * len(covariates)
+    log_lik, gradient, information = _evaluate(beta, rows)
+    converged = False
+    errors: list[float] = []
+    for _ in range(25):
+        inverse = _inverse_information(information)
+        step = [math.fsum(v * g for v, g in zip(row, gradient)) for row in inverse]
+        magnitude = max(map(abs, step))
+        if magnitude < 1e-8:
+            converged = True
+            errors = [math.sqrt(row[i]) / scales[i] for i, row in enumerate(inverse)]
+            break
+        # A small score alone does not imply convergence under separation.
+        fraction = min(1.0, 4.0 / magnitude)
+        for _ in range(20):
+            candidate = [b + fraction * d for b, d in zip(beta, step)]
+            trial = _evaluate(candidate, rows)
+            if trial[0] >= log_lik - 1e-12:
+                beta = candidate
+                log_lik, gradient, information = trial
+                break
+            fraction /= 2
+        else:
             break
 
-        for k in range(n_covs):
-            beta[k] += learning_rate * gradient[k]
-
-    # 计算标准误（从 Hessian 逆矩阵）
-    # 简化：使用近似
-    se = [0.0] * n_covs
-    for k in range(n_covs):
-        if hessian[k][k] > 0:
-            se[k] = 1.0 / math.sqrt(hessian[k][k])
-        else:
-            se[k] = float("inf")
-
-    # 计算风险比、置信区间、p 值
-    hazard_ratios = [math.exp(b) for b in beta]
-    confidence_intervals = [
-        (round(math.exp(b - 1.96 * s), 4), round(math.exp(b + 1.96 * s), 4))
-        for b, s in zip(beta, se)
-    ]
-    p_values = []
-    for k in range(n_covs):
-        if se[k] > 0:
-            z = beta[k] / se[k]
-            p = 2 * (1 - normal_cdf(abs(z)))
-            p_values.append(round(p, 6))
-        else:
-            p_values.append(1.0)
-
-    # 计算对数似然
-    log_lik = 0.0
-    sorted_indices = sorted(range(n), key=lambda i: times[i])
-    for idx in sorted_indices:
-        if events[idx] == 1:
-            risk_set = [i for i in sorted_indices if times[i] >= times[idx]]
-            exp_bx = [_exp_dot(beta, covariates, i) for i in risk_set]
-            log_lik += _exp_dot(beta, covariates, idx) - math.log(sum(exp_bx))
-
+    coefficients = [b / scale for b, scale in zip(beta, scales)]
     return CoxResult(
-        coefficients=[round(b, 4) for b in beta],
-        hazard_ratios=[round(hr, 4) for hr in hazard_ratios],
-        standard_errors=[round(s, 4) for s in se],
-        confidence_intervals=confidence_intervals,
-        p_values=p_values,
-        log_likelihood=round(log_lik, 4),
-        n_subjects=n,
+        coefficients=coefficients,
+        hazard_ratios=[math.exp(b) for b in coefficients],
+        standard_errors=errors,
+        confidence_intervals=[
+            (math.exp(b - 1.96 * se), math.exp(b + 1.96 * se))
+            for b, se in zip(coefficients, errors)
+        ],
+        p_values=[
+            math.erfc(abs(b / se) / math.sqrt(2)) for b, se in zip(coefficients, errors)
+        ],
+        log_likelihood=log_lik,
+        n_subjects=len(times),
         n_events=sum(events),
+        converged=converged,
     )
-
-
-def _exp_dot(beta: list[float], covariates: list[list[float]], idx: int) -> float:
-    """计算 Exp(Beta . X)"""
-    dot = sum(b * covariates[k][idx] for k, b in enumerate(beta))
-    return math.exp(dot)

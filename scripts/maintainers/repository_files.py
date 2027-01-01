@@ -19,6 +19,7 @@ _IGNORED_PARTS = {
     "build",
     "dist",
     "node_modules",
+    "target",
     "self_evolution",
     "workspaces",
 }

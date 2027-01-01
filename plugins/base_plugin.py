@@ -13,10 +13,12 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from functools import lru_cache
 import inspect
+import hashlib
 import importlib
+import importlib.machinery
 import importlib.util
-import os
-from pathlib import Path
+import sys
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 import yaml
@@ -70,6 +72,18 @@ class PluginMeta:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> PluginMeta:
+        for flag in ("required", "disable_supported"):
+            if flag in data and not isinstance(data[flag], bool):
+                raise ValueError(f"Plugin {flag} must be a boolean")
+        entry = data.get("entry", data.get("entrypoint", "main.py"))
+        if (not isinstance(entry, str) or not entry.strip() or PureWindowsPath(entry).anchor
+                or ".." in PureWindowsPath(entry).parts or ":" in entry):
+            raise ValueError("Plugin entry must be a relative file inside the plugin directory")
+        for key in ("name", "id"):
+            if key in data and (not isinstance(data[key], str) or not data[key].strip()):
+                raise ValueError(f"Plugin {key} must be a non-empty string")
+        if "provides" in data and not isinstance(data["provides"], list):
+            raise ValueError("Plugin provides must be a list")
         tool_id = str(data.get("id") or data["name"])
         raw_provides = data.get("provides") or [
             {
@@ -84,11 +98,11 @@ class PluginMeta:
             version=data["version"],
             type=data.get("type", "tool"),
             language=data.get("language", "python"),
-            entry=data.get("entry", data.get("entrypoint", "main.py")),
+            entry=entry,
             permissions_required=data.get("permissions_required", []),
             provides=raw_provides,
-            required=bool(data.get("required", False)),
-            disable_supported=bool(data.get("disable_supported", True)),
+            required=data.get("required", False),
+            disable_supported=data.get("disable_supported", True),
         )
 
     @classmethod
@@ -146,7 +160,7 @@ class BasePlugin:
             )
 
         entry_path = self._plugin_dir / self._meta.entry
-        if not entry_path.exists():
+        if not entry_path.is_file() or not entry_path.resolve().is_relative_to(self._plugin_dir.resolve()):
             return plugin_result(
                 status="plugin_error",
                 action=action,
@@ -205,8 +219,6 @@ class BasePlugin:
             and security.get("permission_entrypoint") == "kernel"
         ):
             return None
-        if os.environ.get("PYTEST_CURRENT_TEST"):
-            return None
         return plugin_result(
             status="denied",
             action=action,
@@ -225,23 +237,22 @@ class BasePlugin:
     def _load_entry_module(self, entry_path: Path):
         """加载插件入口；优先按包导入以支持入口中的相对 import。"""
         resolved = entry_path.resolve()
-        parts = resolved.parts
-        if "plugins" in parts:
-            plugins_index = parts.index("plugins")
-            module_parts = list(parts[plugins_index:-1]) + [resolved.stem]
-            package_module = ".".join(module_parts)
-            try:
-                return importlib.import_module(package_module)
-            except ImportError:
-                pass
+        package_root = Path(__file__).resolve().parent
+        if resolved.is_relative_to(package_root):
+            parts = resolved.relative_to(package_root).with_suffix("").parts
+            return importlib.import_module(".".join(("plugins", *parts)))
 
-        module_name = f"supermedicine_plugin_{self.name.replace('-', '_')}"
-        spec = importlib.util.spec_from_file_location(module_name, entry_path)
-        if spec is None or spec.loader is None:
-            raise ImportError(f"Unable to load plugin entry: {entry_path}")
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        return module
+        # A custom installation can have the same manifest name and path
+        # suffix as a built-in. Keep sibling imports local to that directory.
+        if resolved.suffix != ".py" or "." in resolved.stem:
+            raise ImportError("Invalid Python plugin entry filename")
+        identifier = hashlib.sha256(str(resolved.parent).encode()).hexdigest()
+        namespace = f"_supermedicine_plugin_{identifier}"
+        if namespace not in sys.modules:
+            package = importlib.machinery.ModuleSpec(namespace, loader=None, is_package=True)
+            package.submodule_search_locations = [str(resolved.parent)]
+            sys.modules.setdefault(namespace, importlib.util.module_from_spec(package))
+        return importlib.import_module(f"{namespace}.{resolved.stem}")
 
     def _normalize_result(self, action: str, result: dict[str, Any]) -> dict[str, Any]:
         """Normalize legacy plugin result dictionaries to the stable contract shape."""

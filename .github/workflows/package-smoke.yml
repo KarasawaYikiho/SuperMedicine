@@ -5,6 +5,11 @@ on:
     branches: [master, main]
     paths:
       - "installer/**"
+      - "src/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "NATIVE_NOTICES.txt"
+      - "core/web/frontend/**"
       - "install.py"
       - "install_entry.py"
       - "uninstall_entry.py"

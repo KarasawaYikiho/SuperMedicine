@@ -7,12 +7,12 @@ permission/security behavior or adding implicit workspace selection.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 import re
 import shutil
 from typing import Any
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import yaml
 
@@ -70,6 +70,8 @@ class WorkspaceMetadata:
     created_at: str
     updated_at: str
     metadata_version: int = WORKSPACE_METADATA_VERSION
+    display_name: str | None = None
+    instance_id: str = field(default_factory=lambda: uuid4().hex)
 
     def to_dict(self) -> dict[str, Any]:
         """Return a YAML-serializable representation."""
@@ -78,7 +80,9 @@ class WorkspaceMetadata:
             "id": self.id,
             "metadata_version": self.metadata_version,
             "created_at": self.created_at,
+            "instance_id": self.instance_id,
             "updated_at": self.updated_at,
+            **({"display_name": self.display_name} if self.display_name is not None else {}),
         }
 
     @classmethod
@@ -86,13 +90,21 @@ class WorkspaceMetadata:
         """Build metadata from a loaded YAML mapping."""
 
         workspace_id = validate_workspace_id(str(data.get("id", "")))
+        instance = data.get("instance_id")
+        if instance is None:
+            # Older workspaces stay read-only when first opened.
+            instance = uuid5(NAMESPACE_URL, f"supermedicine:{workspace_id}:{data.get('created_at')}").hex
+        if not isinstance(instance, str) or not re.fullmatch(r"[a-f0-9]{32}", instance):
+            raise WorkspaceError("Invalid workspace instance identifier")
         return cls(
             id=workspace_id,
+            instance_id=instance,
             metadata_version=int(
                 data.get("metadata_version", WORKSPACE_METADATA_VERSION)
             ),
             created_at=str(data.get("created_at", "")),
             updated_at=str(data.get("updated_at", "")),
+            display_name=str(data["display_name"]) if data.get("display_name") is not None else None,
         )
 
 
@@ -148,10 +160,8 @@ class WorkspaceManager:
     def metadata_path(self, workspace_id: str) -> Path:
         """Return the guarded metadata file path for a workspace."""
 
-        return validate_path_in_project_root(
-            self.workspace_path(workspace_id) / WORKSPACE_METADATA_FILE,
-            self.project_root,
-        )
+        workspace = self.workspace_path(workspace_id)
+        return validate_path_in_project_root(workspace / WORKSPACE_METADATA_FILE, workspace)
 
     def initialize_workspace(self, workspace_id: str) -> WorkspaceInfo:
         """Create the expected workspace layout and UTF-8 metadata."""
@@ -161,23 +171,16 @@ class WorkspaceManager:
         workspace.mkdir(parents=True, exist_ok=True)
 
         for directory in WORKSPACE_DIRECTORIES:
-            path = validate_path_in_project_root(
-                workspace / directory, self.project_root
-            )
+            path = validate_path_in_project_root(workspace / directory, workspace)
             path.mkdir(parents=True, exist_ok=True)
 
         metadata_file = self.metadata_path(slug)
-        now = utc_now()
         if metadata_file.exists():
-            existing = self.load_metadata(slug)
-            metadata = WorkspaceMetadata(
-                id=slug,
-                metadata_version=existing.metadata_version,
-                created_at=existing.created_at or now,
-                updated_at=now,
-            )
-        else:
-            metadata = WorkspaceMetadata(id=slug, created_at=now, updated_at=now)
+            # Restoring a missing tool folder must not rewrite the user's
+            # display name, timestamps or unrecognized metadata extensions.
+            return self.get_workspace(slug)
+        now = utc_now()
+        metadata = WorkspaceMetadata(id=slug, created_at=now, updated_at=now)
 
         atomic_write(
             metadata_file,
@@ -229,6 +232,9 @@ class WorkspaceManager:
         """Hide a workspace atomically before best-effort physical cleanup."""
 
         target = validate_path_in_project_root(workspace, self.project_root)
+        if target.parent != self.workspaces_root or target != workspace.absolute():
+            raise WorkspaceError("Cannot delete a linked or unrelated workspace directory")
+        self.load_metadata(target.name)
         tombstone = validate_path_in_project_root(
             self.workspaces_root
             / f"{_TOMBSTONE_PREFIX}{target.name}-{uuid4().hex}",
@@ -262,12 +268,15 @@ class WorkspaceManager:
                 f"Workspace metadata not found: {metadata_file}"
             )
 
-        data = yaml.safe_load(read_snapshot(metadata_file)) or {}
-        if not isinstance(data, dict):
-            raise WorkspaceError(
-                f"Workspace metadata must be a mapping: {metadata_file}"
-            )
-        metadata = WorkspaceMetadata.from_dict(data)
+        try:
+            data = yaml.safe_load(read_snapshot(metadata_file))
+            if not isinstance(data, dict):
+                raise WorkspaceError("Workspace metadata must be a mapping")
+            metadata = WorkspaceMetadata.from_dict(data)
+        except WorkspaceError:
+            raise
+        except (OSError, ValueError, TypeError, OverflowError, yaml.YAMLError) as exc:
+            raise WorkspaceError(f"Cannot load workspace metadata for {workspace_id}") from exc
         expected_id = validate_workspace_id(workspace_id)
         if metadata.id != expected_id:
             raise WorkspaceError(
@@ -308,12 +317,10 @@ class WorkspaceManager:
     def session_state_path(self, workspace_id: str) -> Path:
         """Return the guarded TUI/session state path inside a workspace."""
 
+        workspace = self.workspace_path(workspace_id)
         return validate_path_in_project_root(
-            self.workspace_path(workspace_id)
-            / ".supermedicine"
-            / "sessions"
-            / SESSION_STATE_FILE,
-            self.project_root,
+            workspace / ".supermedicine" / "sessions" / SESSION_STATE_FILE,
+            workspace,
         )
 
     def save_recent_selection(

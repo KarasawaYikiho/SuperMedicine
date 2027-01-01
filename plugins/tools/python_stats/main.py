@@ -1,10 +1,4 @@
-"""Python statistics plugin prototype.
-
-Current contract: this module exposes deterministic interface/test paths for
-basic statistics actions. The implementations are intentionally lightweight and
-must not be described as production-grade, clinical-grade, or regulatory-grade
-statistics.
-"""
+"""Exploratory descriptive statistics, group comparisons and linear regression."""
 
 from __future__ import annotations
 
@@ -18,17 +12,8 @@ from plugins.tools._common import (
 )
 
 
-MEDICAL_BOUNDARY = (
-    "Current-stage SuperMedicine output: prototype/interface test path only; "
-    "not production/clinical medical advice and not clinical-grade statistics; "
-    "requires expert review before any research, regulatory, or clinical use."
-)
-
-STATISTICS_BOUNDARY = (
-    "Current phase provides interfaces, deterministic contract tests, and "
-    "prototype calculations only; no production-grade or clinical-grade "
-    "statistical accuracy is promised; no production-grade statistical guarantee."
-)
+MEDICAL_BOUNDARY = "Check sample sizes and group assignments against the source data."
+STATISTICS_BOUNDARY = "Review missing values, observation pairing and model assumptions."
 
 ACTION_CONTRACTS: dict[str, dict[str, Any]] = {
     "stats.descriptive": {
@@ -240,6 +225,11 @@ def execute(
             data = _finite_sample(params.get("data"), "data")
             result: dict[str, Any] = descriptive(data)
         elif action == "stats.ttest":
+            if "groups" in params or any(
+                key.startswith("group") and key[5:].isdecimal() and key not in {"group1", "group2"}
+                for key in params
+            ):
+                raise ValueError("Welch t-test accepts exactly group1 and group2")
             result = ttest(
                 _finite_sample(params.get("group1"), "group1"),
                 _finite_sample(params.get("group2"), "group2"),

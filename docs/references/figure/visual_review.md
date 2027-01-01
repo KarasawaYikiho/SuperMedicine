@@ -9,6 +9,6 @@ Give the export to someone who has not seen the plotting code. Ask them to state
 | Against the table | Counts, ordering, extremes and gaps | Values vanished or unrelated groups look connected |
 | Against the caption | Units, sample size and uncertainty | Readers could interpret a summary as raw data |
 
-Return to the source table for unexplained exclusions, hidden small samples or contradictory labels. Fix the plot rather than relying on a disclaimer.
+Compare exclusions, sample sizes and labels with the source table. Correct any discrepancies in the plot before export.
 
 [Common pitfalls](viz_pitfalls.md) · [Submission checklist](publication_checklist.md)

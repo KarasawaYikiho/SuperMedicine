@@ -58,6 +58,39 @@ describe("BridgeClient", () => {
     client.close()
   })
 
+  test("uses the active model deadline for chat while respecting explicit timeouts", async () => {
+    server = createServer((socket) => {
+      socket.on("data", (raw) => {
+        for (const line of raw.toString("utf8").trim().split("\n")) {
+          const frame = JSON.parse(line)
+          if (frame.type !== "request") continue
+          const envelope = { version: 1, id: frame.id }
+          socket.write(JSON.stringify({
+            ...envelope, type: "event", event: "progress", data: { kind: "chat_timeout", milliseconds: 1500 },
+          }) + "\n")
+          setTimeout(() => {
+            if (!socket.destroyed) socket.write(JSON.stringify({ ...envelope, type: "result", result: "done" }) + "\n")
+          }, 220)
+        }
+      })
+    })
+    await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve))
+    const address = server.address()
+    if (!address || typeof address === "string") throw new Error("test server did not bind")
+    const client = new BridgeClient("127.0.0.1", address.port, "token", 1024, 100)
+    const params = { operation: "submit", route: "chat", stream: true }
+    await client.connect()
+    try {
+      expect(await client.request("ui.request", params)).toBe("done")
+      const explicit = await client.request("ui.request", params, undefined, 100).catch(error => error)
+      expect(explicit.code).toBe("client_timeout")
+      const normal = await client.request("ui.request", { operation: "catalog" }).catch(error => error)
+      expect(normal.code).toBe("client_timeout")
+    } finally {
+      client.close()
+    }
+  })
+
   test("ignores late events through the abandoned terminal and keeps the socket healthy", async () => {
     let request = 0
     server = createServer((socket) => {

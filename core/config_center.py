@@ -582,7 +582,7 @@ class ConfigCenter:
         """
 
         normalized = normalize_access_mode(mode)
-        if normalized == AccessMode.FULL and not explicit_confirmation:
+        if normalized == AccessMode.FULL and explicit_confirmation is not True:
             from permission.access_mode import FullAccessConfirmationRequired
 
             raise FullAccessConfirmationRequired(

@@ -21,7 +21,7 @@ class OpenTUIRuntimeInfo:
     """Runtime metadata exposed to smoke checks and dry-run callers."""
 
     package: str = "@opentui/core"
-    version: str = "0.4.3"
+    version: str = "0.9.19"
     bridge: str = "core/tui/opentui_runtime.mjs"
 
 
@@ -62,9 +62,8 @@ def _bridge_path(project_root: Path | None = None) -> Path:
 def _preferred_js_runtime() -> str:
     """Return the JS runtime used for OpenTUI.
 
-    OpenTUI 0.4.3's native FFI is not available under Node on Windows.  Require
-    Bun (or an explicitly configured Bun-compatible executable) so smoke checks
-    exercise the real runtime instead of falling through to an unsupported host.
+    The bridge uses Bun for native FFI and TypeScript entry points. Keep the
+    interactive session and smoke checks on the same supported runtime.
     """
 
     configured = os.environ.get("SUPERMEDICINE_OPENTUI_JS_RUNTIME")
@@ -72,8 +71,7 @@ def _preferred_js_runtime() -> str:
         executable_name = Path(configured).name.lower()
         if executable_name in {"node", "node.exe"}:
             raise OpenTUIRuntimeError(
-                "OpenTUI runtime requires Bun; Node.js is not a supported host "
-                "for @opentui/core native FFI in this environment. Install Bun "
+                "This OpenTUI bridge requires Bun >=1.3.14. Install Bun "
                 "from https://bun.sh/ or set SUPERMEDICINE_OPENTUI_JS_RUNTIME "
                 "to a Bun-compatible executable."
             )
@@ -82,10 +80,9 @@ def _preferred_js_runtime() -> str:
     if bun:
         return bun
     raise OpenTUIRuntimeError(
-        "OpenTUI runtime requires Bun to execute @opentui/core native FFI. "
+        "This OpenTUI bridge requires Bun >=1.3.14. "
         "Install Bun from https://bun.sh/ and rerun `npm run opentui:smoke`. "
-        "Node.js fallback is intentionally disabled because it cannot load the "
-        "OpenTUI native runtime here."
+        "Node.js fallback is intentionally disabled for this TypeScript bridge."
     )
 
 

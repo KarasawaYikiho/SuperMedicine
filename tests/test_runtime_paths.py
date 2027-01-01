@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
+from core import __version__
 from core.runtime_paths import RuntimePaths
 
 
@@ -267,9 +270,10 @@ def test_windows_gui_without_localappdata_uses_user_profile_fallback(tmp_path):
     ).resolve()
 
 
-def test_wheel_uses_writable_user_data_and_keeps_packaged_resources(tmp_path):
+@pytest.mark.parametrize("version", [__version__, "0.5.0b0"], ids=["current", "legacy-beta"])
+def test_wheel_uses_writable_user_data_and_keeps_packaged_resources(tmp_path, version):
     package_root = tmp_path / "install-target"
-    (package_root / "supermedicine-0.5.0b0.dist-info").mkdir(parents=True)
+    (package_root / f"supermedicine-{version}.dist-info").mkdir(parents=True)
     data_home = tmp_path / "xdg-data"
     paths = RuntimePaths.resolve(
         source_root=package_root,
@@ -285,7 +289,7 @@ def test_wheel_uses_writable_user_data_and_keeps_packaged_resources(tmp_path):
 
 def test_packaged_paths_allow_explicit_writable_root_and_ignore_relative_xdg(tmp_path):
     package_root = tmp_path / "install-target"
-    (package_root / "supermedicine-0.5.0b0.dist-info").mkdir(parents=True)
+    (package_root / f"supermedicine-{__version__}.dist-info").mkdir(parents=True)
     home = tmp_path / "home"
     first = RuntimePaths.resolve(
         source_root=package_root,

@@ -338,6 +338,8 @@ class ApplicationLogManager:
             current = next(
                 (path for path in self._paths() if any(self._iter_entries(path, module))), None
             )
+        elif current is None:
+            current = next(iter(self._paths()), None)
         return self._storage_info(current)
 
     def _storage_info(self, current: Path | None) -> dict[str, Any]:

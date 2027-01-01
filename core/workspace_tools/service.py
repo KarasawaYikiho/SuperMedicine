@@ -23,7 +23,7 @@ from typing import Any, Sequence
 import yaml
 
 from core.operation_guard import authorize_dangerous_operation
-from core.path_safety import validate_path_in_project_root
+from core.path_safety import PathSafetyError, validate_path_in_project_root
 from core.secure_files import exclusive_writer
 from core.workspace import WorkspaceManager
 from core.workspace_tools.models import (
@@ -67,7 +67,10 @@ _ANALYSIS_KINDS = {
 }
 
 
-def _runner_options(manifest: ToolManifest, parameters: dict[str, Any] | None) -> list[str]:
+def _runner_options(
+    manifest: ToolManifest, parameters: dict[str, Any] | None, *,
+    input_path: Path | None = None, output_path: Path | None = None,
+) -> list[str]:
     options = {} if parameters is None else parameters
     if not isinstance(options, dict):
         raise WorkspaceToolError("Tool parameters must be an object")
@@ -114,6 +117,16 @@ def _runner_options(manifest: ToolManifest, parameters: dict[str, Any] | None) -
                 if type(value) is not int or not lower <= value <= 2147483647:
                     raise WorkspaceToolError(f"Invalid {key}")
                 flags.extend(["--" + key.replace("_", "-"), str(value)])
+        if manifest.id == "umap" and manifest.language == "python":
+            dimensions = options.get("n_components", 2)
+            if input_path is None and (options.get("n_neighbors", 15) >= 20 or dimensions >= 19):
+                raise WorkspaceToolError("UMAP sample has 20 rows. Use at most 19 neighbors and 18 dimensions.")
+            if output_path is not None:
+                suffix = output_path.suffix.lower()
+                if suffix not in {".json", ".png", ".jpg", ".svg"}:
+                    raise WorkspaceToolError("UMAP requires JSON, PNG, JPG or SVG output")
+                if suffix != ".json" and dimensions < 2:
+                    raise WorkspaceToolError("UMAP scatter plots require at least two dimensions")
         return flags
     if options:
         raise WorkspaceToolError("Unsupported parameters for this tool")
@@ -139,7 +152,7 @@ def _staged_tool(destination: Path, overwrite: bool) -> Iterator[Path]:
         stage, previous = temp / "next", temp / "previous"
         try:
             if destination.exists():
-                if not overwrite and any(destination.iterdir()):
+                if overwrite is not True and any(destination.iterdir()):
                     raise ToolCandidateError("Tool was installed concurrently; refresh and retry")
                 shutil.copytree(destination, stage, ignore=_copy_filter)
             else:
@@ -224,9 +237,7 @@ class WorkspaceToolService:
     def tools_language_path(self, workspace_id: str, language: str) -> Path:
         lang = validate_language(language)
         workspace = self.workspace_path(workspace_id)
-        return validate_path_in_project_root(
-            workspace / TOOLS_DIR / lang, self.project_root
-        )
+        return validate_path_in_project_root(workspace / TOOLS_DIR / lang, workspace)
 
     def tool_path(self, workspace_id: str, language: str, tool_id: str) -> Path:
         language_root = self.tools_language_path(workspace_id, language)
@@ -280,7 +291,7 @@ class WorkspaceToolService:
         if key not in BUILTIN_TEMPLATES:
             raise ToolNotFoundError(f"Unknown built-in tool template: {lang}/{slug}")
         destination = self.tool_path(workspace_id, lang, slug)
-        if destination.exists() and any(destination.iterdir()) and not overwrite:
+        if destination.exists() and any(destination.iterdir()) and overwrite is not True:
             manifest = self.load_manifest(workspace_id, lang, slug)
             return {
                 "status": "exists",
@@ -445,12 +456,10 @@ class WorkspaceToolService:
         workspace_manifest = source_path / MANIFEST_FILE
         data: dict[str, Any] = {}
         warnings: list[str] = []
-        used_plugin_fallback = False
         if workspace_manifest.is_file():
             data = _load_candidate_metadata(workspace_manifest, warnings)
         elif plugin_manifest.is_file():
             data = _load_candidate_metadata(plugin_manifest, warnings)
-            used_plugin_fallback = True
             warnings.append("workspace tool.yaml missing; displaying plugin metadata")
         else:
             warnings.append("metadata missing; displaying directory name only")
@@ -506,11 +515,10 @@ class WorkspaceToolService:
             entrypoint_path.relative_to(source_path)
             if not entrypoint_path.is_file():
                 raise ToolManifestError(f"entrypoint not found: {entrypoint}")
-            if not used_plugin_fallback:
-                if lang == "python" and entrypoint_path.suffix != ".py":
-                    raise ToolManifestError("python tool entrypoint must be a .py file")
-                if lang == "r" and entrypoint_path.suffix.lower() != ".r":
-                    raise ToolManifestError("r tool entrypoint must be an .R file")
+            if lang == "python" and entrypoint_path.suffix.lower() != ".py":
+                raise ToolManifestError("python tool entrypoint must be a .py file")
+            if lang == "r" and entrypoint_path.suffix.lower() != ".r":
+                raise ToolManifestError("r tool entrypoint must be an .R file")
         except (ValueError, WorkspaceToolError) as exc:
             status = "invalid"
             warnings.append(str(exc))
@@ -589,7 +597,7 @@ class WorkspaceToolService:
     ) -> dict[str, Any]:
         manifest = candidate.to_manifest()
         destination = self.tool_path(workspace_id, manifest.language, manifest.id)
-        if destination.exists() and any(destination.iterdir()) and not overwrite:
+        if destination.exists() and any(destination.iterdir()) and overwrite is not True:
             existing = self.load_manifest(workspace_id, manifest.language, manifest.id)
             return {
                 "status": "exists",
@@ -600,9 +608,15 @@ class WorkspaceToolService:
             shutil.copytree(candidate.source_path, stage, dirs_exist_ok=True, ignore=_copy_filter)
             if not (stage / manifest.entrypoint).is_file():
                 raise ToolCandidateError("Missing tool entrypoint")
-            (stage / MANIFEST_FILE).write_text(
+            staged_manifest = stage / MANIFEST_FILE
+            staged_manifest.write_text(
                 yaml.safe_dump(manifest.to_dict(), sort_keys=False, allow_unicode=True),
                 encoding="utf-8",
+            )
+            ToolManifest.from_dict(
+                _safe_load_manifest(staged_manifest),
+                expected_id=manifest.id,
+                expected_language=manifest.language,
             )
         loaded = self.load_manifest(workspace_id, manifest.language, manifest.id)
         return {
@@ -630,7 +644,7 @@ class WorkspaceToolService:
                     continue
                 try:
                     manifest = self.load_manifest(workspace_id, lang, entry.name)
-                except WorkspaceToolError:
+                except (WorkspaceToolError, PathSafetyError, OSError):
                     continue
                 item = manifest.to_dict()
                 item["path"] = str(entry)
@@ -682,11 +696,13 @@ class WorkspaceToolService:
         command = self._command_for_manifest(
             manifest, entrypoint, resolved_input, resolved_output
         )
-        command.extend(_runner_options(manifest, parameters))
+        command.extend(_runner_options(
+            manifest, parameters, input_path=resolved_input, output_path=resolved_output,
+        ))
 
         policies_dir = policies_dir or self.project_root / ".supermedicine" / "policies"
         if permission_engine is None:
-            ensure_default_policy_in(policies_dir)
+            ensure_default_policy_in(policies_dir, source_root=self.project_root)
         audit_log = policies_dir / "audit.jsonl"
         engine = permission_engine or PermissionEngine(policies_dir, audit_log)
         audit = audit_logger or AuditLogger(audit_log)

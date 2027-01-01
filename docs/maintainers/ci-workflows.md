@@ -4,7 +4,7 @@ Check the run's **commit SHA**, not just the branch name. The stable summaries f
 
 | Workflow | What a green run establishes |
 | --- | --- |
-| `ci.yml` | Applicable documentation, Python, platform and clean Wheel checks passed |
+| `ci.yml` | Documentation, native source contracts, Python, platform and clean Wheel checks passed. Native executable acceptance is separate |
 | `opentui.yml` | Applicable Bun/OpenTUI smoke and renderer checks passed on Linux and Windows |
 | `package-smoke.yml` | Selected Windows packaging checks passed without publishing |
 | `nightly.yml` | Scheduled compatibility matrix across three OS families and Python 3.10–3.13 |
@@ -15,7 +15,7 @@ A path-filtered summary can report a successful no-op. Inspect jobs before claim
 ## Release triggers
 
 - Successful `master` CI from a push: verify that run's source SHA without publishing.
-- Manual dispatch: validation by default. Publishing requires an existing matching Beta tag and an explicit non-dry run.
-- New Beta tag: validate tag, version and commit before building. Do not force-update an existing tag.
+- Manual dispatch: validation by default. To publish, select an existing matching version tag and disable `dry_run`.
+- A new `vX.Y.Z` tag triggers validation of the tag, package version, changelog and commit before building. Historical `BetaX.Y.Z` labels require a matching beta package. Do not force-update an existing tag.
 
 Keep reusable workflows read-only, bound their runtimes and isolate clean-install tests. [Artifact handoff and publication](../architecture/release-architecture.md)

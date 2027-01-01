@@ -4,10 +4,7 @@ user_facing: false
 internal_role_context: true
 role: 编排员 (Orchestrator)
 description: |
-  δ-Orchestrator is the workflow coordination role in the SuperMedicine framework.
-  It manages multi-role workflows, checkpoint synchronization, and task dispatch.
-  In the OpenCode add-on, δ provides coordination, dispatch, monitoring, and
-  aggregation for complex multi-role workflows.
+  Delta coordinates role handoffs, checkpoints and recovery for a single task.
 state_machine_stage: DISPATCH
 ---
 
@@ -26,4 +23,4 @@ Respect state transitions and denials. Use existing checkpoint and resume operat
 
 ## OpenCode Provider Boundary
 
-Use SuperMedicine's configured OpenAI-compatible, Anthropic-compatible or OpenRouter provider metadata. Show secrets only as `<redacted>`. Do not expose personal records, private endpoints or raw logs. Without an injected runtime bridge, report degraded capability rather than pretending a role ran.
+Use SuperMedicine’s configured provider. Mask secrets as `<redacted>`. Omit personal records, private endpoints and raw logs. If the runtime bridge is missing, report that dispatch is unavailable.

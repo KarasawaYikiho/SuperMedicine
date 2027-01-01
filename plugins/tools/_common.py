@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections import Counter
 from typing import Any
 
 
@@ -37,6 +38,8 @@ def as_float_list(value: Any, name: str) -> list[float]:
     """
     if not isinstance(value, list):
         raise ValueError(f"{name} must be a list of numbers")
+    if any(isinstance(item, bool) for item in value):
+        raise ValueError(f"{name} must contain numbers, not booleans")
     return [float(item) for item in value]
 
 
@@ -82,8 +85,22 @@ def validate_survival_sample(
         raise ValueError(f"{label} must not be empty")
     if any(not math.isfinite(float(time)) for time in times):
         raise ValueError(f"{label} times must contain finite numeric values")
+    if any(time < 0 for time in times):
+        raise ValueError(f"{label} times must be non-negative")
     if any(event not in (0, 1) for event in events):
         raise ValueError(f"{label} events must contain only 0 or 1")
+
+
+def survival_counts(
+    times: list[float], events: list[int]
+) -> tuple[Counter[float], Counter[float]]:
+    """Group events and censorings once, keeping ties in the same risk set."""
+    deaths: Counter[float] = Counter()
+    censored: Counter[float] = Counter()
+    for time, event in zip(times, events):
+        counts = deaths if event else censored
+        counts[time] += 1
+    return deaths, censored
 
 
 def validate_survival_covariates(
@@ -115,7 +132,7 @@ def required_str(params: dict[str, Any], key: str) -> str:
         ValueError: If the key is missing or empty.
     """
     value = params.get(key)
-    if not value or not isinstance(value, str):
+    if not isinstance(value, str) or not value.strip():
         raise ValueError(
             f"Parameter '{key}' is required and must be a non-empty string"
         )

@@ -1,8 +1,6 @@
 # Security policy
 
-This policy applies to **Beta0.5.0**.
-
-SuperMedicine supports research. It is not a medical device or a clinical decision system. A qualified human must verify sources, calculations, figures and conclusions before use.
+This policy applies to **v0.6.0**.
 
 ## Report a problem
 
@@ -17,7 +15,7 @@ Maintainers aim to acknowledge reports within **72 hours** and prioritize critic
 | Runtime | `PermissionEngine.check()` enforces policy. Denials take precedence. Prompt instructions do not grant access. |
 | Full access | Requires confirmation. It relaxes application checks only; OS permissions, ACLs and UAC still apply. |
 | Workspace | Select a workspace explicitly for scoped operations. Paper import copies local sources. External lookup and model calls can transmit data. |
-| Generated files | Self-evolution starts with a preview; writing requires confirmation and path and policy checks. A command preview does **not** establish that a script is safe. |
+| Generated files | Review generated code and its destination in the preview. Saving requires confirmation and passes through path and policy checks. |
 | Integrations | OpenCode and Claude Code are optional. Their own settings and permissions remain separate from the standalone runtime. |
 
 ## Protect local data

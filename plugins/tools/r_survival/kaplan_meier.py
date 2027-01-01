@@ -1,15 +1,11 @@
-"""Kaplan-Meier prototype survival curve estimator.
-
-Interface boundary: deterministic test fixture path only. This implementation is
-not a production-grade, clinical-grade, or regulatory survival analysis engine.
-"""
+"""Kaplan-Meier survival estimates with event and censoring counts."""
 
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass
 
-from plugins.tools._common import validate_survival_sample
+from plugins.tools._common import survival_counts, validate_survival_sample
 
 
 @dataclass
@@ -50,13 +46,7 @@ def kaplan_meier(times: list[float], events: list[int]) -> KMResult:
 
     n = len(times)
 
-    # 按时间排序
-    paired = sorted(zip(times, events), key=lambda x: x[0])
-    sorted_times = [p[0] for p in paired]
-    sorted_events = [p[1] for p in paired]
-
-    # 获取唯一事件时间点
-    unique_times = sorted(set(t for t, e in zip(sorted_times, sorted_events) if e == 1))
+    deaths, censored = survival_counts(times, events)
 
     # 计算每个时间点的生存概率
     survival_prob = 1.0
@@ -64,27 +54,22 @@ def kaplan_meier(times: list[float], events: list[int]) -> KMResult:
     result_points = []
     greenwood_var = 0.0
 
-    for t in unique_times:
-        # 在时间 t 之前的删失
-        censored_before = sum(
-            1 for ti, ei in zip(sorted_times, sorted_events) if ti < t and ei == 0
-        )
-        at_risk -= censored_before
+    median_survival = None
+    for t in sorted(deaths.keys() | censored.keys()):
+        d, c = deaths[t], censored[t]
+        if not d:
+            at_risk -= c
+            continue
+        # Individuals censored at t are still at risk for events at t.
+        survival_prob *= (at_risk - d) / at_risk
+        if at_risk > d:
+            greenwood_var += d / (at_risk * (at_risk - d))
+        if median_survival is None and (
+            survival_prob <= 0.5 or math.isclose(survival_prob, 0.5, rel_tol=1e-12)
+        ):
+            median_survival = t
 
-        # 在时间 t 的事件数
-        d = sum(1 for ti, ei in zip(sorted_times, sorted_events) if ti == t and ei == 1)
-
-        # 在时间 t 的删失数
-        c = sum(1 for ti, ei in zip(sorted_times, sorted_events) if ti == t and ei == 0)
-
-        # 更新生存概率
-        if at_risk > 0:
-            survival_prob *= 1 - d / at_risk
-            # Greenwood 公式
-            if at_risk - d > 0:
-                greenwood_var += d / (at_risk * (at_risk - d))
-
-        # 置信区间（Log-Log 变换）
+        # Normal interval using Greenwood's standard error.
         se = math.sqrt(greenwood_var) * survival_prob if greenwood_var > 0 else 0
         ci_lower = max(0, survival_prob - 1.96 * se)
         ci_upper = min(1, survival_prob + 1.96 * se)
@@ -101,14 +86,7 @@ def kaplan_meier(times: list[float], events: list[int]) -> KMResult:
             )
         )
 
-        at_risk -= d
-
-    # 计算中位生存时间
-    median_survival = None
-    for point in result_points:
-        if point.survival_prob <= 0.5:
-            median_survival = point.time
-            break
+        at_risk -= d + c
 
     total_events = sum(events)
 

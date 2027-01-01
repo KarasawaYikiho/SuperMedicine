@@ -1,6 +1,24 @@
 # System boundaries
 
-SuperMedicine has one research runtime. A surface translates user input into a service request; the service owns the operation. Switching from desktop to CLI must not silently change the workspace, policy or evidence scope.
+The Rust and compatibility editions have independent stores. Each edition shares application services across its surfaces. A window selection never authorizes a CLI operation. The shared frontend reads its runtime marker from the served document. It does not probe for a second server or send fallback requests to one.
+
+## Native boundaries
+
+The Rust 2024 application embeds a shared study record catalog. Version 2 of the library schema adds workspace-owned records in an atomic migration. File references remain text. Neither the evidence index nor the model receives these records. Updates and deletions check the revision and workspace instance inside the write transaction. The compatibility browser uses the same form and exchanges records as JSON files.
+
+```text
+Windows (Wry) ─┐
+Browser ───────┴─ Axum ───┐
+Ratatui ───────────────────┼─ App ─┬─ Library → SQLite originals, pages, postings
+Clap ──────────────────────┘       ├─ Research → policy, evidence, model, audit
+                                   └─ Typed tools → analysis, citations, figures
+```
+
+The native program embeds its UI and only listens on IPv4 loopback. It checks the authority, browser origin, fetch context and an explicit API header. These checks protect the browser boundary. They do not authenticate other processes running as the same user. Workspace operations also check an instance ID inside the transaction. An ID reused after deletion receives a new instance. Legacy import is an explicit read-only operation against the old project.
+
+The application retrieves evidence locally before model dispatch. Remote consent is tied to the current profile. Retrieval and the audit store are required for an answer. Single-agent mode is the default. The optional four-role flow records attempts and checkpoints. On Windows, native credentials use user-scoped DPAPI bound to the provider, URL, API format and revision. Unreadable credentials disable dispatch until replaced or cleared. File permissions remain necessary for the local databases, external configuration and backups. The native tool catalog accepts structured parameters and does not launch a script interpreter.
+
+## Compatibility runtime
 
 ```text
 Desktop → local Web server  ┐
@@ -27,5 +45,6 @@ CLI → command facade        ┘                           ↕
 - `PermissionEngine.check()` enforces access. Conservative mode restricts operations; confirmed full access still runs as the current OS user.
 - Model configuration separates provider name, API format, base URL, model and key source. A local index does not prevent a configured remote model from receiving excerpts.
 - The terminal renderer uses Bun and an authenticated NDJSON bridge. Desktop uses the Web frontend and a managed local server. Neither requires an external assistant platform.
+- Python caches imported plugin modules for the lifetime of the process. Restart the application after replacing plugin code, including files imported by the entry module.
 
 [Runtime order](runtime-pipeline.md) · [Release layout](release-architecture.md) · [Security](../../SECURITY.md)

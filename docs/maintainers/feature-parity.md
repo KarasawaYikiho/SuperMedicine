@@ -2,6 +2,8 @@
 
 [feature_manifest.json](../../feature_manifest.json) describes **observable behavior**, not the current file layout.
 
+The manifest covers the whole product during migration. A native route with the same name still needs behavior and error-path checks. Legacy sessions, third-party host adapters, external Python/R scripts, mutable directory permissions, the WebSocket bridge and the component distribution remain compatibility contracts. Preserve them until their replacements pass the same acceptance cases. Native static templates require human review and do not install executable code.
+
 | Field | Review question |
 | --- | --- |
 | `feature_id` | Does this stable ID still mean the same thing? |

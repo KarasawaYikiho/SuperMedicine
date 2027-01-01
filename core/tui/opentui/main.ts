@@ -4,10 +4,10 @@ import {
   SyntaxStyle,
   createCliRenderer,
 } from "@opentui/core"
-import { createNavigationItem, createPanel, createText } from "./components.ts"
+import { createCommandOverlay, createNavigationItem, createPanel, createText } from "./components.ts"
 import { createPage } from "./pages.ts"
 import { ROUTES, createShellState, findRoute } from "./state.ts"
-import { THEME } from "./theme.ts"
+import { EDITOR_COLORS, THEME } from "./theme.ts"
 import { BridgeClient, BridgeError } from "./bridge.ts"
 import { createUiWorkflow } from "./workflow.ts"
 import { safeAnswer, safeUiText, userFacingError } from "./ui_safety.ts"
@@ -22,7 +22,7 @@ export function mountShell(renderer, options = {}) {
   const markdownSyntaxStyle = SyntaxStyle.fromStyles({
     default: { fg: THEME.text },
     "markup.heading": { fg: THEME.accent, bold: true },
-  })
+  }, renderer.nativeScene)
   renderer.once("destroy", () => markdownSyntaxStyle.destroy())
   const root = new BoxRenderable(renderer, {
     id: "supermedicine-root",
@@ -39,12 +39,13 @@ export function mountShell(renderer, options = {}) {
     flexDirection: "row",
     paddingX: 1,
   })
-  header.add(createText(renderer, { content: "SuperMedicine", width: "25%", fg: THEME.accent }))
-  const workspaceLabel = createText(renderer, { content: `工作区: ${state.workspaceName}`, width: "30%", fg: THEME.muted })
-  const providerLabel = createText(renderer, { content: `LLM: ${state.llmStatus}`, width: "20%", fg: THEME.muted })
+  const brand = createText(renderer, { content: "SuperMedicine", width: 17, fg: THEME.accent })
+  header.add(brand)
+  const workspaceLabel = createText(renderer, { content: `工作区: ${state.workspaceName}`, width: "30%", fg: THEME.text, truncate: true })
+  const providerLabel = createText(renderer, { content: `LLM: ${state.llmStatus}`, width: "20%", fg: THEME.muted, truncate: true })
   header.add(workspaceLabel)
   header.add(providerLabel)
-  const serviceStatus = createText(renderer, { content: `服务: ${state.connectionStatus}`, width: "25%", fg: THEME.muted })
+  const serviceStatus = createText(renderer, { content: `服务: ${state.connectionStatus}`, width: "25%", fg: THEME.muted, truncate: true })
   header.add(serviceStatus)
   root.add(header)
 
@@ -84,31 +85,66 @@ export function mountShell(renderer, options = {}) {
     height: 3,
     paddingX: 1,
   })
-  footer.add(createText(renderer, {
-    content: "Tab 聚焦  Enter 打开  Esc 取消/导航  PgUp/PgDn 滚动  Q 退出",
-    fg: THEME.muted,
-  }))
+  const shortcuts = createText(renderer, { content: "", fg: THEME.muted, truncate: true })
+  footer.add(shortcuts)
   root.add(footer)
 
   let currentPage = null
   let composer = null
   const navigation = []
+  let overlay = null
+  let previousFocus = null
+  let routeSerial = 0
+  let saved = Promise.resolve()
 
+  const drafts = new Map()
   let activeChat = null
   let answer = ""
+  let preview = ""
   let draft = ""
   let feedback = ""
-  function syncContext() {
+  function clearChatProgress() {
+    preview = ""
+    if (renderer.isDestroyed) return
+    const partial = renderer.root.findDescendantById("chat-preview")
+    if (partial) {
+      partial.visible = false
+      partial.content = ""
+    }
+    const notice = renderer.root.findDescendantById("chat-feedback")
+    if (notice) notice.content = feedback
+    renderer.requestRender()
+  }
+  function cancelChat(message) {
+    const controller = activeChat
+    activeChat = null
+    controller?.abort()
+    feedback = message
+    clearChatProgress()
+  }
+  function syncContext(origin = null) {
     if (renderer.isDestroyed || !options.context) return
     const workspace = options.context.workspace || "未选择"
-    if (workspace !== state.workspaceName) {
-      activeChat?.abort()
-      answer = draft = feedback = ""
+    const changed = workspace !== state.workspaceName
+    if (changed) {
+      cancelChat("")
+      answer = draft = ""
+      drafts.clear()
     }
     state.workspaceName = workspace
     state.llmStatus = options.context.provider || "未配置"
     workspaceLabel.content = `工作区: ${state.workspaceName}`
     providerLabel.content = `LLM: ${state.llmStatus}`
+    // A selection may finish after navigation. Retire the old workspace's
+    // controls as well as the cached strings before accepting another input.
+    if (changed && origin !== currentPage &&
+        ["chat", "paper", "experience", "tool", "dialog"].includes(state.currentRoute)) {
+      const prompt = renderer.root.findDescendantById("prompt-input")
+      if (prompt) prompt.value = ""
+      renderPage(findRoute(state.currentRoute))
+      focusFirstPageControl()
+    }
+    return changed
   }
 
   function renderPage(route, view = {}) {
@@ -123,9 +159,11 @@ export function mountShell(renderer, options = {}) {
       composer = null
     }
     currentPage = createPage(renderer, route, {
-      ...view, answer, markdownSyntaxStyle,
+      fieldValue: drafts.get(route.id),
+      ...view, answer, preview, markdownSyntaxStyle,
       onContextChange: syncContext,
       redraw(nextView) {
+        drafts.delete(route.id)
         renderPage(route, nextView)
         const focus = nextView.candidates ? `page-action-${route.id}` : `page-field-${route.id}`
         const target = renderer.root.findDescendantById(focus) || renderer.root.findDescendantById(`page-action-${route.id}`)
@@ -146,19 +184,19 @@ export function mountShell(renderer, options = {}) {
         flexDirection: "column",
         paddingX: 1,
         focusedBorderColor: THEME.accent,
+        title: " 问题 ", titleColor: THEME.accent,
       })
       let prompt
       const submitFeedback = createText(renderer, {
         id: "chat-feedback",
-        content: feedback,
-        fg: THEME.warning,
+        content: feedback || "Enter 发送   Esc 返回导航",
+        fg: feedback ? THEME.warning : THEME.muted, truncate: true,
       })
       prompt = new InputRenderable(renderer, {
         id: "prompt-input",
         width: "100%",
-        placeholder: "输入科研问题",
-        fg: THEME.text,
-        backgroundColor: THEME.surface,
+        placeholder: "输入问题",
+        ...EDITOR_COLORS,
       })
       if (draft) prompt.value = draft
       prompt.on("enter", () => {
@@ -169,16 +207,29 @@ export function mountShell(renderer, options = {}) {
         activeChat = controller
         feedback = "处理中… Esc 取消"
         submitFeedback.content = feedback
+        submitFeedback.fg = THEME.warning
         renderer.requestRender()
         void (async () => {
           try {
             if (!options.onSubmit) throw new BridgeError("disconnected", "连接已中断")
-            const outcome = await options.onSubmit("chat", question.trim(), controller.signal)
+            const outcome = await options.onSubmit("chat", question.trim(), controller.signal, chunk => {
+              if (controller.signal.aborted || activeChat !== controller || renderer.isDestroyed ||
+                  workspace !== state.workspaceName || typeof chunk !== "string") return
+              // The complete response and citations arrive in the final frame.
+              // Keep the transient display bounded during long generations.
+              preview = safeAnswer(preview + "\n" + chunk).slice(-2000)
+              const partial = renderer.root.findDescendantById("chat-preview")
+              if (partial && preview) {
+                partial.content = "接收中（尚未完成）\n" + preview
+                partial.visible = true
+                renderer.requestRender()
+              }
+            })
             if (controller.signal.aborted) throw new BridgeError("cancelled", "已取消")
             const text = safeAnswer(typeof outcome === "string" ? outcome : outcome?.message)
             if (!text) throw new BridgeError("empty_response", "回答为空")
             syncContext()
-            if (renderer.isDestroyed || workspace !== state.workspaceName) return
+            if (renderer.isDestroyed || activeChat !== controller || workspace !== state.workspaceName) return
             answer = text
             feedback = "已收到回答，PgUp / PgDn 滚动查看。"
             if (draft === question) draft = ""
@@ -193,13 +244,11 @@ export function mountShell(renderer, options = {}) {
             result.visible = true
             currentPage.scrollTo(0)
           } catch (error) {
-            if (workspace === state.workspaceName) feedback = userFacingError(error)
+            if (activeChat === controller && workspace === state.workspaceName) feedback = userFacingError(error)
           } finally {
-            if (activeChat === controller) activeChat = null
-            if (!renderer.isDestroyed) {
-              const notice = renderer.root.findDescendantById("chat-feedback")
-              if (notice) notice.content = feedback
-              renderer.requestRender()
+            if (activeChat === controller) {
+              activeChat = null
+              clearChatProgress()
             }
           }
         })()
@@ -210,14 +259,31 @@ export function mountShell(renderer, options = {}) {
     }
   }
 
-  function activateRoute(routeId) {
+  function activateRoute(routeId, persist = true) {
     const route = findRoute(routeId)
+    const changed = state.currentRoute !== route.id
+    // Keep unsent notes and import forms in memory while navigating.
+    // Provider fields may contain pasted credentials, so never cache them.
+    const previous = state.currentRoute
+    if (["paper", "experience", "tool", "workspace", "log"].includes(previous)) {
+      const field = renderer.root.findDescendantById(`page-field-${previous}`)
+      if (field) drafts.set(previous, field.value)
+    }
     state.currentRoute = route.id
     renderPage(route)
+    updateChrome()
     for (const nav of navigation) nav.update()
     renderer.requestRender()
     focusFirstPageControl()
     if (state.menuOpen) closeMenu()
+    if (changed && persist && options.onRouteChange) {
+      const serial = ++routeSerial
+      saved = saved.then(() => {
+        if (serial === routeSerial && !renderer.isDestroyed) return options.onRouteChange(route.id)
+      }).catch(() => {
+        if (!renderer.isDestroyed) setConnectionStatus("页面未保存")
+      })
+    }
   }
 
   function pageControls() {
@@ -236,6 +302,7 @@ export function mountShell(renderer, options = {}) {
   }
 
   function focusPageControl(control) {
+    if (overlay) return
     if (!control) return
     control.focus()
     let ancestor = control
@@ -244,9 +311,45 @@ export function mountShell(renderer, options = {}) {
     renderer.requestRender()
   }
 
+  function updateChrome(width = renderer.terminalWidth) {
+    const tiny = width < 57
+    brand.width = width < 35 ? 14 : 17
+    workspaceLabel.width = tiny ? Math.max(1, width - (width < 35 ? 16 : 21)) : "34%"
+    workspaceLabel.visible = width >= 31
+    providerLabel.visible = width >= 76
+    serviceStatus.visible = !tiny
+    providerLabel.width = width < 80 ? "19%" : "23%"
+    serviceStatus.width = width < 76 ? 16 : "21%"
+    serviceStatus.fg = state.connectionStatus === "已连接" ? THEME.accent : THEME.warning
+    const short = width < 82
+    shortcuts.content = state.menuOpen
+      ? "↑↓ 选择   Enter 打开   Esc 返回"
+      : tiny ? "Ctrl+K 命令   Esc 返回   ? 帮助"
+      : short ? "Ctrl+K 命令  ? 帮助  M 菜单  F 最大化  Esc 返回"
+      : "Ctrl+K 命令   Tab 焦点   ? 帮助   M 菜单   F 最大化   Esc 返回   Q 退出"
+  }
+
+  // A short terminal cannot show all fourteen entries. Window the menu and
+  // keep the keyboard target in view rather than shrinking rows to zero.
+  function revealRoute(target, height = renderer.terminalHeight) {
+    const capacity = Math.max(1, height - (state.maximized ? 2 : height < 24 ? 4 : 8))
+    const index = navigation.findIndex(nav => nav.item === target)
+    const start = Math.max(0, Math.min(index - Math.floor(capacity / 2), navigation.length - capacity))
+    navigation.forEach(({ item }, i) => { item.visible = i >= start && i < start + capacity })
+    sidebar.title = capacity < navigation.length ? ` 导航 ${Math.max(0, index) + 1}/${navigation.length} ` : " 导航 "
+  }
+
+  function focusNav(item) {
+    revealRoute(item)
+    item.focus()
+    renderer.requestRender()
+  }
+
   function applyLayout(width = renderer.terminalWidth, height = renderer.terminalHeight) {
-    const narrow = width < 80
+    const narrow = width < 80 || state.maximized
     const compressed = height < 24
+    header.visible = !state.maximized
+    footer.visible = !state.maximized
     header.border = !compressed
     footer.border = !compressed
     header.height = compressed ? 1 : 3
@@ -259,14 +362,51 @@ export function mountShell(renderer, options = {}) {
     sidebar.visible = narrow ? state.menuOpen : true
     pageColumn.width = narrow ? "100%" : "auto"
     pageColumn.flexGrow = 1
+    updateChrome(width)
+    const active = navigation.find(nav => nav.item.id === `nav-${state.currentRoute}`)?.item
+    revealRoute(state.menuOpen ? renderer.currentFocusedRenderable : active, height)
+    overlay?.redraw?.()
     renderer.requestRender()
   }
 
   function openMenu() {
-    if (renderer.terminalWidth >= 80) return
     state.menuOpen = true
     applyLayout()
-    navigation[0]?.item.focus()
+    focusNav(navigation.find(nav => nav.item.id === `nav-${state.currentRoute}`).item)
+  }
+
+  function toggleMaximize() {
+    state.menuOpen = false
+    state.maximized = !state.maximized
+    applyLayout()
+    focusFirstPageControl()
+  }
+
+  function closeOverlay() {
+    if (!overlay) return
+    root.remove(overlay.panel)
+    overlay.panel.destroyRecursively()
+    overlay = null
+    if (previousFocus && !previousFocus.isDestroyed) previousFocus.focus()
+    else focusFirstPageControl()
+    previousFocus = null
+    renderer.requestRender()
+  }
+
+  function showOverlay(help = false) {
+    if (overlay) closeOverlay()
+    if (state.menuOpen) closeMenu()
+    previousFocus = renderer.currentFocusedRenderable
+    const commands = [
+      ...ROUTES.map(route => ({ ...route, run: () => activateRoute(route.id) })),
+      { id: "open_menu", label: "打开菜单", run: openMenu },
+      { id: "toggle_maximize", label: state.maximized ? "还原页面" : "最大化页面", run: toggleMaximize },
+      { id: "show_help", label: "快捷键帮助", run: () => showOverlay(true) },
+    ]
+    overlay = createCommandOverlay(renderer, commands, help, closeOverlay)
+    root.add(overlay.panel)
+    overlay.focus()
+    renderer.requestRender()
   }
 
   function closeMenu() {
@@ -278,6 +418,19 @@ export function mountShell(renderer, options = {}) {
 
   function handleShellKey(event) {
     const name = String(event.name || "").toLowerCase()
+    if (name === "k" && event.ctrl) {
+      event.preventDefault()
+      if (overlay) closeOverlay()
+      else showOverlay()
+      return
+    }
+    if (overlay) {
+      if (name === "escape") {
+        event.preventDefault()
+        closeOverlay()
+      } else overlay.handleKey(event)
+      return
+    }
     if (name === "escape" && state.menuOpen) {
       event.preventDefault()
       closeMenu()
@@ -285,7 +438,12 @@ export function mountShell(renderer, options = {}) {
     }
     if (name === "escape" && activeChat) {
       event.preventDefault()
-      activeChat.abort()
+      cancelChat("操作已取消。")
+      return
+    }
+    if (name === "escape" && state.maximized) {
+      event.preventDefault()
+      toggleMaximize()
       return
     }
     if (name === "escape" && renderer.currentFocusedEditor) {
@@ -294,9 +452,22 @@ export function mountShell(renderer, options = {}) {
       else navigation.find((nav) => nav.item.id === `nav-${state.currentRoute}`)?.item.focus()
       return
     }
-    if (name === "m" && !renderer.currentFocusedEditor && renderer.terminalWidth < 80) {
+    if (!renderer.currentFocusedEditor && !event.ctrl && !event.meta) {
+      const route = ROUTES.find(candidate => candidate.shortcut.toLowerCase() === name)
+      if (route || name === "m" || name === "f" || name === "?" || event.sequence === "?") {
+        event.preventDefault()
+        if (route) activateRoute(route.id)
+        else if (name === "m") state.menuOpen ? closeMenu() : openMenu()
+        else if (name === "f") toggleMaximize()
+        else showOverlay(true)
+        return
+      }
+    }
+    const inNavigation = navigation.some(nav => nav.item === renderer.currentFocusedRenderable)
+    if ((state.menuOpen || inNavigation) && (name === "up" || name === "down")) {
       event.preventDefault()
-      state.menuOpen ? closeMenu() : openMenu()
+      const index = navigation.findIndex(nav => nav.item === renderer.currentFocusedRenderable)
+      focusNav(navigation[(index + (name === "up" ? -1 : 1) + navigation.length) % navigation.length].item)
       return
     }
     if (name === "pageup" || name === "pagedown") {
@@ -313,7 +484,8 @@ export function mountShell(renderer, options = {}) {
     const targetIndex = currentIndex < 0
       ? (event.shift ? controls.length - 1 : 0)
       : (currentIndex + step + controls.length) % controls.length
-    focusPageControl(controls[targetIndex])
+    if (state.menuOpen) focusNav(controls[targetIndex])
+    else focusPageControl(controls[targetIndex])
   }
 
   for (const route of ROUTES) {
@@ -331,16 +503,19 @@ export function mountShell(renderer, options = {}) {
     renderer.keyInput.off("keypress", handleShellKey)
   })
   applyLayout()
-  activateRoute("chat")
+  const restored = ROUTES.find(route => route.id === options.context?.currentView)
+  activateRoute(restored?.id || "chat", false)
   function setConnectionStatus(status) {
     state.connectionStatus = status
     serviceStatus.content = `服务: ${status}`
+    updateChrome()
     renderer.requestRender()
   }
   function reportError(error) {
     setConnectionStatus(userFacingError(error))
   }
-  return { root, state, activateRoute, openMenu, closeMenu, setConnectionStatus, reportError }
+  return { root, state, activateRoute, openMenu, closeMenu, setConnectionStatus, reportError,
+    savePending: () => saved, overlayOpen: () => Boolean(overlay) }
 }
 
 function assertAutomation(condition, message) {
@@ -583,13 +758,15 @@ export async function runCli(argv = process.argv.slice(2)) {
   let bridge
   try {
     let connectionStatus = "未连接"
-    const workflow = createUiWorkflow(async (request, signal) => {
+    const workflow = createUiWorkflow(async (request, signal, onChunk) => {
       if (!bridge) throw new BridgeError("disconnected", "服务连接已中断", true)
       await bridge.connect()
       if (shell && !renderer.isDestroyed) shell.setConnectionStatus("已连接")
       if (signal?.aborted) throw new BridgeError("cancelled", "已取消")
       if (!signal) return bridge.request("ui.request", request)
-      const pending = bridge.startRequest("ui.request", request)
+      const pending = bridge.startRequest("ui.request", { ...request, stream: true }, (event, data) => {
+        if (event === "chunk" && typeof data === "string" && !signal.aborted) onChunk?.(data)
+      })
       const cancel = () => {
         try { pending.cancel() } catch { /* socket closure rejects pending requests */ }
       }
@@ -620,6 +797,7 @@ export async function runCli(argv = process.argv.slice(2)) {
       projectRoot: args.projectRoot,
       connectionStatus,
       ...workflow,
+      onRouteChange: workflow.saveRoute,
     })
     if (bridge) bridge.onDisconnect = () => shell.setConnectionStatus("桥断开，可重试")
     const onUnhandledRejection = (error) => shell.reportError(error)
@@ -632,15 +810,12 @@ export async function runCli(argv = process.argv.slice(2)) {
     process.on("uncaughtException", onUncaughtException)
     renderer.keyInput.on("keypress", (event) => {
       const name = String(event.name || "").toLowerCase()
-      if (name === "q" && !renderer.currentFocusedEditor) {
+      if (name === "q" && !renderer.currentFocusedEditor && !shell.overlayOpen()) {
         event.preventDefault()
-        renderer.destroy()
+        void Promise.race([shell.savePending(), Bun.sleep(1500)]).then(() => {
+          if (!renderer.isDestroyed) renderer.destroy()
+        })
         return
-      }
-      const route = ROUTES.find((candidate) => candidate.shortcut.toLowerCase() === name)
-      if (route && !renderer.currentFocusedEditor) {
-        event.preventDefault()
-        shell.activateRoute(route.id)
       }
     })
     renderer.once("destroy", () => {

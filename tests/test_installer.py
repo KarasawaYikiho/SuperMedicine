@@ -649,6 +649,77 @@ def test_release_payload_to_directory_dry_run_does_not_create_target(tmp_path):
     assert not (tmp_path / "Installed").exists()
 
 
+def test_scripted_extraction_keeps_inventory_at_payload_not_config_root(tmp_path):
+    from installer import entrypoint
+
+    source = _make_release_payload(tmp_path)
+    target, config = tmp_path / "program", tmp_path / "config"
+    config.mkdir()
+    notes = config / "README.md"
+    notes.write_bytes(b"personal")
+    args = ["--extract-release-to", str(target), "--release-payload-root", str(source),
+            "--project-dir", str(config)]
+    entrypoint.main(args)
+    record = target / entrypoint.INSTALL_RECORD_RELATIVE
+    assert "README.md" in json.loads(record.read_bytes())["payload_files"]
+    assert not (config / entrypoint.INSTALL_RECORD_RELATIVE).exists()
+    (source / "README.md").write_bytes(b"new")
+    entrypoint.main([*args, "--if-installed", "update"])
+    assert (target / "README.md").read_bytes() == b"new"
+    assert uninstall(config, yes=True)["removed"] == []
+    assert notes.read_bytes() == b"personal"
+
+
+def test_scripted_upgrade_rejects_unowned_file_and_rolls_back_record_failure(tmp_path, monkeypatch):
+    from installer import entrypoint
+
+    source = _make_release_payload(tmp_path)
+    target = tmp_path / "program"
+    args = ["--extract-release-to", str(target), "--release-payload-root", str(source)]
+    entrypoint.main(args)
+    args += ["--if-installed", "update"]
+    record = target / entrypoint.INSTALL_RECORD_RELATIVE
+    original = record.read_bytes()
+    original_readme = (target / "README.md").read_bytes()
+    (source / "README.md").write_bytes(b"new")
+    (target / "extra.txt").write_bytes(b"personal")
+    (source / "extra.txt").write_bytes(b"payload")
+    with pytest.raises(SystemExit, match="Unmanaged"):
+        entrypoint.main(args)
+    assert (target / "extra.txt").read_bytes() == b"personal"
+    (source / "extra.txt").unlink()
+    (source / "added.txt").write_bytes(b"payload")
+
+    def fail(*args, **kwargs):
+        raise OSError("record unavailable")
+
+    monkeypatch.setattr(entrypoint, "write_install_record", fail)
+    with pytest.raises(SystemExit, match="record unavailable"):
+        entrypoint.main(args)
+    assert (target / "README.md").read_bytes() == original_readme
+    assert record.read_bytes() == original
+    assert not (target / "added.txt").exists()
+
+
+def test_custom_missing_executable_does_not_copy_an_unrelated_default(tmp_path, monkeypatch):
+    from installer import exe_release
+
+    (tmp_path / "SuperMedicine.exe").write_bytes(b"old")
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(FileNotFoundError):
+        exe_release.resolve_exe_path("not-provided.exe")
+
+
+def test_installer_keeps_secrets_out_of_url_errors_and_logs(tmp_path, caplog):
+    from installer import entrypoint
+
+    caplog.set_level(logging.INFO)
+    with pytest.raises(ValueError) as exc:
+        entrypoint.init_config(tmp_path, provider="openai", base_url="bad-url?key=private-value",
+                               api_key="private-value", model="test")
+    assert "private-value" not in caplog.text + str(exc.value)
+
+
 def test_release_payload_install_record_drives_safe_payload_uninstall(tmp_path):
     from installer.entrypoint import (
         _install_record_artifacts_from_results,
@@ -1556,3 +1627,97 @@ def test_unified_install_flag_still_works_without_component_changes(tmp_path, mo
     assert record_path.exists()
     record = json.loads(record_path.read_text(encoding="utf-8"))
     assert "installed_components" not in record
+
+def test_desktop_collision_alone_never_allows_uninstall(tmp_path, monkeypatch):
+    from installer import entrypoint
+
+    monkeypatch.chdir(tmp_path)
+    source = tmp_path / "cli.exe"
+    source.write_bytes(b"application")
+    desktop = tmp_path / "Desktop"
+    desktop.mkdir()
+    (desktop / source.name).write_bytes(b"personal")
+    monkeypatch.setattr(entrypoint, "_uninstall_existing_install",
+                        lambda *a, **kw: pytest.fail("unexpected uninstall"))
+    with pytest.raises(SystemExit, match="卸载项目"):
+        entrypoint.main(["--release-exe", str(source), "--desktop-dir", str(desktop),
+                         "--if-installed", "uninstall", "--remove-user-data", "--yes"])
+    assert (desktop / source.name).read_bytes() == b"personal"
+
+
+@pytest.mark.parametrize("invalid", ["config", "source"])
+def test_uninstall_preflight_rejects_invalid_replacement(tmp_path, monkeypatch, invalid):
+    from installer import entrypoint
+
+    config = tmp_path / entrypoint.CONFIG_RELATIVE
+    config.parent.mkdir()
+    config.write_bytes(b"original")
+    monkeypatch.setattr(entrypoint, "_uninstall_existing_install",
+                        lambda *a, **kw: pytest.fail("unexpected uninstall"))
+    args = ["--init", "--project-dir", str(tmp_path), "--if-installed", "uninstall",
+            "--remove-user-data", "--yes", *_llm_args()]
+    if invalid == "config":
+        args.extend(["--llm-config", str(tmp_path / "missing.yaml")])
+    else:
+        args.extend(["--release-exe", str(tmp_path / "missing.exe"),
+                     "--desktop-dir", str(tmp_path / "Desktop")])
+    with pytest.raises((ValueError, SystemExit)):
+        entrypoint.main(args)
+    assert config.read_bytes() == b"original"
+
+
+def test_unified_update_rejects_unowned_desktop_before_install_and_records_real_path(tmp_path, monkeypatch):
+    from installer import entrypoint
+
+    monkeypatch.chdir(tmp_path)
+    project, desktop = tmp_path / "configuration", tmp_path / "Desktop"
+    desktop.mkdir()
+    source = tmp_path / "cli.exe"
+    source.write_bytes(b"first")
+    gui = tmp_path / "gui.exe"
+    gui.write_bytes(b"gui")
+    custom = desktop / "custom.exe"
+    custom.write_bytes(b"personal")
+    args = ["--unified-install", "--project-dir", str(project), "--release-exe", str(source),
+            "--release-gui-exe", str(gui), "--desktop-dir", "Desktop", "--exe-target-name", "custom",
+            *_llm_args()]
+    with pytest.raises(SystemExit, match="--if-installed"):
+        entrypoint.main(args)
+    args.extend(["--if-installed", "update"])
+    with pytest.raises(SystemExit, match="--exe-overwrite"):
+        entrypoint.main(args)
+    assert not project.exists() and custom.read_bytes() == b"personal"
+    assert not (desktop / "SuperMedicineGUI.exe").exists()
+    entrypoint.main([*args, "--exe-overwrite"])
+    record = json.loads((project / entrypoint.INSTALL_RECORD_RELATIVE).read_bytes())
+    assert set(record["binaries"]) == {str(custom), str(desktop / "SuperMedicineGUI.exe")}
+    source.write_bytes(b"second")
+    entrypoint.main(args)
+    assert custom.read_bytes() == b"second"
+
+
+def test_desktop_payload_and_inventories_rollback_together(tmp_path, monkeypatch):
+    from installer import entrypoint
+
+    source = _make_release_payload(tmp_path)
+    project, target, desktop = tmp_path / "config", tmp_path / "program", tmp_path / "Desktop"
+    args = ["--extract-release-to", str(target), "--release-payload-root", str(source),
+            "--project-dir", str(project), "--desktop-dir", str(desktop),
+            "--release-exe", "--release-gui-exe"]
+    entrypoint.main(args)
+    paths = [target / "README.md", desktop / "SuperMedicine.exe", desktop / "SuperMedicineGUI.exe",
+             project / entrypoint.INSTALL_RECORD_RELATIVE, target / entrypoint.INSTALL_RECORD_RELATIVE]
+    before = {path: path.read_bytes() for path in paths}
+    for rel in ("README.md", "dist/SuperMedicine.exe", "SuperMedicineGUI.exe"):
+        (source / rel).write_bytes(b"new")
+    write = entrypoint.write_install_record
+
+    def fail_last(root, **kwargs):
+        if root == project:
+            raise OSError("last record failed")
+        return write(root, **kwargs)
+
+    monkeypatch.setattr(entrypoint, "write_install_record", fail_last)
+    with pytest.raises(SystemExit, match="last record failed"):
+        entrypoint.main([*args, "--if-installed", "update"])
+    assert before == {path: path.read_bytes() for path in paths}

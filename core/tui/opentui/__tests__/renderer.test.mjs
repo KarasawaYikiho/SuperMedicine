@@ -93,7 +93,7 @@ test("action and chat submission failures stay inside sanitized page feedback", 
   }
 })
 
-test("OpenTUI 0.4.3 test renderer renders and is destroyed", async () => {
+test("OpenTUI test renderer renders and is destroyed", async () => {
   const { renderer, renderOnce, captureCharFrame } = await createTestRenderer({
     width: 24,
     height: 4,
@@ -308,7 +308,7 @@ test("responsive breakpoints resize the native shell without clipped chrome", as
       expect(footer.y + footer.height).toBe(height)
       expect(captureCharFrame()).toContain("SuperMedicine")
       expect(captureCharFrame()).toContain("对话")
-      expect(captureCharFrame()).toContain("输入科研问题")
+      expect(captureCharFrame()).toContain("输入问题")
       expect(renderer.currentFocusedRenderable?.id).toBe("prompt-input")
       const focused = renderer.currentFocusedRenderable
       expect(focused.y).toBeGreaterThanOrEqual(main.y)
@@ -498,6 +498,75 @@ test("all fourteen routes change route and captured frame through mockMouse.clic
       if (route.id !== "chat") expect(frame).not.toBe(previous)
       previous = frame
     }
+  } finally {
+    renderer.destroy()
+  }
+})
+
+test("short terminals keep all fourteen nav shortcuts reachable and the keyboard target visible", async () => {
+  const { renderer, mockInput, renderOnce, captureCharFrame } = await createTestRenderer({ width: 42, height: 13 })
+  try {
+    const shell = mountShell(renderer)
+    await renderOnce()
+    expect(captureCharFrame()).toContain("SuperMedicine")
+    shell.openMenu()
+    const visited = new Set()
+    for (let i = 0; i < ROUTES.length; i++) {
+      await renderOnce()
+      const focused = renderer.currentFocusedRenderable
+      const sidebar = renderer.root.findDescendantById("sidebar")
+      expect(focused.visible).toBe(true)
+      expect(focused.y).toBeGreaterThan(sidebar.y)
+      expect(focused.y + focused.height).toBeLessThan(sidebar.y + sidebar.height)
+      visited.add(focused.id)
+      mockInput.pressArrow("down")
+    }
+    expect(visited).toEqual(new Set(ROUTES.map(route => "nav-" + route.id)))
+    mockInput.pressEnter()
+    await renderOnce()
+    expect(shell.state.menuOpen).toBe(false)
+    expect(renderer.currentFocusedRenderable.id).toBe("prompt-input")
+  } finally {
+    renderer.destroy()
+  }
+})
+
+test("wrapped records remain readable and navigation preserves drafts but never provider credentials", async () => {
+  const { renderer, mockInput, renderOnce, captureCharFrame } = await createTestRenderer({ width: 80, height: 24 })
+  const label = "用于验证多行显示的合成文献标题".repeat(3) + "末尾页码"
+  try {
+    const shell = mountShell(renderer, { pageFixtures: { paper: [{ label }] } })
+    shell.activateRoute("paper")
+    await renderOnce()
+    expect(captureCharFrame()).toContain("末尾页码")
+    await mockInput.typeText("search:项目")
+    shell.activateRoute("llm")
+    await mockInput.typeText("private field")
+    shell.activateRoute("paper")
+    await renderOnce()
+    expect(renderer.currentFocusedRenderable.value).toBe("search:项目")
+    shell.activateRoute("llm")
+    await renderOnce()
+    expect(renderer.currentFocusedRenderable.value).toBe("")
+  } finally {
+    renderer.destroy()
+  }
+})
+
+test("a click outside the palette is consumed without triggering navigation underneath", async () => {
+  const { renderer, mockMouse, mockInput, renderOnce } = await createTestRenderer({ width: 120, height: 32 })
+  try {
+    const shell = mountShell(renderer)
+    await renderOnce()
+    const nav = renderer.root.findDescendantById("nav-paper")
+    mockInput.pressKey("k", { ctrl: true })
+    await renderOnce()
+    expect(shell.overlayOpen()).toBe(true)
+    await mockMouse.click(nav.x + 2, nav.y)
+    await renderOnce()
+    expect(shell.overlayOpen()).toBe(false)
+    expect(shell.state.currentRoute).toBe("chat")
+    expect(renderer.currentFocusedRenderable.id).toBe("prompt-input")
   } finally {
     renderer.destroy()
   }

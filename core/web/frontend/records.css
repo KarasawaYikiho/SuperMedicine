@@ -1,0 +1,31 @@
+#records { margin-bottom: 28px; }
+.record-heading, #record-pages { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+#record-import, #record-delete, #record-state { margin-left: auto; }
+.record-heading .select-input { max-width: 100%; }
+.record-layout { display: grid; grid-template-columns: minmax(235px, 29%) minmax(0, 1fr); gap: 18px; margin-top: 18px; align-items: start; }
+.record-layout .panel { min-width: 0; padding: clamp(14px, 1.6vw, 24px); }
+.record-browser input, .record-browser select { width: 100%; }
+#record-count, #record-group, #record-pages { margin-top: 12px; }
+#record-count, #record-context, #record-state, #record-choices small { font-size: 13px; }
+#record-choices { max-height: clamp(260px, 53dvh, 720px); margin: 9px -6px 0; overflow-y: auto; overscroll-behavior: contain; padding: 4px; }
+#record-choices button { display: block; padding: 11px 12px; border-radius: 8px; text-align: left; width: 100%; overflow-wrap: anywhere; }
+#record-choices button:hover { background: var(--soft); }
+#record-choices small { display: block; color: var(--muted); margin-top: 3px; }
+#record-choices button[aria-pressed="true"] { background: var(--tint); color: var(--accent); font-weight: 650; }
+#record-body { border: none; padding: 0; margin: 0; min-width: 0; }
+#record-fields { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); column-gap: 16px; }
+#record-fields .wide { grid-column: 1 / -1; }
+#record-fields textarea { resize: vertical; vertical-align: top; }
+#record-editor { scroll-margin-top: calc(var(--bar) + 12px); }
+#record-editor .form-actions { padding-top: 16px; border-top: 1px solid var(--border); }
+#record-title:invalid:not(:focus):user-invalid { border-color: var(--danger); }
+@media(max-width: 1060px) {
+    .record-layout { grid-template-columns: minmax(0, 1fr); }
+    #record-choices { max-height: 220px; }
+    #record-editor { scroll-margin-top: calc(var(--bar) + 8px); }
+}
+@media(max-width: 600px) {
+    #record-fields { grid-template-columns: minmax(0,1fr); }
+    .record-heading { gap: 8px; }
+    #record-import, #record-delete { margin-left: 0; }
+}

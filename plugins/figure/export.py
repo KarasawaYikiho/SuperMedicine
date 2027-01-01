@@ -10,10 +10,11 @@ Unified figure export to multiple formats at exact final size.
 
 from __future__ import annotations
 
+import io
 import sys
 from typing import Any, Iterable
 
-import matplotlib.pyplot as plt
+from matplotlib import rc_context
 
 from plugins.figure._paths import ensure_parent as _ensure_parent
 
@@ -62,43 +63,42 @@ def export_figure(
         raise ValueError(
             f"Unsupported formats: {unknown}. Supported: {sorted(SUPPORTED_FORMATS)}"
         )
+    if not any(fmt not in {"jpg", "jpeg"} for fmt in formats):
+        raise ValueError("Select at least one non-JPEG export format")
 
     if size_inches is not None:
         if len(size_inches) != 2:
             raise ValueError("size_inches must be (width, height)")
         fig.set_size_inches(*size_inches)
 
-    # Force TrueType font embedding (fonttype 42); many journals reject Type-3 PDF
-    plt.rcParams["pdf.fonttype"] = 42
-    plt.rcParams["ps.fonttype"] = 42
-    plt.rcParams["svg.fonttype"] = "none"
+    # Apply journal font settings only to this export.
+    with rc_context({"pdf.fonttype": 42, "ps.fonttype": 42, "svg.fonttype": "none"}):
+        saved: list[str] = []
+        for fmt in formats:
+            if fmt in {"jpg", "jpeg"}:
+                print(
+                    f"[figure-export] WARNING: skipping {fmt} -- "
+                    "JPEG is lossy and unsuitable for line/text figures.",
+                    file=sys.stderr,
+                )
+                continue
+            path = f"{basename}.{fmt}"
+            _ensure_parent(path)
+            kwargs: dict = {
+                "bbox_inches": "tight" if tight else None,
+                "pad_inches": pad_inches,
+                "transparent": transparent,
+            }
+            if fmt in RASTER_FORMATS:
+                kwargs["dpi"] = dpi
+            fig.savefig(path, **kwargs)
+            saved.append(path)
+            print(f"[figure-export] wrote {path}")
 
-    saved: list[str] = []
-    for fmt in formats:
-        if fmt in {"jpg", "jpeg"}:
-            print(
-                f"[figure-export] WARNING: skipping {fmt} -- "
-                "JPEG is lossy and unsuitable for line/text figures.",
-                file=sys.stderr,
-            )
-            continue
-        path = f"{basename}.{fmt}"
-        _ensure_parent(path)
-        kwargs: dict = {
-            "bbox_inches": "tight" if tight else None,
-            "pad_inches": pad_inches,
-            "transparent": transparent,
-        }
-        if fmt in RASTER_FORMATS:
-            kwargs["dpi"] = dpi
-        fig.savefig(path, **kwargs)
-        saved.append(path)
-        print(f"[figure-export] wrote {path}")
-
-    if grayscale_preview:
-        gray_path = _grayscale_from(fig, basename, dpi=dpi)
-        if gray_path:
-            saved.append(gray_path)
+        if grayscale_preview:
+            gray_path = _grayscale_from(fig, basename, dpi=dpi)
+            if gray_path:
+                saved.append(gray_path)
     return saved
 
 
@@ -113,12 +113,14 @@ def _grayscale_from(fig, basename: str, dpi: int) -> str | None:
         )
         return None
 
-    png_path = f"{basename}.png"
-    _ensure_parent(png_path)
-    fig.savefig(png_path, dpi=dpi, bbox_inches="tight")
-
     gray_path = f"{basename}_grayscale.png"
-    Image.open(png_path).convert("L").save(gray_path)
+    # Do not create or overwrite a color PNG merely to render a preview.
+    _ensure_parent(gray_path)
+    with io.BytesIO() as buffer:
+        fig.savefig(buffer, format="png", dpi=dpi, bbox_inches="tight")
+        buffer.seek(0)
+        with Image.open(buffer) as image:
+            image.convert("L").save(gray_path, dpi=(dpi, dpi))
     print(f"[figure-export] wrote {gray_path} (grayscale preview)")
     return gray_path
 

@@ -36,6 +36,7 @@ from scripts.ci._packaging_common import (  # noqa: E402
     copy_include_files,
 )
 from scripts.ci.release_version import release_names  # noqa: E402
+from scripts.ci.relink_sources import fetch_sources  # noqa: E402
 
 
 def main() -> None:
@@ -83,6 +84,14 @@ def main() -> None:
             "Re-run the Build GUI standalone Exe artifact step."
         )
     shutil.copy2(gui_exe, stage / "SuperMedicineGUI.exe")
+
+    # The standalone native app lives beside the compatibility installer.
+    native_exe = root / "dist" / "SuperMedicineNative.exe"
+    if not native_exe.is_file() or native_exe.is_symlink():
+        raise SystemExit("Missing native executable: dist/SuperMedicineNative.exe")
+    shutil.copy2(native_exe, stage / native_exe.name)
+    shutil.copy2(root / "NATIVE_NOTICES.txt", stage / "NATIVE_NOTICES.txt")
+    fetch_sources(stage)
 
     # --- Copy include directories ---
     copy_include_dirs(root, stage)

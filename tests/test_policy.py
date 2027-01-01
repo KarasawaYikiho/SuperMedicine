@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import pytest
+import yaml
 
+from permission.engine import PermissionEngine, PermissionPolicyLoadError
 from permission.policy import PermissionPolicy, PermissionResult
 
 
@@ -72,6 +74,59 @@ def test_load_policy_from_dict_preserves_identity_and_role():
 
     assert policy.agent_id == "test-agent"
     assert policy.role == "retrieval"
+    assert policy.hard_limits.max_file_size == 10_000_000
+    assert policy.hard_limits.max_execution_time == 300
+    assert not policy.hard_limits.network_access
+    assert policy_data["permissions"]["hard_limits"]["max_file_size"] == "10MB"
+
+
+@pytest.mark.parametrize(
+    ("field", "setting", "limit"),
+    [
+        ("max_file_size", "10MB", 10_000_000),
+        ("max_execution_time", "300s", 300),
+        ("max_memory", "2MiB", 2 * 1024**2),
+        ("max_memory", 100, 100),
+    ],
+)
+def test_policy_engine_enforces_normalized_limits(tmp_path, field, setting, limit):
+    policy = {
+        "agent_id": "reader",
+        "role": "retrieval",
+        "permissions": {
+            "allowed": [{"action": "read", "scope": "*"}],
+            "hard_limits": {field: setting},
+        },
+    }
+    (tmp_path / "policy.yaml").write_text(yaml.safe_dump(policy), encoding="utf-8")
+    audit = tmp_path / "audit.jsonl"
+    engine = PermissionEngine(tmp_path, audit)
+    assert engine.check("reader", "read", "file", {field: limit}) == PermissionResult.ALLOWED
+    assert engine.check("reader", "read", "file", {field: limit + 1}) == PermissionResult.DENIED
+    assert f"hard_limit_exceeded:{field}:{limit + 1}>{limit}" in audit.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("field", "setting"),
+    [
+        ("max_file_size", "10s"),
+        ("max_memory", "5GB extra"),
+        ("max_memory", "-2MB"),
+        ("max_memory", "1.5MB"),
+        ("max_execution_time", "10MB"),
+        ("max_execution_time", "300"),
+        ("max_execution_time", False),
+        ("max_file_size", -1),
+    ],
+)
+def test_policy_engine_rejects_malformed_or_mismatched_units(tmp_path, field, setting):
+    policy = {
+        "agent_id": "reader", "role": "retrieval",
+        "permissions": {"hard_limits": {field: setting}},
+    }
+    (tmp_path / "policy.yaml").write_text(yaml.safe_dump(policy), encoding="utf-8")
+    with pytest.raises(PermissionPolicyLoadError, match=field):
+        PermissionEngine(tmp_path, tmp_path / "audit.jsonl")
 
 
 @pytest.mark.parametrize(

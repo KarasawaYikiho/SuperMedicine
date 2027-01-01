@@ -90,9 +90,15 @@ class PubmedRAGProvider(RAGProvider):
 
             # Step 2: Efetch — 获取摘要和元数据
             articles = self._fetch(ids)
+            # EFetch may return rows in a different order. Assign scores only
+            # after matching each fetched record to its ranked ESearch PMID.
+            by_id = {article["pmid"]: article for article in articles}
+            if len(by_id) != len(articles) or by_id.keys() != set(ids):
+                raise ValueError("PubMed article identifiers did not match the search response")
 
             items = []
-            for i, article in enumerate(articles[:top_k]):
+            for i, pmid in enumerate(ids[:top_k]):
+                article = by_id[pmid]
                 metadata = {
                     "pmid": article.get("pmid", ""),
                     "title": article.get("title", ""),
@@ -211,8 +217,9 @@ class PubmedRAGProvider(RAGProvider):
             raise ValueError("Invalid PubMed article response")
         for article_elem in root.findall(".//PubmedArticle"):
             article = self._parse_article(article_elem)
-            if article:
-                articles.append(article)
+            if not article:
+                raise ValueError("Invalid PubMed article")
+            articles.append(article)
         return articles
 
     def _parse_article(self, elem) -> dict[str, Any] | None:
@@ -222,7 +229,9 @@ class PubmedRAGProvider(RAGProvider):
             if medline is None:
                 return None
 
-            pmid = medline.findtext("PMID", "")
+            pmid = medline.findtext("PMID", "").strip()
+            if not pmid.isascii() or not pmid.isdecimal():
+                return None
 
             article_elem = medline.find("Article")
             if article_elem is None:
@@ -264,11 +273,11 @@ class PubmedRAGProvider(RAGProvider):
 
             # DOI
             doi = ""
-            for eid in article_elem.findall(".//ELocationID"):
-                if eid.get("EIdType") == "doi":
+            for eid in article_elem.findall("ELocationID"):
+                if eid.get("EIdType") == "doi" and eid.get("ValidYN") != "N":
                     doi = eid.text or ""
             if not doi:
-                doi = elem.findtext(".//ArticleId[@IdType='doi']", "")
+                doi = elem.findtext("PubmedData/ArticleIdList/ArticleId[@IdType='doi']", "")
 
             return {
                 "pmid": pmid,

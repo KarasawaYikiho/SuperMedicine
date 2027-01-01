@@ -67,6 +67,8 @@ class build_py(_build_py):
             json.dumps(package, indent=2) + "\n", encoding="utf-8"
         )
         shutil.copyfile(root / "package-lock.json", tui / "package-lock.json")
+        # The wheel's relocated npm manifest refers to this adjacent license.
+        shutil.copyfile(root / "LICENSE", tui / "LICENSE")
 
 
 cmdclass = {"build_py": build_py, "bdist_wheel": bdist_wheel}

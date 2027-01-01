@@ -50,7 +50,8 @@ class TestConsortChecklist:
         claim_types = {claim["claim_type"] for claim in result["claim_annotations"]}
         assert {"fact", "inference", "suggestion", "limitation"}.issubset(claim_types)
         assert result["citation_errors"] == []
-        assert "not clinical advice" in result["human_review_message"]
+        assert "flagged item" in result["human_review_message"]
+        assert "cited passages" in result["human_review_message"]
 
     def test_missing_citation_for_medical_fact_returns_error_without_fabrication(self):
         checklist = get_consort_checklist()

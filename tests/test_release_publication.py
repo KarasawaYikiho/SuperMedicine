@@ -36,6 +36,20 @@ def test_release_names_match_historical_github_release_format():
     )
 
 
+def test_stable_release_names():
+    assert release_names("0.6.0") == (
+        "v0.6.0",
+        "SuperMedicine v0.6.0",
+        "SuperMedicine.v0.6.0.zip",
+    )
+
+
+@pytest.mark.parametrize("version", ["0.6", "v0.6.0", "0.6.0b1", "0.6.0.dev1", "00.6.0", "0.6.0\n"])
+def test_release_names_reject_noncanonical_versions(version):
+    with pytest.raises(ValueError, match="unsupported release version"):
+        release_names(version)
+
+
 def _completed(
     args: tuple[str, ...],
     *,
@@ -92,8 +106,8 @@ def test_release_validation_rejects_wrong_checked_out_commit(monkeypatch):
         )
 
 
-TAG = "Beta0.5.0"
-ROOT = "SuperMedicine v0.5.0b0"
+TAG = "v0.6.0"
+ROOT = "SuperMedicine v0.6.0"
 
 
 @pytest.fixture
@@ -102,8 +116,14 @@ def checkout(tmp_path, monkeypatch):
     monkeypatch.setattr(validate_release_tag, "REPOSITORY_ROOT", tmp_path)
     monkeypatch.setattr(publish_release, "_REPO_ROOT", tmp_path)
     (tmp_path / "pyproject.toml").write_text(
-        '[project]\nversion="0.5.0b0"\n', encoding="utf-8"
+        '[project]\nversion="0.6.0"\n', encoding="utf-8", newline="\n"
     )
+    (tmp_path / ".gitattributes").write_bytes(b"* -text\n")
+    (tmp_path / "install.json").write_bytes(b'{"components":{"cli":{"files":[]}}}')
+    for name in verifier.REQUIRED_MEMBERS - verifier.EXECUTABLES - set(verifier.SOURCES) - {"pyproject.toml", "install.json"}:
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"fixture")
 
     def git(*args):
         return subprocess.check_output(
@@ -124,7 +144,7 @@ def checkout(tmp_path, monkeypatch):
         ).strip()
 
     git("init", "-q")
-    git("add", "pyproject.toml")
+    git("add", "-f", ".")
     git("commit", "-qm", "Test release")
     return git
 
@@ -160,7 +180,7 @@ def _checksum(archive: Path, checksum: Path):
 
 
 @pytest.fixture
-def inputs(tmp_path, checkout):
+def inputs(tmp_path, checkout, monkeypatch):
     checkout("tag", "-a", TAG, "-m", "Annotated release")
     sha = checkout("rev-parse", "HEAD")
     notes = tmp_path / "notes.md"
@@ -168,9 +188,12 @@ def inputs(tmp_path, checkout):
     checksum = tmp_path / f"{archive.name}.sha256"
     report = tmp_path / "verification.json"
     notes.write_text("notes", encoding="utf-8")
+    for name in verifier.SOURCES:
+        monkeypatch.setitem(verifier.SOURCES, name, (hashlib.sha256(b"fixture").hexdigest(),))
     with zipfile.ZipFile(archive, "w") as bundle:
         for name in sorted(verifier.REQUIRED_MEMBERS):
-            bundle.writestr(f"{ROOT}/{name}", b"fixture")
+            content = b"fixture" if name in verifier.EXECUTABLES or name in verifier.SOURCES else (tmp_path / name).read_bytes()
+            bundle.writestr(f"{ROOT}/{name}", content)
     _checksum(archive, checksum)
     assert (
         verifier.main(
@@ -191,7 +214,7 @@ def inputs(tmp_path, checkout):
     )
     return {
         "tag": TAG,
-        "title": "Beta 0.5.0",
+        "title": "SuperMedicine v0.6.0",
         "sha": sha,
         "notes": notes,
         "archive": archive,
@@ -212,6 +235,28 @@ def test_dry_run_is_completely_offline(inputs, monkeypatch):
     assert report["tag"] == TAG
     assert report["sha256"] == verifier.sha256(inputs["archive"])
     assert report["checksum_sha256"] == verifier.sha256(inputs["checksum"])
+    assert report["binary_sha256"]["SuperMedicineNative.exe"] == hashlib.sha256(b"fixture").hexdigest()
+    assert "NATIVE_NOTICES.txt" in report["members"]
+
+
+def test_wrong_relink_source_blocks_publication_even_with_matching_zip_checksum(inputs, monkeypatch):
+    name = next(iter(verifier.SOURCES))
+    monkeypatch.setitem(verifier.SOURCES, name, ("f" * 64,))
+    with pytest.raises(ValueError, match="third-party source checksum mismatch"):
+        verifier.verify(inputs["archive"], inputs["checksum"])
+
+
+def test_fresh_checksum_cannot_attest_source_from_another_revision(inputs):
+    archive = inputs["archive"]
+    with zipfile.ZipFile(archive) as bundle:
+        files = {name: bundle.read(name) for name in bundle.namelist()}
+    files[f"{ROOT}/core/__init__.py"] = b"another revision"
+    with zipfile.ZipFile(archive, "w") as bundle:
+        for name, data in files.items():
+            bundle.writestr(name, data)
+    _checksum(archive, inputs["checksum"])
+    with pytest.raises(ValueError, match="differs from source commit"):
+        verifier.verification_report(archive, inputs["checksum"], TAG, inputs["sha"], dry_run=True)
 
 
 @pytest.mark.parametrize(
@@ -306,6 +351,7 @@ def test_new_draft_uploads_exact_verified_assets_and_retry_is_read_only(inputs, 
         inputs[key].name for key in ("archive", "checksum", "report")
     }
     assert github.release["draft"] is False
+    assert github.release["prerelease"] is False
     github.writes.clear()
     publish_release.publish(**inputs)
     assert not github.writes
@@ -317,6 +363,7 @@ def test_new_draft_uploads_exact_verified_assets_and_retry_is_read_only(inputs, 
         "tag",
         "sha",
         "draft",
+        "prerelease",
         "extra",
         "missing",
         "archive",
@@ -333,8 +380,8 @@ def test_existing_release_conflicts_are_never_modified(inputs, github, conflict)
         github.oid = "b" * 40
     elif conflict == "sha":
         github.release["target_commitish"] = "b" * 40
-    elif conflict == "draft":
-        github.release["draft"] = True
+    elif conflict in {"draft", "prerelease"}:
+        github.release[conflict] = True
     elif conflict == "extra":
         assets.append(dict(assets[0]))
     elif conflict == "missing":
@@ -388,13 +435,55 @@ def test_notes_use_only_tags_merged_into_the_requested_commit(
     monkeypatch.setattr(generate_release_notes, "REPOSITORY_ROOT", tmp_path)
     checkout("tag", "Beta0.4.0")
     checkout("commit", "--allow-empty", "-qm", "Included change")
-    checkout("tag", TAG)
+    checkout("tag", "Beta0.5.0")
     checkout("commit", "--allow-empty", "-qm", "Future change")
     checkout("tag", "Beta0.6.0")
-    checkout("branch", TAG)
-    notes = generate_release_notes.release_notes(TAG)
+    checkout("branch", "Beta0.5.0")
+    notes = generate_release_notes.release_notes("Beta0.5.0")
     assert "Included change" in notes
     assert "Future change" not in notes and "Test release" not in notes
+
+
+def test_stable_notes_use_the_tagged_changelog_and_previous_merged_release(
+    checkout, monkeypatch, tmp_path
+):
+    monkeypatch.setattr(generate_release_notes, "REPOSITORY_ROOT", tmp_path)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "owner/project")
+    checkout("tag", "v0.4.0")
+    checkout("tag", "Beta0.5.0")
+    checkout("tag", "v9.0.0")
+    changelog = tmp_path / "CHANGELOG.md"
+    changelog.write_text(
+        "# Changelog\n\n## [Unreleased]\n\nFuture feature\n\n"
+        "## [v0.6.0] - 2027-01-01\n\n### 使用说明\n\n"
+        "打开双栏阅读器。[指南](docs/guides/WEB.md#reader) [主页](https://example.org)\n\n"
+        "## [Beta0.5.0]\n\nOld feature\n",
+        encoding="utf-8",
+    )
+    checkout("commit", "-qam", "Internal maintenance detail")
+    preview = generate_release_notes.release_notes(TAG, dry_run=True)
+    checkout("tag", "-a", TAG, "-m", "Stable")
+    checkout("branch", TAG)
+    changelog.write_text("unpublished edit\n", encoding="utf-8")
+    checkout("commit", "-qam", "Newer changes")
+    notes = generate_release_notes.release_notes(TAG)
+    assert notes == preview
+    assert "### 使用说明" in notes and "双栏阅读器" in notes
+    assert "https://github.com/owner/project/blob/v0.6.0/docs/guides/WEB.md#reader" in notes
+    assert "https://github.com/owner/project/compare/Beta0.5.0...v0.6.0" in notes
+    assert "[主页](https://example.org)" in notes
+    assert all(s not in notes for s in ("Future feature", "Old feature", "Internal maintenance", "unpublished edit"))
+
+
+@pytest.mark.parametrize("section", [
+    "## [v0.6.1]\nNewer only",
+    "## [v0.6.0]\n\n## [Beta0.5.0]\nOld",
+    "## [v0.6.0]\nFirst\n## [v0.6.0]\nDuplicate",
+])
+def test_stable_notes_require_one_nonempty_section(monkeypatch, section):
+    monkeypatch.setattr(generate_release_notes, "_git", lambda *args: section if args[0] == "show" else "")
+    with pytest.raises(ValueError, match="CHANGELOG.md"):
+        generate_release_notes.release_notes(TAG, dry_run=True)
 
 
 def test_release_search_includes_drafts_on_later_pages(monkeypatch):

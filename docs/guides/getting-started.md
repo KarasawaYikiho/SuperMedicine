@@ -39,7 +39,7 @@ At the same endpoint, omitted fields retain their values. For a new endpoint, se
 supermedicine run "Use only workspace evidence about the study population. Cite the source and page." --workspace demo
 ```
 
-Open the cited page. Does it support the claim? An empty or unrelated library should yield insufficient evidence rather than a fabricated citation. Do not use interrupted responses as finished answers. A remote model can receive questions and excerpts even if retrieval is local.
+Open the cited page and compare the passage with the answer. If the app reports insufficient evidence, check the workspace and indexing status. Retry interrupted requests. Before sending a question to a remote model, confirm that you can share the question and matching excerpts with that provider.
 
 ## 4. Tune retrieval
 

@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
+from hashlib import sha256
+import json
 from pathlib import Path
 import logging
 from threading import Lock
 from typing import Any, Callable, Iterable
 
 from core.config_center import ConfigCenter
+from core.paper_import.reader import PaperPage, PaperQuestion
 from core.services import ServiceResult
 from permission.redaction import redact_sensitive
 
@@ -63,6 +67,7 @@ def service_data(result: ServiceResult[Any]) -> Any:
         "confirmation_mismatch": 400,
         "full_access_confirmation_required": 400,
         "workspace_exists": 409,
+        "stale_workspace": 409,
         "config_conflict": 409,
         "workspace_not_found": 404,
         "permission_denied": 403,
@@ -180,6 +185,8 @@ class WebRuntime:
     ) -> None:
         self._instances: dict[str, Any] = {}
         self._kernel_lock = Lock()
+        self._reader_lock = Lock()
+        self._reader_turns: OrderedDict[bytes, None] = OrderedDict()
         self._service_factories = service_factories
         self.project_root = Path(project_root).resolve() if project_root is not None else None
         self.resource_root = (
@@ -242,6 +249,37 @@ class WebRuntime:
             "path": workspace["path"],
             "metadata": workspace["metadata"],
         }
+
+    def execute_reader(self, page: PaperPage, question: PaperQuestion) -> dict[str, Any]:
+        """Accept follow-ups only from answered turns of this same paper."""
+        from core.web.errors import APIError
+        from core.web.presentation import public_chat_result
+
+        def digest(user: str, answer: str) -> bytes:
+            pair = [page.workspace_id, page.instance_id, page.paper_id, user.strip(), answer.strip()[:4000].strip()]
+            return sha256(json.dumps(pair, ensure_ascii=False).encode("utf-8")).digest()
+
+        with self._reader_lock:
+            for previous, answer in zip(question.history[::2], question.history[1::2]):
+                if digest(previous[1], answer[1]) not in self._reader_turns:
+                    raise APIError(409, "stale_history", "对话已失效，请清空后重试。")
+        workspace = self.workspace_context(page.workspace_id)
+        if workspace is None or workspace["metadata"].get("instance_id") != page.instance_id:
+            raise APIError(409, "stale_workspace", "工作区已更换，请重新打开论文。")
+        result = self.get_kernel().execute_task(
+            question.message,
+            params={"_workspace": workspace, "_reader": (page, question)},
+            agent_id="delta",
+        )
+        public = public_chat_result(result)
+        if public["status"] == "success":
+            key = digest(question.message, public["output"])
+            with self._reader_lock:
+                self._reader_turns[key] = None
+                self._reader_turns.move_to_end(key)
+                if len(self._reader_turns) > 256:
+                    self._reader_turns.popitem(last=False)
+        return public
 
     def execute_chat_message(
         self,

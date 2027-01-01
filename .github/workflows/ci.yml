@@ -20,8 +20,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
           cache: pip
@@ -37,13 +37,39 @@ jobs:
           $pytestTemp = Join-Path $env:RUNNER_TEMP "pytest-docs"
           python -m pytest tests/test_docs_contract.py tests/test_repository_policy.py -q --tb=short --override-ini addopts= -p no:cacheprovider --basetemp $pytestTemp
 
+  native-source:
+    name: Native Source Contracts
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ">=26.4.0 <27"
+      - name: Check Rust formatting and locked dependencies
+        run: |
+          rustup component add rustfmt
+          cargo fmt --all -- --check
+          cargo metadata --locked --format-version 1 > "$RUNNER_TEMP/native-metadata.json"
+      - name: Verify native schemas and embedded assets
+        run: |
+          node --check src/web/statistics.js
+          node --check core/web/frontend/app.js
+          node --check core/web/frontend/records.js
+          node --check core/web/frontend/reader.js
+          node tests/test_web_reader.mjs
+          python -m unittest discover -s tests -p test_native_contract.py
+
   static-analysis:
     name: Static Analysis
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
           cache: pip
@@ -53,6 +79,11 @@ jobs:
         run: python -m ruff check --select=E,F,W --ignore=E501 .
       - name: mypy
         run: python -m mypy core permission cli plugins agents adapters installer
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ">=26.4.0 <27"
+      - name: Web workspace regression tests
+        run: node tests/test_web_workspace_views.mjs
 
   python-versions:
     name: Python ${{ matrix.python-version }}
@@ -83,18 +114,20 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: pyproject.toml
-      - run: python -m pip install build
-      - uses: actions/setup-node@v6
+      - run: python -m pip install "build>=1.2"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "22"
+          node-version: ">=26.4.0 <27"
           cache: npm
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.5.0"
       - name: Build and smoke Wheel
         shell: pwsh
         run: |
@@ -104,12 +137,13 @@ jobs:
           $wheel = (Get-ChildItem -LiteralPath wheelhouse -Filter *.whl | Select-Object -First 1).FullName
           python -m pip install $wheel --target wheel-smoke
           npm ci --prefix wheel-smoke/core/tui --ignore-scripts --no-audit --no-fund
+          python scripts/ci/check_opentui_dependencies.py --wheel-root wheel-smoke
           python scripts/ci/smoke_wheel_install.py wheel-smoke --opentui
 
   required-gate:
     name: CI / Required Gate
     if: always()
-    needs: [docs, static-analysis, python-versions, platform-smoke, wheel-smoke]
+    needs: [docs, native-source, static-analysis, python-versions, platform-smoke, wheel-smoke]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

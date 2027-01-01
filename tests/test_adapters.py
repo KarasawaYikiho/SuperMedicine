@@ -417,20 +417,20 @@ class TestClaudeCodeAdapter:
         assert "from plugins.rag.main import execute" in content
         assert "RAGProvider()" not in content
         assert "JournalArticle" in content
-        assert "human expert review" in content
-        assert "does not provide clinical advice" in content
-        assert "No native Claude Code subagent dispatch is implemented" in content
-        assert "No native Claude Code skill loading is implemented" in content
-        assert "only user-facing Agent/surface is" in content
-        assert "not a Claude Code Agent" in content
-        assert "not a SuperMedicine core failure" in content
+        assert "source and page for each claim" in content
+        assert "negative findings" in content
+        assert "Native Claude Code skill loading and subagent dispatch are unavailable" in content
+        assert "Users interact with **SuperMedicine**" in content
+        assert "Internal roles supply workflow context" in content
+        assert "rest of SuperMedicine remains available" in content
         assert "OpenAI-compatible and Anthropic-compatible" in content
         assert "OPENAI_API_KEY" in content
         assert "ANTHROPIC_API_KEY" in content
-        assert "plaintext API key examples" in content
+        assert "Confirm authorization before sending data" in content
+        assert "<redacted>" in content
         assert "Installation Manifest Entry" in content
         assert "entry file: `adapters/claude_code/SKILL.md`" in content
-        assert "Supported adapter tool IDs are limited" in content
+        assert all(f"`{tool}`" in content for tool in ClaudeCodeAdapter.SUPPORTED_TOOLS)
 
 
 # ═══ OpenCode Adapter Tests ═══
@@ -547,6 +547,80 @@ class TestAdapterImport:
 
 class TestToolCall:
     """测试 tool_call 方法"""
+
+    @pytest.mark.parametrize("params", [
+        {"oldString": "x", "newString": "y", "replaceAll": "false"},
+        {"oldString": "x", "newString": "y"},
+        {"oldString": "", "newString": "y", "replaceAll": True},
+        {"oldString": "missing", "newString": "y", "replaceAll": True},
+        {"oldString": "x", "replaceAll": True},
+    ])
+    def test_failed_edits_leave_the_original_intact(self, permissive_opencode_adapter, tmp_path, params):
+        target = tmp_path / "notes.txt"
+        target.write_bytes(b"x\r\nx\n")
+        args = {"filePath": "notes.txt", **params}
+        assert permissive_opencode_adapter.tool_call("edit", args)["status"] == "error"
+        assert args["filePath"] == "notes.txt"
+        assert target.read_bytes() == b"x\r\nx\n"
+
+    def test_write_and_edit_keep_bytes_on_failure(self, permissive_standalone_adapter, tmp_path):
+        adapter = permissive_standalone_adapter
+        target = tmp_path / "notes.txt"
+        target.write_bytes(b"x\r\nx\n")
+        for values in ({}, {"content": "\ud800"}):
+            result = adapter.tool_call("write", {"filePath": "notes.txt", **values})
+            assert result["status"] == "error" and target.read_bytes() == b"x\r\nx\n"
+        result = adapter.tool_call("edit", {
+            "filePath": "notes.txt", "oldString": "x", "newString": "y", "replaceAll": True,
+        })
+        assert result["status"] == "ok" and target.read_bytes() == b"y\r\ny\n"
+
+    def test_read_applies_line_range_for_fallback_encoding(self, permissive_standalone_adapter, tmp_path):
+        adapter = permissive_standalone_adapter
+        assert adapter.tool_call("read", {"filePath": "missing"})["status"] == "error"
+        (tmp_path / "notes").write_bytes(b"one\ncaf\xe9\nthree")
+        result = adapter.tool_call("read", {"filePath": "notes", "offset": 2, "limit": 1})
+        assert result["result"] == "café"
+
+    def test_read_then_edit_respects_crlf_lines(self, permissive_standalone_adapter, tmp_path):
+        path = tmp_path / "notes"
+        path.write_bytes(b"first\r\nsecond\r\n")
+        call = permissive_standalone_adapter.tool_call
+        result = call("read", {"filePath": "notes"})
+        args = {"filePath": "notes", "newString": "third\nfourth"}
+        assert call("edit", {**args, "oldString": "first\n\nsecond"})["status"] == "error"
+        assert call("edit", {**args, "oldString": result["result"]})["status"] == "ok"
+        assert path.read_bytes() == b"third\r\nfourth\r\n"
+        assert call("read", {"filePath": "bad\x00name"})["status"] != "ok"
+
+    def test_command_failure_is_not_reported_as_success(self, permissive_standalone_adapter, monkeypatch):
+        adapter = permissive_standalone_adapter
+        def fail(command, **kwargs):
+            assert kwargs["timeout"] == adapter.DEFAULT_TIMEOUT_SECONDS
+            return subprocess.CompletedProcess(command, 1, stdout="", stderr="failed")
+
+        monkeypatch.setattr(subprocess, "run", fail)
+        for command in ([], ["example"]):
+            result = adapter.tool_call("bash", {"command": command, "timeout": float("nan")})
+            assert result["status"] == "error"
+
+        def timeout(command, **kwargs):
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+
+        monkeypatch.setattr(subprocess, "run", timeout)
+        result = adapter.tool_call("bash", {"command": ["example"]})
+        assert result["status"] == "error" and result["retryable"]
+
+    def test_search_and_mutations_respect_shared_file_boundary(self, permissive_opencode_adapter, tmp_path):
+        adapter = permissive_opencode_adapter
+        notes = tmp_path / "notes"
+        notes.write_text("private data", encoding="utf-8")
+        (tmp_path / "alias").hardlink_to(notes)
+        for action, params in (("glob", {"pattern": "alias"}), ("grep", {"pattern": "private", "include": "alias"})):
+            assert adapter.tool_call(action, params)["result"] == ""
+        result = adapter.tool_call("write", {"filePath": "alias", "content": "new data"})
+        assert result["status"] == "denied"
+        assert notes.read_text(encoding="utf-8") == "private data"
 
     def test_tool_call_bash(self, adapter):
         """验证 Tool_Call 能处理 Bash 工具调用"""
@@ -1039,24 +1113,24 @@ class TestSkillsExist:
         assert "r.survival.km" in survival_doc
         assert "groups=" not in survival_doc
 
-    def test_skill_docs_preserve_interface_and_human_review_boundaries(self):
-        """OpenCode skill docs must not overclaim clinical/production readiness."""
+    def test_skill_docs_identify_review_steps_and_provider_requirements(self):
+        """Each skill documents a task-specific check and a safe provider handoff."""
         skills_dir = Path(__file__).parent.parent / "adapters" / "opencode" / "skills"
-        for skill_file in [
-            "rag-query.md",
-            "medical-citation.md",
-            "medical-writing.md",
-            "python-stats.md",
-            "r-survival.md",
-            "harness-monitor.md",
-        ]:
+        review_steps = {
+            "rag-query.md": "source ids and page numbers",
+            "medical-citation.md": "cited passage",
+            "medical-writing.md": "keyword matches",
+            "python-stats.md": "estimates and uncertainty",
+            "r-survival.md": "censoring and risk sets",
+            "harness-monitor.md": "counts and patterns",
+        }
+        for skill_file, check in review_steps.items():
             content = (skills_dir / skill_file).read_text(encoding="utf-8").lower()
-            assert "human" in content or "expert review" in content
+            assert check in content
             assert "openai-compatible" in content
             assert "anthropic-compatible" in content
             assert "<redacted>" in content
-            if "clinical-grade" in content:
-                assert "not production-grade" in content
+            assert "dispatch is unavailable" in content
 
 
 class TestAgentsExist:

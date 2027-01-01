@@ -35,10 +35,7 @@ class ExperimentGuideError(ValueError):
     """Raised when a session cannot accept a requested state transition."""
 
 
-MEDICAL_BOUNDARY = (
-    "Current-stage SuperMedicine output: not production/clinical medical advice; "
-    "requires expert review before any research, regulatory, or clinical use."
-)
+MEDICAL_BOUNDARY = "Review the record before approval."
 
 
 def _compact_summary(value: Any, *, max_text: int = 500) -> Any:

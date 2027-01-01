@@ -209,7 +209,7 @@ def validate_sandbox_write_path(
         raise ProtectedPathError(
             f"Sandbox write targets protected path: {resolved_path}"
         )
-    if resolved_path.exists() and not allow_overwrite:
+    if resolved_path.exists() and allow_overwrite is not True:
         raise DangerousOverwriteError(
             f"Sandbox write would overwrite an existing file: {resolved_path}"
         )

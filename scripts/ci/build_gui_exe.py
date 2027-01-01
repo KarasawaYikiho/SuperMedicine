@@ -13,7 +13,12 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-from scripts.ci._pyinstaller_builder import PyInstallerTarget, build_executable  # noqa: E402
+from scripts.ci._pyinstaller_builder import (  # noqa: E402
+    APPLICATION_DATA_ITEMS,
+    APPLICATION_REQUIRED_FILES,
+    PyInstallerTarget,
+    build_executable,
+)
 
 ENTRY_SCRIPT = "gui_standalone.py"
 OUTPUT_NAME = "SuperMedicineGUI"
@@ -26,7 +31,8 @@ def main() -> None:
     target = PyInstallerTarget(
         entry_script=ENTRY_SCRIPT,
         output_name=OUTPUT_NAME,
-        data_items=("core", "permission", "plugins", "agents", "adapters", "assets"),
+        data_items=APPLICATION_DATA_ITEMS,
+        required_files=APPLICATION_REQUIRED_FILES,
         hidden_imports=(
             "webview",
             "uvicorn",

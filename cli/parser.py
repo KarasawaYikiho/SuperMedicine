@@ -147,7 +147,7 @@ def _add_shell_commands(subparsers):
     tui_parser = subparsers.add_parser(
         "tui",
         help="启动中文 TUI 工作台",
-        description="启动中文 TUI 工作台；M 打开菜单/选择视图，P 权限模式，Tab/Shift+Tab 移动焦点，Enter 提交或激活，? 帮助，F 最大化，Q 退出。数字 1-0 是普通输入，不直接切换视图。",
+        description="启动中文 TUI 工作台。Ctrl+K 搜索命令，Tab/Shift+Tab 移动焦点，Enter 提交或激活，Esc 返回或取消，PgUp/PgDn 滚动。输入框外按 1–0 切换页面、M 打开菜单、P 打开权限、? 查看帮助、F 最大化或还原、Q 退出。",
     )
     tui_parser.add_argument(
         "--dry-run", action="store_true", help="输出中文 TUI 就绪状态，不启动交互界面"
@@ -982,19 +982,24 @@ def _dispatch_setup_command(args, cli, parsers) -> bool:
 
 def _dispatch_run_command(args, cli, parsers) -> bool:
     if args.command == "run":
+        from core.workspace import WorkspaceError
+
         try:
             params = _resolve_run_params(args.params_json, args.params_file)
         except ValueError as exc:
             parsers["run"].error(str(exc))
-        result = cli.run(
-            args.task,
-            verbose=getattr(args, "verbose", False),
-            plugin=args.plugin,
-            action=args.action,
-            params=params,
-            workspace=args.workspace,
-            agents=args.agents,
-        )
+        try:
+            result = cli.run(
+                args.task,
+                verbose=getattr(args, "verbose", False),
+                plugin=args.plugin,
+                action=args.action,
+                params=params,
+                workspace=args.workspace,
+                agents=args.agents,
+            )
+        except WorkspaceError:
+            parsers["run"].error("无法读取指定工作区，请使用 workspace list 检查工作区 ID。")
         if not isinstance(result, dict) or result.get("status") != "success":
             raise SystemExit(1)
     elif args.command in {"self-evolve", "self-evolution"}:
@@ -1301,8 +1306,13 @@ def main(argv: list[str] | None = None) -> None:
     interactive_tui = args.command == "tui" and not bool(
         getattr(args, "dry_run", False)
     )
+    # Browsing an existing log must not create a newer launch log, attach
+    # to the file under inspection, or trigger retention pruning.
+    viewing_logs = args.command == "log" and args.log_command in {
+        "list", "show", "location", "follow"
+    }
     log_session = None
-    if not interactive_tui:
+    if not interactive_tui and not viewing_logs:
         surface = "WEB" if args.command == "web" else (
             "TUI" if args.command == "tui" else "CLI"
         )

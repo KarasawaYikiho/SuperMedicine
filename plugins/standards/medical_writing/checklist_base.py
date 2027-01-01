@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -9,14 +10,12 @@ from plugins.standards.medical_citation.utils import (
     CitationSource,
     citation_provenance_from_source,
     citation_state_from_validation,
+    valid_confidence,
     validate_source_id,
 )
 
 
-HUMAN_REVIEW_MESSAGE = (
-    "Human review required: medical writing output is for drafting and quality "
-    "review only, not clinical advice or a substitute for professional judgment."
-)
+HUMAN_REVIEW_MESSAGE = "Check each flagged item in the manuscript and verify the cited passages."
 MEDICAL_FACT_KEYWORDS = (
     "治疗",
     "诊断",
@@ -81,11 +80,9 @@ def _infer_claim_type(sentence: str) -> str:
 
 
 def _split_claim_sentences(text: str) -> list[str]:
-    separators = "。；;\n"
-    normalized = text
-    for separator in separators:
-        normalized = normalized.replace(separator, "|")
-    return [part.strip() for part in normalized.split("|") if part.strip()]
+    # Keep decimal measurements intact. A qualification in the following
+    # sentence must not suppress citation checks for the preceding fact.
+    return [part.strip() for part in re.split(r"[。；;！？!?\n]|\.(?=\s|$)", text) if part.strip()]
 
 
 def annotate_medical_claims(
@@ -100,11 +97,16 @@ def annotate_medical_claims(
 
     annotations: list[dict[str, Any]] = []
     for index, claim in enumerate(claims, start=1):
+        claim_type = claim.claim_type.strip().lower()
+        if claim_type not in {"fact", "inference", "suggestion", "limitation"}:
+            raise ValueError("unknown medical claim type")
+        if claim.confidence is not None and not valid_confidence(claim.confidence):
+            raise ValueError("claim confidence must be a number from 0 to 1")
         annotations.append(
             {
                 "claim_id": claim.claim_id or f"C{index:03d}",
                 "text": claim.text,
-                "claim_type": claim.claim_type,
+                "claim_type": claim_type,
                 "source_id": claim.source_id,
                 "confidence": claim.confidence,
                 "location": claim.location,
@@ -242,7 +244,12 @@ class ChecklistBase:
         text_lower = text.lower()
 
         for item in self.items:
-            found = any(kw.lower() in text_lower for kw in item.keywords)
+            found = any(
+                (re.search(rf"(?<![A-Za-z]){re.escape(kw)}(?![A-Za-z])", text) is not None)
+                if kw.isascii() and kw.isupper() and len(kw) <= 3
+                else kw.lower() in text_lower
+                for kw in item.keywords
+            )
             results.append(
                 {
                     "item_id": item.id,

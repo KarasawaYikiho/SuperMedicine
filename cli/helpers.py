@@ -83,7 +83,7 @@ def _self_evolution_cli_result(
                 "files_to_create_or_modify": files,
                 "audit_log": {
                     "path": str(audit_log),
-                    "available": audit_log.exists() or not preview,
+                    "available": audit_log.is_file(),
                     "note": "Audit log is written for confirmed permission-gated writes when available.",
                 },
                 "failure_reason": "; ".join(errors) if errors else "",

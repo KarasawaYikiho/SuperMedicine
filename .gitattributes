@@ -10,3 +10,6 @@
 *.ico binary
 *.pdf binary
 *.zip binary
+
+# The npm license audit checks the original bytes, including CRLF.
+core/tui/notices/** binary

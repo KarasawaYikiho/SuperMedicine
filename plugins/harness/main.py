@@ -210,6 +210,6 @@ def _optional_str(params: dict[str, Any], key: str) -> str | None:
 
 def _optional_positive_int(params: dict[str, Any], key: str, *, default: int) -> int:
     value = params.get(key, default)
-    if not isinstance(value, int) or value < 0:
+    if type(value) is not int or value < 0:
         raise ValueError(f"{key} must be a non-negative integer")
     return value

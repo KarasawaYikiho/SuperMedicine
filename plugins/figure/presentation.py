@@ -145,7 +145,7 @@ No CJK fonts found. Please install one of the Noto CJK fonts:
             extract, right-click .ttf/.otf -> "Install for all users"
 
 Or list currently installed CJK fonts:
-  python -c "from plugins.tools.figure_style.runner import list_cjk_fonts; print(list_cjk_fonts())"
+  python -c "from plugins.figure.presentation import list_cjk_fonts; print(list_cjk_fonts())"
 """
 
 
@@ -372,8 +372,9 @@ if sys.platform == "win32":
 
 # Panel label conventions by journal
 PANEL_STYLES = {
+    "general": lambda s: s,
     "nature": lambda s: s,  # a  b  c
-    "science": lambda s: s,  # a  b  c
+    "science": lambda s: s.upper(),  # A  B  C
     "ieee": lambda s: f"({s})",  # (a)(b)(c)
     "paren": lambda s: f"({s})",  # (a)(b)(c)
     "upper": lambda s: s.upper(),  # A  B  C
@@ -422,8 +423,8 @@ def add_panel_labels(
         fig: matplotlib Figure.
         axes: axes to label; default auto-detects all grid subplots.
         labels: custom label list; default generates from style.
-        style: 'nature'|'science'(a b c) | 'ieee'|'paren'((a)(b)(c)) |
-            'upper'(A B C) | 'upper_paren'((A)(B)(C)).
+        style: 'general'|'nature'(a b c) | 'ieee'|'paren'((a)(b)(c)) |
+            'science'|'upper'(A B C) | 'upper_paren'((A)(B)(C)).
         fontsize: label font size; default rcParams['axes.labelsize'].
         fontweight: default 'bold'.
         x_offset_pt: horizontal offset (points), negative = left of subplot.

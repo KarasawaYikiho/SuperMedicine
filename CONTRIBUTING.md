@@ -11,7 +11,23 @@ python -m pip install -e ".[dev]"
 python -m pytest tests/test_docs_contract.py tests/test_repository_policy.py
 ```
 
-For terminal work, install Bun and run `npm ci` in the checkout. Confirm the pinned runtime with `npm run opentui:smoke`.
+For the compatibility terminal, use Node.js 26.4.0 or newer and Bun 1.3.14 or newer. CI uses Node.js 26 and Bun 1.5.0. Run these checks from the checkout.
+
+```sh
+npm ci --ignore-scripts --no-audit --no-fund
+python scripts/ci/check_opentui_dependencies.py
+npm run opentui:smoke
+npm run opentui:test:all
+python -m core.tui.opentui_runtime --interaction-matrix
+```
+
+## Updating dependencies
+
+Keep `requirements.txt` aligned with the default Python dependencies in `pyproject.toml`. Retain the same Web constraints in the `web` and `dev` extras and check resolution on Python 3.10 through 3.13. For Actions, verify each release tag against its upstream commit and pin that full SHA in every workflow.
+
+For an OpenTUI update, regenerate the npm lock with lifecycle scripts disabled. Check every platform tarball against the lock's integrity value, including the two Linux musl packages. Compare all upstream license, attribution and source files with `core/tui/notices/` and the inventory in `scripts/ci/check_opentui_dependencies.py`. Preserve their original text. Update the Python bridge metadata, user guides and [third-party notices](THIRD_PARTY_NOTICES.md) together. Run `python -m pytest tests/test_dependency_contract.py` and repeat the terminal checks above.
+
+Before redistributing any native OpenTUI library, verify how recipients will obtain the corresponding source and relink a modified FFmpeg under the applicable LGPL terms. Record the exact sources, build scripts and relinking materials for that release. The automated notice check only compares files. It cannot confirm fulfillment of those distribution obligations.
 
 ## Choose the right layer
 

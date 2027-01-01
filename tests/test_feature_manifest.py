@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import argparse
 import json
 from pathlib import Path
 from typing import Any
@@ -27,6 +28,57 @@ def test_feature_manifest_preserves_unique_baseline_capabilities() -> None:
         for record in records
     )
     assert all("contract_test" not in record for record in records)
+    assert all(record["expected_result"].strip() and record["entrypoint"].strip() for record in records)
+
+
+def test_declared_cli_paths_match_every_parser_branch_and_alias():
+    from cli.parser import _build_parser
+
+    def paths(parser, prefix):
+        for action in parser._actions:
+            if isinstance(action, argparse._SubParsersAction):
+                for name, child in action.choices.items():
+                    command = f"{prefix} {name}"
+                    yield command
+                    yield from paths(child, command)
+
+    parser, _ = _build_parser()
+    declared = {
+        command
+        for row in _manifest()["features"] if row["feature_id"].startswith("cli:")
+        for command in row["entrypoint"].split(" | ")
+    }
+    assert declared == set(paths(parser, parser.prog))
+
+
+def test_plugin_inventory_matches_discovered_actions():
+    from core.plugin_registry import PluginRegistry
+
+    registry = PluginRegistry(REPOSITORY_ROOT / "plugins", allow_package_fallback=False)
+    provided = [
+        action["id"] for plugin in registry.discover() for action in plugin.provides
+        if not action["id"].startswith("workspace.tool.")
+    ]
+    assert registry.diagnostics() == []
+    assert len(provided) == len(set(provided))
+    assert {f"plugin_provide:{name}" for name in provided} == {
+        row["feature_id"] for row in _manifest()["features"] if row["category"] == "plugin_provide"
+    }
+
+
+def test_adapter_and_database_contracts_are_available(tmp_path):
+    from adapters import list_adapter_registrations
+    from core.database.store import Database
+
+    contracts = {row["feature_id"] for row in _manifest()["features"]}
+    assert {f"adapter:{row['platform']}" for row in list_adapter_registrations(include_optional=True)} == {
+        name for name in contracts if name.startswith("adapter:")
+    }
+    with Database(tmp_path / "research.db") as db:
+        tables = db.fetchall("SELECT name FROM sqlite_master WHERE type = 'table'")
+    assert {name for name in contracts if name.startswith("database_table:")} <= {
+        f"database_table:{table['name']}" for table in tables
+    }
 
 
 def test_feature_manifest_preserves_mandatory_and_optional_runtime_contracts() -> None:

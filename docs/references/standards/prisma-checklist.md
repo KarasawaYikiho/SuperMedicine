@@ -2,7 +2,7 @@
 
 Trace records from the original search to the set included in each synthesis. Reconcile exclusions and separate review limitations from gaps in the evidence.
 
-**Working copy.** Record the page or table for each local ID, or explain why it does not apply. These groupings reflect the project's reference notes, not a replacement for the original publication. Coverage is not a measure of evidence quality, clinical validity or regulatory compliance. Keep identifying data and private records out of review notes.
+For each local ID, record the page or table or explain why the item does not apply. Check the full guideline for the original wording. Omit identifying details and private records from review notes.
 
 ## Title, abstract and rationale
 

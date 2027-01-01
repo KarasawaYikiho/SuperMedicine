@@ -498,7 +498,8 @@ def test_release_docs_describe_ci_artifact_layout_and_install_py_roles():
     assert "with no flags" in combined
     assert "Advanced automation / CI" in combined
     assert "staged release payload" in combined
-    assert "@opentui/core@0.4.3" in combined
+    runtime = json.loads((REPO_ROOT / "package.json").read_text(encoding="utf-8"))
+    assert f"@opentui/core@{runtime['dependencies']['@opentui/core']}" in combined
     assert "npm ci" in combined
     assert "npm run opentui:smoke" in combined
     assert "Bun" in combined
@@ -533,7 +534,10 @@ def test_version_contract_is_single_source_consistent_across_release_surfaces(re
 
     assert pyproject["project"]["version"] == PACKAGE_VERSION
     assert __version__ == PACKAGE_VERSION
-    assert PUBLIC_VERSION == f"Beta{API_VERSION}"
+    assert API_VERSION == PACKAGE_VERSION.removesuffix("b0")
+    assert PUBLIC_VERSION == ("Beta" if PACKAGE_VERSION.endswith("b0") else "v") + API_VERSION
+    if not PACKAGE_VERSION.endswith("b0"):
+        assert "Development Status :: 5 - Production/Stable" in pyproject["project"]["classifiers"]
     assert install_manifest["version"] == PACKAGE_VERSION
     assert opencode_plugin["version"] == PACKAGE_VERSION
     assert PUBLIC_VERSION in changelog
@@ -546,7 +550,19 @@ def test_release_metadata_uses_spdx_license_contract(read_pyproject):
     project = read_pyproject["project"]
     build_requirements = read_pyproject["build-system"]["requires"]
 
-    assert project["license"] == "MIT"
+    assert project["license"] == "LicenseRef-MITNC-1.0"
+    license_text = (REPO_ROOT / "LICENSE").read_text(encoding="utf-8")
+    assert f"SPDX-License-Identifier: {project['license']}" in license_text
+    assert "Copyright (c) 2026 SuperMedicine contributors" in license_text
+    assert "2. NO CLAUDE EXCLUSION AND RESERVATION OF RIGHTS." in license_text
+    plugin = json.loads((REPO_ROOT / "adapters/opencode/plugin.json").read_bytes())
+    assert plugin["license"] == project["license"]
+    for name in ("package.json", "package-lock.json"):
+        data = json.loads((REPO_ROOT / name).read_bytes())
+        root = data["packages"][""] if "packages" in data else data
+        assert root["license"] == "SEE LICENSE IN LICENSE"
+    cargo = (REPO_ROOT / "Cargo.toml").read_text(encoding="utf-8")
+    assert 'license-file = "LICENSE"' in cargo and not re.search(r"^license\s*=", cargo, re.M)
     assert project["license-files"] == ["LICENSE"]
     assert not any(
         classifier.startswith("License ::")
@@ -587,8 +603,9 @@ def test_opentui_release_runtime_dependency_and_notice_are_packaged():
     readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
     install = (REPO_ROOT / "docs" / "guides" / "INSTALL.md").read_text(encoding="utf-8")
 
-    assert package_json["dependencies"]["@opentui/core"] == "0.4.3"
-    assert package_lock["packages"]["node_modules/@opentui/core"]["version"] == "0.4.3"
+    version = package_json["dependencies"]["@opentui/core"]
+    assert package_lock["packages"]["node_modules/@opentui/core"]["version"] == version
+    assert f"`@opentui/core` {version}" in notice
     assert (REPO_ROOT / "core" / "tui" / "opentui_runtime.mjs").is_file()
     assert (REPO_ROOT / "core" / "tui" / "opentui_runtime.py").is_file()
     assert '"tui/opentui/*.ts"' in pyproject
@@ -648,8 +665,8 @@ def test_dev_extra_runs_web_api_tests_in_release_gate(read_pyproject):
     dev_dependencies = read_pyproject["project"]["optional-dependencies"]["dev"]
 
     assert any(dep.startswith("fastapi") for dep in dev_dependencies)
-    assert any(dep.startswith("httpx>=0.28.1,<1") for dep in dev_dependencies)
-    assert not any(dep.startswith("httpx2") for dep in dev_dependencies)
+    assert "httpx2>=2,<3" in dev_dependencies
+    assert not any(re.match(r"httpx(?:[<=>!~;\[]|$)", dep) for dep in dev_dependencies)
     assert any(dep.startswith("uvicorn") for dep in dev_dependencies)
 
 
@@ -666,28 +683,10 @@ def test_release_verification_scripts_use_runner_temp_for_pytest_temp_exhaustion
         assert "-p no:cacheprovider" in invocation
 
 
-def test_beta042_short_term_plan_records_deferred_gaps_with_tracking_owner():
+def test_release_excludes_local_planning_archives():
     """Archived release planning notes are local-only cleanup artifacts."""
 
     from scripts.maintainers.repository_files import repository_files
 
     tracked = repository_files(REPO_ROOT)
     assert not any(path.startswith("docs/archive/") for path in tracked)
-    return
-
-    plan = (REPO_ROOT / "docs" / "archive" / "Beta0.4.2ShortTermPlan.md").read_text(
-        encoding="utf-8"
-    )
-
-    required_markers = [
-        "## Step 5 minimal validation coverage and deferred gaps",
-        "Covered before Beta0.4.2 release gate",
-        "Deferred beyond Beta0.4.2 short-term release",
-        "延期原因",
-        "后续追踪方式",
-        "manual release proofreading checklist",
-        "full cross-platform frozen-executable matrix",
-    ]
-    normalized_plan = plan.lower()
-    for marker in required_markers:
-        assert marker.lower() in normalized_plan

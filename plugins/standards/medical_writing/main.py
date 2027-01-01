@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any, overload
 
 from plugins.base_plugin import plugin_result
-from plugins.standards.medical_citation.utils import CitationSource
+from plugins.standards.medical_citation.utils import CitationSource, valid_confidence
 
 from .checklist_base import HUMAN_REVIEW_MESSAGE, MedicalClaim
 from .checklists import get_consort_checklist, get_strobe_checklist
@@ -14,11 +14,7 @@ from .stard import STARDChecklist
 
 
 PLUGIN_NAME = "medical-writing"
-MEDICAL_BOUNDARY = (
-    "Medical writing output is for drafting and reporting-quality review only; "
-    "it is not clinical advice and requires human expert review before research, "
-    "regulatory, or clinical use."
-)
+MEDICAL_BOUNDARY = "Coverage reflects keyword matches in the submitted text."
 
 ACTION_CONTRACTS: dict[str, dict[str, Any]] = {
     "standard.consort": {
@@ -199,8 +195,8 @@ def _claims_from_params(value: Any) -> list[MedicalClaim] | None:
         if source_id is not None and not isinstance(source_id, str):
             raise ValueError("claim source_id must be a string when provided")
         confidence = item.get("confidence")
-        if confidence is not None and not isinstance(confidence, (int, float)):
-            raise ValueError("claim confidence must be numeric when provided")
+        if confidence is not None and not valid_confidence(confidence):
+            raise ValueError("claim confidence must be a number from 0 to 1")
         claims.append(
             MedicalClaim(
                 text=text,
@@ -242,11 +238,17 @@ def _sources_from_params(value: Any) -> dict[str, CitationSource] | None:
 
     sources: dict[str, CitationSource] = {}
     for key, item in value.items():
-        source_id = str(key)
+        if not isinstance(key, str) or not key.strip():
+            raise ValueError("source_id must be a non-empty string")
+        source_id = key
         if isinstance(item, CitationSource):
+            if item.source_id != source_id or not valid_confidence(item.confidence):
+                raise ValueError("source_id or source confidence is invalid")
             sources[source_id] = item
             continue
         if isinstance(item, str):
+            if not item.strip():
+                raise ValueError("source reference must be a non-empty string")
             sources[source_id] = CitationSource(source_id=source_id, reference=item)
             continue
         if not isinstance(item, dict):
@@ -260,8 +262,8 @@ def _sources_from_params(value: Any) -> dict[str, CitationSource] | None:
         if not isinstance(reference, str) or not reference.strip():
             raise ValueError("source reference must be a non-empty string")
         confidence = item.get("confidence", 1.0)
-        if not isinstance(confidence, (int, float)):
-            raise ValueError("source confidence must be numeric when provided")
+        if not valid_confidence(confidence):
+            raise ValueError("source confidence must be a number from 0 to 1")
         valid = item.get("valid", True)
         if not isinstance(valid, bool):
             raise ValueError("source valid must be boolean when provided")

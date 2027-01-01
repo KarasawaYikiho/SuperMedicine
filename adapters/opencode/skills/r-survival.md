@@ -19,4 +19,6 @@ assert result["status"] == "success" and result["output"]["time_points"]
 
 Distinguish the Python implementation from the optional R backend. Request `"backend": "r"` only with R 4.3+, `survival` and rpy2 (the `r` extra). Report `plugin_unavailable` when dependencies are absent; do not relabel a Python result as an R fit.
 
-These interfaces are exploratory, not clinical decision tools. Human review is required. Use only configured OpenAI-compatible, Anthropic-compatible or OpenRouter metadata; show secrets as `<redacted>`. Without a runtime bridge, report degraded dispatch.
+Check censoring and risk sets against the original follow-up records.
+
+Use configured OpenAI-compatible, Anthropic-compatible or OpenRouter settings. Mask secrets as `<redacted>`. If the runtime bridge is missing, report that dispatch is unavailable.

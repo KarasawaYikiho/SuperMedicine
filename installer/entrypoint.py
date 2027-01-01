@@ -16,7 +16,8 @@ import getpass
 import importlib.util
 import logging
 import os
-from contextlib import suppress
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, suppress
 import sys
 import tempfile
 from dataclasses import dataclass, field
@@ -40,6 +41,7 @@ from installer.component_installer import (
     ComponentError,
     InstallService,
     checked_target,
+    copy_install_files,
     get_component_files,
     manifest_for_root,
 )
@@ -157,7 +159,7 @@ def _deep_merge_missing(
 def _load_config(config_file: Path) -> dict[str, Any]:
     if not config_file.exists():
         return cast(dict[str, Any], yaml.safe_load(_default_config_text()) or {})
-    loaded = yaml.safe_load(config_file.read_text(encoding="utf-8")) or {}
+    loaded = yaml.safe_load(config_file.read_text(encoding="utf-8"))
     if not isinstance(loaded, dict):
         raise ValueError("现有 config.yaml 格式无效，拒绝覆盖。")
     defaults = cast(dict[str, Any], yaml.safe_load(_default_config_text()) or {})
@@ -248,7 +250,7 @@ def _validate_install_llm_config(
     parsed = urlparse(config.base_url)
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         raise ValueError(
-            f"LLM Provider base_url 必须是有效的 http(s) URL；provider={provider} base_url={base_url}"
+            "LLM Provider base_url 必须是有效的 http(s) URL。"
         )
 
 
@@ -353,6 +355,31 @@ def _record_artifact_value(value: Any, project_dir: Path) -> str | None:
     return _safe_relative_string(path, project_dir)
 
 
+def _read_install_record(root: Path) -> dict[str, Any]:
+    path = checked_target(root, INSTALL_RECORD_RELATIVE)
+    if not path.exists():
+        return {}
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (UnicodeError, json.JSONDecodeError) as exc:
+        raise ComponentError("安装记录已损坏，未覆盖现有文件。") from exc
+    if (not isinstance(record, dict) or record.get("name") != INSTALL_RECORD_NAME
+            or record.get("install_dir", str(root)) != str(root)):
+        raise ComponentError("安装记录无效，未覆盖现有文件。")
+    return record
+
+
+def _owned_files(record: dict[str, Any], root: Path) -> set[str]:
+    artifacts = record.get("artifacts")
+    legacy = artifacts.get("payload_files", []) if (
+        isinstance(artifacts, dict) and record.get("install_dir") == str(root)
+    ) else []
+    files = record.get("payload_files", legacy)
+    if not isinstance(files, list) or any(not isinstance(name, str) for name in files):
+        raise ComponentError("安装文件清单无效，未覆盖现有文件。")
+    return set(files)
+
+
 def write_install_record(
     project_dir: Path,
     *,
@@ -363,14 +390,7 @@ def write_install_record(
 
     project_dir = Path(project_dir).expanduser().resolve()
     record_path = checked_target(project_dir, INSTALL_RECORD_RELATIVE)
-    previous: dict[str, Any] = {}
-    if record_path.is_file():
-        try:
-            loaded = json.loads(record_path.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                previous = loaded
-        except json.JSONDecodeError:
-            previous = {}
+    previous = _read_install_record(project_dir)
     now = _utc_now_iso()
     record: dict[str, Any] = {
         "schema_version": INSTALL_RECORD_SCHEMA_VERSION,
@@ -524,22 +544,9 @@ def install_selected_payload(
 ) -> dict[str, Any]:
     """One source/GUI install path. Only refresh files we previously copied."""
     root = Path(destination).expanduser().resolve()
-    record_path = checked_target(root, INSTALL_RECORD_RELATIVE)
-    previous: dict[str, Any] = {}
-    if record_path.exists():
-        record = json.loads(record_path.read_text(encoding="utf-8"))
-        if (
-            not isinstance(record, dict)
-            or record.get("name") != INSTALL_RECORD_NAME
-            or record.get("install_dir", str(root)) != str(root)
-        ):
-            raise ComponentError("安装记录无效，未覆盖现有文件。")
-        previous = record
+    previous = _read_install_record(root)
     artifacts = previous.get("artifacts", {})
-    recorded = previous.get("payload_files", artifacts.get("payload_files", []) if (
-        isinstance(artifacts, dict) and previous.get("install_dir") == str(root)
-    ) else [])
-    owned = {name for name in recorded if isinstance(name, str)} if isinstance(recorded, list) else set()
+    owned = _owned_files(previous, root)
     if (
         not owned
         and "payload_files" not in previous
@@ -694,9 +701,8 @@ def write_llm_config(
     )
     _write_config(config_file, config)
     logger.info(
-        "LLM 配置已写入: provider=%s base_url=%s model=%s api_key=%s",
+        "LLM 配置已写入: provider=%s model=%s api_key=%s",
         normalized_provider,
-        base_url or config["llm"]["providers"][normalized_provider].get("base_url", ""),
         model or config["llm"]["providers"][normalized_provider].get("model", ""),
         _redact(api_key),
     )
@@ -726,10 +732,9 @@ def init_config(
 ) -> None:
     """Initialize standalone SuperMedicine project configuration only."""
     logger.info(
-        "Install stage=init-start project_dir=%s provider=%s base_url=%s model=%s api_key=%s",
+        "Install stage=init-start project_dir=%s provider=%s model=%s api_key=%s",
         project_dir,
         provider or "",
-        base_url or "",
         model or "",
         _redact(api_key),
     )
@@ -833,28 +838,6 @@ def _log_payload_release_result(result: dict[str, Any]) -> None:
         )
 
 
-def _load_release_exe_to_desktop() -> Any:
-    """Lazily load Exe release support only when explicitly requested."""
-
-    entrypoint_dir = _release_entrypoint_dir()
-    installer_dir = entrypoint_dir / "installer"
-    release_module = installer_dir / "exe_release.py"
-    if not installer_dir.is_dir() or not release_module.is_file():
-        raise ValueError("安装包不完整: 缺少 installer/exe_release.py。")
-
-    try:
-        return _load_release_function_from_path(
-            release_module, "release_exe_to_desktop"
-        )
-    except ModuleNotFoundError as exc:
-        missing_module = exc.name or "installer.exe_release"
-        raise SystemExit(
-            "error: 桌面 Exe 释放功能不可用: release package is incomplete "
-            f"(missing Python module: {missing_module}). "
-            "请重新下载完整发布包，或从包含 installer/ 目录的完整源码/发布目录运行。"
-        ) from None
-
-
 def _load_release_payload_to_directory() -> Any:
     """Lazily load shared release payload extraction support."""
 
@@ -916,43 +899,77 @@ def _load_release_function_from_path(release_module: Path, function_name: str) -
     return getattr(module, function_name)
 
 
-def _release_exe_from_args(
-    args: argparse.Namespace, *, gui: bool = False
-) -> dict[str, Any]:
-    """Release the requested Exe and convert copy failures into CLI errors."""
+def _desktop_plan(
+    args: argparse.Namespace, project: Path, desktop: Path,
+) -> tuple[list[tuple[Path, Path]], set[str] | None]:
+    """Check every requested target before changing the old installation."""
+    from installer.exe_release import normalize_target_filename
 
-    source = args.release_gui_exe if gui else args.release_exe
-    target_filename = "SuperMedicineGUI.exe" if gui else args.exe_target_name
+    if desktop.exists() and not desktop.is_dir():
+        raise ComponentError(f"桌面路径不是目录: {desktop}")
+    # A desktop-only preview has no ownership changes and may be run from
+    # outside the destination project, including a relocated checkout.
+    record = {} if args.exe_dry_run else _read_install_record(project)
+    previous = record.get("artifacts")
+    legacy = previous.get("binaries", []) if isinstance(previous, dict) else []
+    binaries = record.get("binaries", legacy)
+    if not isinstance(binaries, list) or any(not isinstance(item, str) for item in binaries):
+        raise ComponentError("桌面安装记录无效。")
+    owned: set[str] | None = None if args.exe_overwrite else set()
+    files: list[tuple[Path, Path]] = []
+    recorded = {project / item for item in binaries} if record.get("install_dir") == str(project) else set()
+    for source, name in ((args.release_exe, args.exe_target_name),
+                         (args.release_gui_exe, "SuperMedicineGUI.exe")):
+        if not source:
+            continue
+        relative = Path(normalize_target_filename(name, source))
+        target = checked_target(desktop, relative)
+        if target == source or (target.exists() and not target.is_file()):
+            raise ComponentError(f"无效的桌面目标: {target}")
+        if owned is not None:
+            if args.if_installed == "update" and target in recorded:
+                owned.add(relative.as_posix())
+            elif target.exists() and not args.exe_dry_run:
+                raise ComponentError(f"桌面文件未授权覆盖: {target}。请检查 --exe-overwrite。")
+        files.append((source, relative))
+    return files, owned
+
+
+@contextmanager
+def _restore_metadata_on_failure(paths: list[Path]) -> Iterator[None]:
+    """Retain only installer metadata in memory until both inventories commit."""
+    before = {p: p.read_bytes() if p.is_file() else None for p in paths}
     try:
-        release_exe_to_desktop = _load_release_exe_to_desktop()
-        result = release_exe_to_desktop(
-            exe_path=source,
-            desktop_dir=args.desktop_dir,
-            target_filename=target_filename,
-            overwrite=args.exe_overwrite,
-            dry_run=args.exe_dry_run,
-        )
-    except SystemExit:
+        yield
+    except BaseException:
+        for path, data in before.items():
+            try:
+                if data is None:
+                    path.unlink(missing_ok=True)
+                elif not path.is_file() or path.read_bytes() != data:
+                    _atomic_write(path, data)
+            except OSError:
+                logger.exception("无法恢复安装元数据: %s", path)
         raise
-    except Exception as exc:
-        logger.error("桌面 Exe 释放失败: %s", redact_sensitive(str(exc)))
-        raise SystemExit(
-            f"error: 桌面 Exe 释放失败: {redact_sensitive(str(exc))}"
-        ) from exc
-    _log_exe_release_result(result)
-    return result
 
 
-def _extract_release_from_args(args: argparse.Namespace) -> dict[str, Any]:
+def _extract_release_from_args(
+    args: argparse.Namespace, register: Callable[[dict[str, Any]], None],
+) -> dict[str, Any]:
     """Extract bundled/unified release payload and convert failures into CLI errors."""
 
     try:
+        destination = args.extract_release_to.expanduser().resolve()
+        previous = _read_install_record(destination)
+
         release_payload_to_directory = _load_release_payload_to_directory()
         result = release_payload_to_directory(
             target_dir=args.extract_release_to,
             source_root=args.release_payload_root,
             overwrite=args.extract_overwrite,
             dry_run=args.exe_dry_run,
+            owned=_owned_files(previous, destination) if args.if_installed == "update" else None,
+            on_copied=register,
         )
     except SystemExit:
         raise
@@ -977,27 +994,29 @@ def _resolve_project_dir(args: argparse.Namespace) -> Path:
     return Path.cwd()
 
 
-def _align_release_exe_with_extracted_payload(
-    args: argparse.Namespace, *, gui: bool = False
-) -> None:
-    """Prefer the freshly extracted application Exe for combined installs."""
+def _check_release_inputs(args: argparse.Namespace) -> None:
+    """Resolve both executables and the staged payload before an uninstall."""
+    from installer.exe_release import resolve_exe_path, validate_release_payload_root
 
-    attribute = "release_gui_exe" if gui else "release_exe"
-    if not getattr(args, attribute, None) or not getattr(args, "extract_release_to", None):
-        return
-    release_exe = Path(getattr(args, attribute))
-    if release_exe.is_absolute() or release_exe.exists():
-        return
-    extracted_candidate = Path(args.extract_release_to).expanduser() / release_exe
-    if extracted_candidate.exists():
-        setattr(args, attribute, extracted_candidate)
-        return
-    if gui:
-        root_candidate = (
-            Path(args.extract_release_to).expanduser() / "SuperMedicineGUI.exe"
-        )
-        if root_candidate.exists():
-            setattr(args, attribute, root_candidate)
+    try:
+        source = None
+        if args.extract_release_to:
+            source = validate_release_payload_root(args.release_payload_root)
+            destination = args.extract_release_to.expanduser().resolve()
+            if destination.is_relative_to(source) or source.is_relative_to(destination):
+                raise ValueError("请将程序安装到与源文件分开的目录。")
+            _read_install_record(destination)
+        for key in ("release_exe", "release_gui_exe"):
+            requested = getattr(args, key)
+            if not requested:
+                continue
+            if source is not None and not requested.is_absolute():
+                if key == "release_gui_exe" and requested == Path("dist/SuperMedicineGUI.exe"):
+                    requested = Path("SuperMedicineGUI.exe")
+                requested = source / requested
+            setattr(args, key, resolve_exe_path(requested).resolve())
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"error: {redact_sensitive(str(exc))}") from exc
 
 
 def _resolve_desktop_collision_args(
@@ -1011,11 +1030,16 @@ def _resolve_desktop_collision_args(
     desktop_dir = getattr(args, "desktop_dir", None)
     if desktop_dir is None:
         desktop_dir = Path.home() / "Desktop"
-    target_name = (
-        "SuperMedicineGUI.exe"
-        if getattr(args, "release_gui_exe", None)
-        else getattr(args, "exe_target_name", None)
-    )
+    from installer.exe_release import normalize_target_filename
+
+    target_name = "SuperMedicineGUI.exe"
+    if args.release_exe:
+        target_name = normalize_target_filename(args.exe_target_name, args.release_exe)
+        if args.release_gui_exe:
+            if target_name.casefold() == "supermedicinegui.exe":
+                raise SystemExit("error: 两个桌面程序不能使用相同的文件名。")
+            if (Path(desktop_dir).expanduser() / "SuperMedicineGUI.exe").exists():
+                target_name = "SuperMedicineGUI.exe"
     return Path(desktop_dir).expanduser(), target_name
 
 
@@ -1035,7 +1059,7 @@ def _uninstall_existing_install(
         preserve_user_data=preserve_user_data,
     )
     if str(result.get("status", "")).startswith("removed-with-residuals"):
-        logger.warning("旧版本卸载存在残留，请查看上方 repair_suggestions。")
+        raise SystemExit("旧版本卸载存在残留，已停止安装，请检查占用中的文件。")
     elif result.get("status") not in {"removed", "dry-run"}:
         raise SystemExit(f"error: 卸载旧版本未完成: {result.get('status')}")
     return result
@@ -1054,7 +1078,7 @@ def _refresh_existing_project_config(project_dir: Path) -> None:
 
 
 def _enforce_existing_install_policy(
-    args: argparse.Namespace, detection: ExistingInstallDetection
+    args: argparse.Namespace, detection: ExistingInstallDetection, *, preflight: bool = False
 ) -> str:
     if not detection.installed:
         return "ignore"
@@ -1071,6 +1095,9 @@ def _enforce_existing_install_policy(
     if action == "ignore":
         return action
     if action == "uninstall":
+        if not any(item.kind in {"config", "install-record"} for item in detection.evidence):
+            raise SystemExit("error: 桌面或文件名冲突不能作为卸载项目的依据。")
+        _read_install_record(detection.project_dir)
         if getattr(args, "preserve_user_data", False) == getattr(
             args, "remove_user_data", False
         ):
@@ -1081,6 +1108,8 @@ def _enforce_existing_install_policy(
             raise SystemExit(
                 "error: --remove-user-data 会删除全部工作区和本地数据，需要额外传入 --yes 确认"
             )
+        if preflight:
+            return action
         _uninstall_existing_install(
             detection.project_dir,
             preserve_user_data=bool(args.preserve_user_data),
@@ -1089,7 +1118,6 @@ def _enforce_existing_install_policy(
         return action
     if action == "update":
         args.extract_overwrite = True
-        args.exe_overwrite = True
         return action
     raise SystemExit(f"error: unknown --if-installed action: {action}")
 
@@ -1135,7 +1163,7 @@ def _build_parser() -> argparse.ArgumentParser:
             "  python install_entry.py --init --interactive\n"
             "  统一安装示例:\n"
             "  python install_entry.py --unified-install --release-exe dist/SuperMedicine.exe --provider openai --base-url https://api.openai.com/v1 --model gpt-4o-mini\n"
-            "  SuperMedicineInstaller.exe --extract-release-to C:\\SuperMedicine --init --project-dir C:\\SuperMedicine ...\n\n"
+            "  python install.py --extract-release-to C:\\SuperMedicine --init --project-dir C:\\SuperMedicine ...\n\n"
             "说明:\n"
             "  --init 默认只初始化配置；只有显式 --release-exe 才复制桌面 Exe。\n"
             "  --release-exe 默认查找 dist/SuperMedicine.exe，并兼容 Dist/SuperMedicine.exe 或根目录 SuperMedicine.exe。\n"
@@ -1191,7 +1219,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--exe-target-name", help="桌面 Exe 文件名；默认使用源文件名并规范为 .exe"
     )
     parser.add_argument(
-        "--exe-overwrite", action="store_true", help="覆盖已存在的桌面 Exe；默认跳过"
+        "--exe-overwrite", action="store_true", help="允许替换未登记的同名桌面 Exe，默认遇到冲突停止"
     )
     parser.add_argument(
         "--exe-dry-run",
@@ -1266,34 +1294,23 @@ def _run_scripted_installer(
         logger.info("Detected platform: %s", detect_platform())
         return
     scripted_project_dir = _resolve_project_dir(args)
+    payload_dir = args.extract_release_to.expanduser().resolve() if args.extract_release_to else None
+    if payload_dir and payload_dir != scripted_project_dir and args.if_installed == "uninstall":
+        parser.error("分离的配置和程序目录不能共用 --if-installed uninstall，请分别处理。")
     desktop_dir, exe_target_name = _resolve_desktop_collision_args(args)
     detection = detect_existing_install(
         scripted_project_dir,
         desktop_dir=desktop_dir,
         exe_target_name=exe_target_name,
         include_project=bool(run_init or args.extract_release_to),
-        include_payload=bool(args.extract_release_to),
+        include_payload=payload_dir == scripted_project_dir,
     )
-    install_policy_action = "ignore"
-    if run_init or args.extract_release_to or args.release_exe or args.release_gui_exe:
-        install_policy_action = _enforce_existing_install_policy(args, detection)
-    payload_result: dict[str, Any] | None = None
-    exe_result: dict[str, Any] | None = None
-    gui_exe_result: dict[str, Any] | None = None
-    if args.extract_release_to:
-        payload_result = _extract_release_from_args(args)
-        _align_release_exe_with_extracted_payload(args)
-        _align_release_exe_with_extracted_payload(args, gui=True)
-        if not run_init and not args.release_exe and not args.release_gui_exe:
-            if payload_result.get("status") == "copied":
-                write_install_record(
-                    scripted_project_dir,
-                    artifacts=_install_record_artifacts_from_results(
-                        payload_result=payload_result
-                    ),
-                    mode="update" if install_policy_action == "update" else "init",
-                )
-            return
+    if payload_dir and payload_dir != scripted_project_dir:
+        payload_detection = detect_existing_install(payload_dir)
+        if payload_detection.installed:
+            detection = payload_detection
+    # Resolve prompts and check replacement inputs before removing any files.
+    install_policy_action = _enforce_existing_install_policy(args, detection, preflight=True)
     if run_init:
         imported_config = (
             _load_llm_config_file(args.llm_config) if args.llm_config else {}
@@ -1322,53 +1339,87 @@ def _run_scripted_installer(
             base_url = cast(str | None, prompted_config.get("base_url"))
             model = cast(str | None, prompted_config.get("model"))
             api_key = cast(str | None, prompted_config.get("api_key"))
-        if (
-            install_policy_action == "update"
-            and (scripted_project_dir / CONFIG_RELATIVE).is_file()
-        ):
-            _refresh_existing_project_config(scripted_project_dir)
-        else:
-            init_config(
-                scripted_project_dir,
-                provider=normalized_provider,
-                base_url=base_url,
-                api_key=api_key,
-                model=model,
+        if not (args.if_installed == "update" and (scripted_project_dir / CONFIG_RELATIVE).is_file()):
+            _require_complete_llm_config(
+                provider=normalized_provider, base_url=base_url, api_key=api_key, model=model,
             )
-        logger.info(
-            "安装初始化结果: .supermedicine=%s",
-            scripted_project_dir / ".supermedicine",
-        )
-        if args.release_exe:
-            exe_result = _release_exe_from_args(args)
-        if args.release_gui_exe:
-            gui_exe_result = _release_exe_from_args(args, gui=True)
-        write_install_record(
-            scripted_project_dir,
-            artifacts=_install_record_artifacts_from_results(
-                payload_result=payload_result,
-                exe_result=exe_result,
-                gui_exe_result=gui_exe_result,
-            ),
-            mode="update" if install_policy_action == "update" else "init",
-        )
-        return
-    if args.release_exe or args.release_gui_exe:
-        if args.release_exe:
-            exe_result = _release_exe_from_args(args)
-        if args.release_gui_exe:
-            gui_exe_result = _release_exe_from_args(args, gui=True)
-        results = [result for result in (exe_result, gui_exe_result) if result]
-        if any(result.get("status") == "copied" for result in [*results, payload_result] if result):
-            write_install_record(
-                scripted_project_dir,
-                artifacts=_install_record_artifacts_from_results(
-                    payload_result=payload_result, exe_result=exe_result, gui_exe_result=gui_exe_result
-                ),
-                mode="update" if install_policy_action == "update" else "init",
+    if args.extract_release_to or args.release_exe or args.release_gui_exe:
+        _check_release_inputs(args)
+    desktop_files: list[tuple[Path, Path]] = []
+    owned: set[str] | None = None
+    if desktop_dir is not None:
+        desktop_dir = desktop_dir.resolve()
+        try:
+            desktop_files, owned = _desktop_plan(args, scripted_project_dir, desktop_dir)
+        except (OSError, ValueError) as exc:
+            raise SystemExit(f"error: {redact_sensitive(str(exc))}") from exc
+    if install_policy_action == "uninstall":
+        if any(src.is_relative_to(scripted_project_dir) for src, _ in desktop_files):
+            raise SystemExit("error: 请将安装源文件保存在待卸载目录之外。")
+        _enforce_existing_install_policy(args, detection)
+
+    def finish(payload: dict[str, Any] | None = None) -> None:
+        binaries = [
+            desktop_dir / rel for _, rel in desktop_files
+            if desktop_dir is not None and not args.exe_dry_run
+        ]
+        metadata: list[Path] = []
+        if run_init or binaries:
+            metadata.append(checked_target(scripted_project_dir, INSTALL_RECORD_RELATIVE))
+        if run_init:
+            metadata.extend(checked_target(scripted_project_dir, rel)
+                            for rel in (CONFIG_RELATIVE, DEFAULT_POLICY_RELATIVE_PATH))
+        if payload and payload_dir:
+            metadata.append(checked_target(payload_dir, INSTALL_RECORD_RELATIVE))
+        with _restore_metadata_on_failure(metadata):
+            if run_init:
+                if install_policy_action == "update" and (scripted_project_dir / CONFIG_RELATIVE).is_file():
+                    _refresh_existing_project_config(scripted_project_dir)
+                else:
+                    init_config(
+                        scripted_project_dir, provider=normalized_provider, base_url=base_url,
+                        api_key=api_key, model=model,
+                    )
+                logger.info("安装初始化结果: .supermedicine=%s", scripted_project_dir / ".supermedicine")
+            mode = "update" if install_policy_action == "update" else "init"
+            if payload and payload_dir and payload_dir != scripted_project_dir:
+                write_install_record(
+                    payload_dir, artifacts=_install_record_artifacts_from_results(payload_result=payload),
+                    mode=mode,
+                )
+                payload = None
+            if run_init or binaries or payload:
+                artifacts = _install_record_artifacts_from_results(payload_result=payload)
+                if binaries:
+                    artifacts["binaries"] = binaries
+                write_install_record(scripted_project_dir, artifacts=artifacts, mode=mode)
+
+    def install_payload(_result: dict[str, Any] | None = None) -> None:
+        if args.extract_release_to:
+            result = _extract_release_from_args(args, finish)
+            if result["status"] == "skipped":
+                raise SystemExit("error: 目标目录已有文件，未完成安装。")
+            if result["status"] == "copied":
+                return  # finish ran inside the payload rollback boundary.
+        finish()
+
+    if desktop_dir is not None:
+        # Keep both desktop backups until the payload and its records are durable.
+        try:
+            result = copy_install_files(
+                desktop_dir, desktop_files, {}, overwrite=True, dry_run=args.exe_dry_run,
+                owned=None if args.exe_dry_run else owned, on_copied=install_payload,
             )
-        return
-    parser.print_help()
+            if args.exe_dry_run:
+                install_payload()
+        except (OSError, ValueError) as exc:
+            raise SystemExit(f"error: 桌面 Exe 释放失败: {redact_sensitive(str(exc))}") from exc
+        for _, relative in desktop_files:
+            _log_exe_release_result({**result, "target_path": desktop_dir / relative})
+    elif args.extract_release_to or run_init:
+        install_payload()
+    else:
+        parser.print_help()
 
 
 def main(argv: list[str] | None = None) -> None:

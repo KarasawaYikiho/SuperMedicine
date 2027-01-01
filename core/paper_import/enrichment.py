@@ -82,7 +82,7 @@ class PaperEnricher:
     ) -> PaperEnrichmentResult:
         resource = self.provider.resource
         paper_id = metadata.id or "<unknown>"
-        if not confirmed:
+        if confirmed is not True:
             self.audit_logger.log(
                 agent_id=self.agent_id,
                 action=PAPER_ENRICH_ACTION,

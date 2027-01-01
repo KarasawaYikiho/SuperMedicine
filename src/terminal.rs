@@ -1,0 +1,1398 @@
+//! Native terminal client. Only the UI thread owns the terminal; cancellable
+//! work returns via a channel and never writes into the renderer directly.
+mod view;
+
+use crate::{
+    app::{App, Error, Result},
+    artifacts,
+    journal::NoteEdit,
+    library::{Library, Workspace},
+    research::AskOptions,
+    tools,
+};
+use crossterm::{
+    event::{
+        self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+        Event, KeyCode as Key, KeyEvent, KeyEventKind, KeyModifiers as Mod, MouseButton,
+        MouseEventKind,
+    },
+    execute,
+    terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
+};
+use ratatui::{Terminal, backend::CrosstermBackend};
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    io::{self, IsTerminal},
+    path::PathBuf,
+    sync::mpsc,
+    time::Duration,
+};
+use tokio::{runtime::Runtime, task::JoinHandle};
+
+const TOOLS: usize = 11;
+const MONITOR: usize = 12;
+const TEMPLATES: usize = 13;
+const SCOPED_INPUTS: [usize; 6] = [2, 3, 4, 5, TOOLS, TEMPLATES];
+const PAGES: [&str; 14] = [
+    "研究概览",
+    "工作区",
+    "论文库",
+    "检索原文",
+    "证据问答",
+    "研究笔记",
+    "问答记录",
+    "模型配置",
+    "运行日志",
+    "系统诊断",
+    "快捷键",
+    "内置工具",
+    "运行监控",
+    "复核模板",
+];
+const HELP: &str = concat!(
+    "Ctrl+K 打开页面搜索，输入关键词后按 Enter。\n",
+    "Tab 在导航和编辑框间移动，↑↓ 选择页面。数字 1–9 快速切换。\n",
+    "Enter 提交，Esc 取消或返回。PageUp / PageDown 滚动。\n",
+    "Ctrl+F 展开正文，Ctrl+C 退出。文献写入期间请等待完成。\n",
+    "粘贴会把换行与制表符转为空格。切换工作区时，草稿只在本次会话中保留。\n\n",
+    "按 2 返回工作区，在导航状态按 Delete，手动输入完整 ID 确认永久删除。\n",
+    "在内置工具页输入 +ID 启用工具，输入 ID 预检示例。\n",
+    "运行监控显示当前工作区的统计和状态。复核模板为只读。\n",
+    "在 Web 工作台的「实验」页填写和导出肿瘤研究记录。\n\n",
+    "文献在本机检索。问答需要可检索的文献和可用模型。\n",
+    "输入 YES 确认将本次问题和文献片段发送给远程服务。"
+);
+const HINTS: [&str; PAGES.len()] = [
+    "Enter 刷新概览",
+    "输入 ID 打开，+ID 名称 新建，导航时 Delete 删除当前工作区",
+    "输入文献路径导入，或 #编号 页码 查看原文",
+    "输入检索词，Enter 查看证据与页码",
+    "输入问题，Enter 提交，Esc 取消",
+    "标题 | 笔记内容",
+    "Enter 刷新最近记录",
+    "输入提供商名称进行切换",
+    "写入一条日志。不要输入密钥",
+    "Enter 重新检查",
+    "Esc 返回",
+    "+ID 启用，输入 ID 查看示例并预检",
+    "Enter 刷新运行监控",
+    "输入 #编号 查看本工作区模板",
+];
+#[derive(PartialEq, Eq)]
+enum Focus {
+    Nav,
+    Editor,
+    Palette,
+    Consent,
+}
+struct Task {
+    handle: JoinHandle<()>,
+    result: mpsc::Receiver<Result<String>>,
+    instance: Option<String>,
+    page: usize,
+}
+impl Drop for Task {
+    fn drop(&mut self) {
+        self.handle.abort();
+    }
+}
+struct Screen {
+    ws: Option<Workspace>,
+    page: usize,
+    focus: Focus,
+    drafts: [String; PAGES.len()],
+    // Some inputs belong to a specific workspace generation. Never persist
+    // drafts or let a newly created project inherit an old project's text.
+    parked: HashMap<String, [String; SCOPED_INPUTS.len()]>,
+    paper_ids: Vec<String>,
+    template_ids: Vec<String>,
+    previous_page: usize,
+    query: String,
+    cursor: usize,
+    scroll: u16,
+    max_scroll: u16,
+    wide: bool,
+    body: String,
+    notice: String,
+    task: Option<Task>,
+    quit_after_import: bool,
+    pending: Option<AskOptions>,
+    nav_width: u16,
+    nav_first: usize,
+    nav_rows: usize,
+    editor_y: u16,
+    editor_width: u16,
+}
+impl Screen {
+    fn new(ws: Option<Workspace>) -> Self {
+        Self {
+            ws,
+            page: 0,
+            focus: Focus::Nav,
+            drafts: Default::default(),
+            parked: HashMap::new(),
+            paper_ids: Vec::new(),
+            template_ids: Vec::new(),
+            previous_page: 0,
+            query: String::new(),
+            cursor: 0,
+            scroll: 0,
+            max_scroll: 0,
+            wide: false,
+            body: String::new(),
+            notice: String::new(),
+            task: None,
+            quit_after_import: false,
+            pending: None,
+            nav_width: 0,
+            nav_first: 0,
+            nav_rows: 0,
+            editor_y: 0,
+            editor_width: 0,
+        }
+    }
+    fn text(&self) -> &str {
+        if matches!(self.focus, Focus::Consent | Focus::Palette) {
+            &self.query
+        } else {
+            &self.drafts[self.page]
+        }
+    }
+    fn input(&mut self) -> &mut String {
+        if matches!(self.focus, Focus::Consent | Focus::Palette) {
+            &mut self.query
+        } else {
+            &mut self.drafts[self.page]
+        }
+    }
+    fn focus(&mut self, focus: Focus) {
+        self.focus = focus;
+        self.query.clear();
+        self.cursor = self.text().len();
+    }
+    fn insert(&mut self, text: &str) {
+        if text.len() > 16000 || text.chars().count() > 4000 {
+            self.notice = "单次最多输入 4000 字，原内容已保留。".into();
+            return;
+        }
+        let plain: String = text
+            .replace("\r\n", "\n")
+            .chars()
+            .map(|c| match c {
+                '\r' | '\n' | '\t' | '\u{2028}' | '\u{2029}' => ' ',
+                _ => c,
+            })
+            .collect();
+        if !plain.chars().all(view::printable) {
+            self.notice = "输入含控制字符，未插入。".into();
+            return;
+        }
+        if self.text().len() + plain.len() > 16000
+            || (self.page == 4
+                && self.focus == Focus::Editor
+                && self.text().chars().count() + plain.chars().count() > 4000)
+        {
+            self.notice = "内容过长，未插入，请缩短后重试。".into();
+            return;
+        }
+        self.notice.clear();
+        let i = self.cursor;
+        self.input().insert_str(i, &plain);
+        self.cursor = view::caret(self.text(), i + plain.len()).1;
+    }
+    fn edit(&mut self, key: Key) {
+        let (prev, at, next) = view::caret(self.text(), self.cursor);
+        self.cursor = match key {
+            Key::Left => prev,
+            Key::Right => next,
+            Key::Backspace | Key::Delete => {
+                let range = if key == Key::Backspace {
+                    prev..at
+                } else {
+                    at..next
+                };
+                let start = range.start;
+                self.input().replace_range(range, "");
+                self.notice.clear();
+                view::caret(self.text(), start).1
+            }
+            _ => at,
+        };
+    }
+    fn cancel(&mut self) {
+        self.task = None;
+        self.quit_after_import = false;
+        self.pending = None;
+        self.notice.clear();
+        self.focus(Focus::Nav);
+    }
+    fn select(&mut self, page: usize, app: &App) {
+        self.cancel();
+        if self.page != 10 {
+            self.previous_page = self.page;
+        }
+        self.page = page;
+        self.cursor = self.text().len();
+        self.scroll = 0;
+        self.refresh_page(app, false);
+    }
+    fn switch_workspace(&mut self, workspace: Workspace) {
+        self.cancel();
+        self.drafts[1].clear();
+        self.paper_ids.clear();
+        self.template_ids.clear();
+        if let Some(previous) = self.ws.take() {
+            let saved = SCOPED_INPUTS.map(|i| std::mem::take(&mut self.drafts[i]));
+            if saved.iter().any(|draft| !draft.is_empty()) {
+                self.parked.insert(previous.instance_id, saved);
+            }
+        }
+        let restored = self
+            .parked
+            .remove(&workspace.instance_id)
+            .unwrap_or_default();
+        for (i, text) in SCOPED_INPUTS.into_iter().zip(restored) {
+            self.drafts[i] = text;
+        }
+        self.ws = Some(workspace);
+        self.body.clear();
+        self.cursor = self.text().len();
+    }
+    fn workspace(&self) -> Result<&Workspace> {
+        self.ws
+            .as_ref()
+            .ok_or(Error::Invalid("请先在「工作区」中选择或创建项目。"))
+    }
+    fn scoped(&self, app: &App) -> Result<(Library, Workspace)> {
+        let ws = self.workspace()?;
+        let lib = app.library.for_workspace(&ws.id, &ws.instance_id);
+        let current = lib.workspace(&ws.id)?;
+        Ok((lib, current))
+    }
+    fn editable(&self) -> bool {
+        matches!(self.page, 1 | 7 | 8) || (SCOPED_INPUTS.contains(&self.page) && self.ws.is_some())
+    }
+    fn summary(&mut self, app: &App) -> Result<String> {
+        let lib = &app.library;
+        let model = app.research.status();
+        let mut lines = Vec::new();
+        match self.page {
+            0 => {
+                let all = lib.workspaces()?;
+                lines.push(format!(
+                    "{} 个工作区    {} 篇文献",
+                    all.len(),
+                    all.iter().map(|w| w.paper_count).sum::<u64>()
+                ));
+                lines.push(format!(
+                    "\n模型    {}\n协作    {}\n",
+                    if model.key_locked {
+                        "密钥不可用，请在桌面设置中重新输入或清除"
+                    } else if model.configured {
+                        model.model.as_str()
+                    } else {
+                        "未配置"
+                    },
+                    if lib.multi_agent()? {
+                        "四角色复核"
+                    } else {
+                        "单角色"
+                    }
+                ));
+                let next = match self.ws.as_ref() {
+                    None if all.is_empty() => "按 2 新建工作区。",
+                    None => "按 2 选择工作区。",
+                    Some(current) => {
+                        match all.iter().find(|w| w.instance_id == current.instance_id) {
+                            Some(w) if w.paper_count == 0 => "按 3 导入文献。",
+                            Some(_) if model.configured && !model.key_locked => {
+                                "按 4 检索原文，按 5 提问。"
+                            }
+                            Some(_) => "按 4 检索原文，按 8 查看模型配置。",
+                            None => "工作区已变更。按 2 重新选择。",
+                        }
+                    }
+                };
+                lines.push(format!("{next}按 ? 查看快捷键。"));
+            }
+            1 => {
+                let workspaces = lib.workspaces()?;
+                if let Some(current) = &self.ws {
+                    if !workspaces
+                        .iter()
+                        .any(|workspace| workspace.instance_id == current.instance_id)
+                    {
+                        return Err(crate::library::LibraryError::StaleWorkspace.into());
+                    }
+                    lines.push(format!(
+                        "已选择 {}   ·   导航时按 Delete 删除当前工作区\n",
+                        current.id
+                    ));
+                }
+                for w in workspaces {
+                    lines.push(format!(
+                        "{}   {}   ·   {} 篇",
+                        w.id, w.display_name, w.paper_count
+                    ));
+                }
+                if lines.is_empty() {
+                    lines.push("按 Enter 进入编辑框，输入 +demo 文献回顾 创建工作区。".into());
+                }
+            }
+            2..=6 | TOOLS | MONITOR | TEMPLATES => {
+                let (scoped, w) = self.scoped(app)?;
+                match self.page {
+                    2 => {
+                        self.paper_ids.clear();
+                        for (i, p) in scoped.papers(&w.id)?.into_iter().enumerate() {
+                            lines.push(format!(
+                                "#{}   {}   ·   {} 页   {}",
+                                i + 1,
+                                p.title,
+                                p.pages,
+                                match p.status.as_str() {
+                                    "imported" => "可检索",
+                                    "ocr_required" => "需文字识别",
+                                    _ => "未索引",
+                                }
+                            ));
+                            self.paper_ids.push(p.id);
+                        }
+                    }
+                    3 => lines.push(format!("当前工作区共 {} 篇文献。", w.paper_count)),
+                    4 => lines.push("问答使用当前工作区的文献。缺少证据时停止生成。".into()),
+                    5 => {
+                        for n in scoped.notes(&w.id, true)? {
+                            lines.push(format!(
+                                "{}   ·   {}   ·   {}\n{}\n",
+                                match n.scope {
+                                    crate::journal::Scope::General => "通用",
+                                    crate::journal::Scope::Workspace => "工作区",
+                                },
+                                n.title,
+                                n.tags.join(" / "),
+                                n.summary
+                            ));
+                        }
+                    }
+                    TOOLS => return tool_list(&scoped, &w.id),
+                    MONITOR => {
+                        let text = monitor(app, &w.instance_id)?;
+                        scoped.workspace(&w.id)?;
+                        return Ok(text);
+                    }
+                    TEMPLATES => {
+                        self.template_ids.clear();
+                        let list = artifacts::list_for(&scoped, &w.id)?;
+                        for entry in list.as_array().ok_or(Error::Internal)? {
+                            let id = field(entry, "id")?;
+                            if artifacts::owner(id)? != Some(w.id.as_str()) {
+                                return Err(Error::Forbidden);
+                            }
+                            self.template_ids.push(id.to_owned());
+                            lines.push(format!(
+                                "#{}  {}",
+                                self.template_ids.len(),
+                                template_label(entry)?
+                            ));
+                        }
+                        if lines.is_empty() {
+                            lines.push("本工作区暂无模板。可先在工作台创建待复核的说明。".into());
+                        }
+                    }
+                    _ => {
+                        for row in scoped.history(&w.id)? {
+                            lines.push(format!(
+                                "{}   {}",
+                                row["created_at"].as_str().unwrap_or_default(),
+                                row["summary"].as_str().unwrap_or_default()
+                            ));
+                        }
+                    }
+                }
+            }
+            7 => {
+                for p in app.research.providers()? {
+                    lines.push(format!(
+                        "{} {}   ·   {}   ·   {}",
+                        if p.selected { "●" } else { "○" },
+                        p.provider,
+                        p.model,
+                        if p.key_locked {
+                            "密钥不可用，请在桌面设置中重新输入或清除"
+                        } else if p.remote {
+                            "远程"
+                        } else {
+                            "本机"
+                        }
+                    ));
+                }
+                lines.push("\n可以在桌面设置或 llm add 命令中配置模型。".into());
+            }
+            8 => lines.push(lib.logs()?),
+            9 => {
+                app.diagnostics()?;
+                lines.push(format!(
+                    "文献库    正常\n运行记录    正常\n模型配置    {}\n\n此次检查未发送网络请求。",
+                    if model.key_locked {
+                        "密钥不可用，请在桌面设置中重新输入或清除"
+                    } else if model.configured {
+                        "已就绪"
+                    } else {
+                        "需配置"
+                    }
+                ));
+            }
+            _ => lines.push(HELP.into()),
+        }
+        Ok(if lines.is_empty() {
+            "暂无记录".into()
+        } else {
+            lines.join("\n")
+        })
+    }
+    fn start(
+        &mut self,
+        rt: &Runtime,
+        work: impl std::future::Future<Output = Result<String>> + Send + 'static,
+    ) {
+        let (tx, result) = mpsc::channel();
+        let handle = rt.spawn(async move {
+            let _ = tx.send(work.await);
+        });
+        self.task = Some(Task {
+            handle,
+            result,
+            instance: self.ws.as_ref().map(|w| w.instance_id.clone()),
+            page: self.page,
+        });
+        self.notice = "正在处理…".into();
+    }
+    fn poll(&mut self, app: &App) {
+        let Some(task) = &self.task else { return };
+        let result = match task.result.try_recv() {
+            Ok(value) => value,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(_) => Err(Error::Internal),
+        };
+        let same_view = task.page == self.page
+            && self
+                .ws
+                .as_ref()
+                .is_some_and(|ws| task.instance.as_ref() == Some(&ws.instance_id));
+        self.task = None;
+        if !same_view {
+            // A retired result has no authority to clear a newer draft or view.
+            return;
+        }
+        if let Err(error) = self.scoped(app) {
+            self.body.clear();
+            self.failure(error);
+            return;
+        }
+        match result {
+            Ok(body) => {
+                self.body = body;
+                self.scroll = 0;
+                self.drafts[self.page].clear();
+                self.cursor = 0;
+                self.notice.clear();
+            }
+            Err(error) => {
+                self.quit_after_import = false;
+                self.body = error.to_string();
+                self.notice = "操作未完成，输入已保留。".into();
+            }
+        }
+    }
+    fn failure(&mut self, error: Error) {
+        self.quit_after_import = false;
+        if error.code() == "workspace_changed" {
+            self.retire_workspace();
+        }
+        self.notice = error.to_string();
+    }
+    fn retire_workspace(&mut self) {
+        if let Some(workspace) = self.ws.take() {
+            self.parked.remove(&workspace.instance_id);
+        }
+        self.body.clear();
+        self.paper_ids.clear();
+        self.template_ids.clear();
+        for i in SCOPED_INPUTS {
+            self.drafts[i].clear();
+        }
+        self.cancel();
+    }
+    fn request_workspace_deletion(&mut self, app: &App) -> Result<()> {
+        let (_, current) = self.scoped(app)?;
+        self.body = format!(
+            "永久删除工作区「{}」？此操作不可恢复。\n\
+             将删除 {} 篇文献、私有笔记、工具选择、问答摘要、实验记录和候选模板。\n\
+             通用笔记、模型、全局日志及独立运行审计仍保留。\n\n\
+             请手动输入完整 ID 确认删除，按 Esc 取消。\n{}",
+            current.id, current.paper_count, current.id
+        );
+        self.scroll = 0;
+        self.notice.clear();
+        self.focus(Focus::Consent);
+        Ok(())
+    }
+    fn confirm_workspace_deletion(&mut self, app: &App) -> Result<()> {
+        // Navigation and paste are disabled during consent. The bound library
+        // rechecks this exact generation inside the delete transaction.
+        let workspace = self.workspace()?;
+        if self.query != workspace.id {
+            return Err(Error::Invalid(
+                "ID 不一致，未删除。请重新输入或按 Esc 取消。",
+            ));
+        }
+        app.library
+            .for_workspace(&workspace.id, &workspace.instance_id)
+            .delete_workspace(&workspace.id, &self.query)?;
+        self.retire_workspace();
+        self.notice = "工作区已删除。".into();
+        self.body = self
+            .summary(app)
+            .unwrap_or_else(|_| "列表暂时无法读取，请按 Esc 刷新。".into());
+        Ok(())
+    }
+    fn refresh_after_write(&mut self, app: &App) {
+        // The write already committed. A failed refresh must not offer a
+        // second submission of the same note or log entry.
+        self.drafts[self.page].clear();
+        self.cursor = 0;
+        self.refresh_page(app, true);
+    }
+    fn refresh_page(&mut self, app: &App, committed: bool) {
+        match self.summary(app) {
+            Ok(body) => self.body = body,
+            Err(error) if error.code() == "workspace_changed" => {
+                self.failure(error);
+                if committed {
+                    self.notice = "已保存，但原工作区已变更。请重新选择工作区。".into();
+                }
+            }
+            Err(_) if committed => {
+                self.body = "已保存，但未能刷新列表。请按 Esc 重试刷新。".into();
+            }
+            Err(error) => self.body = error.to_string(),
+        }
+    }
+    fn submit(&mut self, app: &App, rt: &Runtime) -> Result<()> {
+        self.notice.clear();
+        self.scroll = 0;
+        let value = self.drafts[self.page].trim().to_owned();
+        if self.focus == Focus::Palette {
+            let page = PAGES
+                .iter()
+                .position(|p| p.contains(&self.query))
+                .ok_or(Error::Invalid("找不到该页面。"))?;
+            self.select(page, app);
+            return Ok(());
+        }
+        if self.focus == Focus::Consent && self.page == 1 {
+            return self.confirm_workspace_deletion(app);
+        }
+        if value.is_empty() {
+            self.body = self.summary(app)?;
+            return Ok(());
+        }
+        match self.page {
+            1 => {
+                let workspace = if let Some(new) = value.strip_prefix('+') {
+                    let (id, name) = new.split_once(' ').unwrap_or((new, ""));
+                    app.library.create_workspace(id, Some(name))?
+                } else {
+                    app.library.workspace(&value)?
+                };
+                self.switch_workspace(workspace);
+                self.select(2, app);
+                return Ok(());
+            }
+            2..=5 => {
+                let w = self.workspace()?.clone();
+                let lib = app.library.for_workspace(&w.id, &w.instance_id);
+                let id = w.id;
+                match self.page {
+                    2 if value.starts_with('#') => {
+                        let (index, page) = value[1..]
+                            .split_once(' ')
+                            .ok_or(Error::Invalid("请输入 #编号 页码。"))?;
+                        let pos = index
+                            .parse::<usize>()
+                            .ok()
+                            .and_then(|i| i.checked_sub(1))
+                            .ok_or(Error::Missing)?;
+                        let paper_id = self
+                            .paper_ids
+                            .get(pos)
+                            .ok_or(Error::Invalid("编号不可用，请先刷新文献列表。"))?;
+                        let p = lib.paper(&id, paper_id)?;
+                        let text = lib.page(
+                            &id,
+                            &p.id,
+                            page.trim()
+                                .parse()
+                                .map_err(|_| Error::Invalid("页码应为正整数。"))?,
+                        )?;
+                        self.body = format!("{}   第 {} 页\n\n{}", p.title, page, text);
+                    }
+                    2 => {
+                        let worker = app.clone();
+                        self.start(rt, async move {
+                            let r = worker
+                                .blocking(move || {
+                                    Ok(lib.import_file(
+                                        &id,
+                                        &PathBuf::from(value.trim_matches('"')),
+                                    )?)
+                                })
+                                .await?;
+                            Ok(format!(
+                                "{}   ·   {} 页\n{}\n{}",
+                                r.paper.title,
+                                r.paper.pages,
+                                if r.duplicate {
+                                    "已存在，未重复导入"
+                                } else {
+                                    "已保存到论文库"
+                                },
+                                r.warnings.join("\n")
+                            ))
+                        });
+                        return Ok(());
+                    }
+                    3 => {
+                        let worker = app.clone();
+                        self.start(rt, async move {
+                            let hits = worker
+                                .blocking(move || Ok(lib.search(&id, &value, 12)?))
+                                .await?;
+                            if hits.is_empty() {
+                                return Ok("未找到匹配证据，请尝试缩短检索词。".into());
+                            }
+                            Ok(hits
+                                .iter()
+                                .enumerate()
+                                .map(|(i, s)| {
+                                    format!(
+                                        "[{}] {}   ·   第 {} 页\n{}",
+                                        i + 1,
+                                        s.title,
+                                        s.page,
+                                        s.text
+                                    )
+                                })
+                                .collect::<Vec<_>>()
+                                .join("\n\n"))
+                        });
+                        return Ok(());
+                    }
+                    4 => {
+                        lib.workspace(&id)?;
+                        let options = if self.focus == Focus::Consent {
+                            if self.query != "YES" {
+                                return Err(Error::Invalid(
+                                    "请输入 YES 确认本次发送，或按 Esc 取消。",
+                                ));
+                            }
+                            self.pending.take().ok_or(Error::Forbidden)?
+                        } else {
+                            let model = app.research.status();
+                            if model.key_locked {
+                                return Err(Error::Invalid(
+                                    "密钥不可用，请在桌面设置中重新输入或清除。",
+                                ));
+                            }
+                            let options = AskOptions {
+                                allow_remote: model.remote,
+                                multi_agent: app.library.multi_agent()?,
+                                resume: false,
+                                expected_revision: Some(model.revision),
+                            };
+                            if model.remote {
+                                self.body = format!(
+                                    "本次将发送问题和检索片段\n\n{}  ·  {}\n{}\n\n请核实数据授权，输入 YES 同意，Esc 取消。",
+                                    model.provider, model.model, model.base_url
+                                );
+                                self.pending = Some(options);
+                                self.focus(Focus::Consent);
+                                return Ok(());
+                            }
+                            options
+                        };
+                        self.focus(Focus::Editor);
+                        self.body = "正在检索并核对证据。按 Esc 停止等待。".into();
+                        let app = app.clone();
+                        self.start(rt, async move {
+                            let answer = app.ask(&id, &w.instance_id, &value, options).await?;
+                            let mut text = answer.text;
+                            for n in answer.citations {
+                                let item = answer
+                                    .sources
+                                    .get(n.checked_sub(1).ok_or(Error::Internal)?)
+                                    .ok_or(Error::Internal)?;
+                                text.push_str(&format!(
+                                    "\n\n[{n}] {}   ·   第 {} 页\n{}",
+                                    item.title, item.page, item.text
+                                ));
+                            }
+                            Ok(text)
+                        });
+                        return Ok(());
+                    }
+                    _ => {
+                        let (title, summary) = value
+                            .split_once('|')
+                            .ok_or(Error::Invalid("请用 | 分开标题和内容。"))?;
+                        lib.save_note(
+                            &id,
+                            None,
+                            NoteEdit {
+                                title: Some(title.into()),
+                                summary: Some(summary.into()),
+                                confirm: true,
+                                ..Default::default()
+                            },
+                        )?;
+                        self.refresh_after_write(app);
+                    }
+                }
+            }
+            7 => {
+                app.research.select_provider(&value)?;
+                self.refresh_after_write(app);
+            }
+            8 => {
+                app.library.write_log(&value)?;
+                self.refresh_after_write(app);
+            }
+            TOOLS => {
+                let (lib, ws) = self.scoped(app)?;
+                if let Some(id) = value.strip_prefix('+') {
+                    let enabled = tools::enable(&lib, &ws.id, &[id.trim().to_owned()])?;
+                    self.notice = if enabled["added_count"] == 1 {
+                        "已在当前工作区启用。"
+                    } else {
+                        "已启用，无需重复添加。"
+                    }
+                    .into();
+                    self.refresh_after_write(app);
+                } else {
+                    self.body = tool_preview(&lib, &ws.id, &value)?;
+                }
+            }
+            TEMPLATES => {
+                let (lib, ws) = self.scoped(app)?;
+                let idx = value
+                    .trim_start_matches('#')
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|i| i.checked_sub(1))
+                    .ok_or(Error::Invalid("请输入模板编号，例如 #1。"))?;
+                let id = self.template_ids.get(idx).ok_or(Error::Missing)?;
+                self.body = template_detail(&lib, &ws.id, id)?;
+            }
+            _ => self.body = self.summary(app)?,
+        }
+        self.drafts[self.page].clear();
+        self.cursor = 0;
+        Ok(())
+    }
+
+    fn key(&mut self, k: KeyEvent, app: &App, rt: &Runtime) -> Result<bool> {
+        if k.kind == KeyEventKind::Release
+            || (k.kind == KeyEventKind::Repeat && k.code == Key::Enter)
+        {
+            return Ok(false);
+        }
+        let ctrl = k.modifiers.contains(Mod::CONTROL);
+        let nav = self.focus == Focus::Nav;
+        match k.code {
+            Key::Char('c') if ctrl && self.task.is_some() && self.page == 2 => {
+                self.quit_after_import = true;
+                self.notice = "导入完成后退出，按 Esc 留在终端。".into();
+            }
+            Key::Char('c') if ctrl => return Ok(true),
+            Key::Esc => {
+                if self.task.is_some() && self.page == 2 {
+                    self.quit_after_import = false;
+                    self.notice = "正在提交文献，请等待写入完成。".into();
+                } else if self.task.is_some() {
+                    // A blocking search may still hold the library mutex. Do not
+                    // immediately try to acquire it on the event-loop thread.
+                    self.cancel();
+                    self.body = "已停止等待，输入内容仍在编辑框。".into();
+                    self.scroll = 0;
+                } else if self.focus == Focus::Palette {
+                    self.cancel();
+                } else if self.editor_width == 0 {
+                    if self.focus == Focus::Consent {
+                        self.body.clear();
+                    }
+                    self.cancel();
+                } else if self.page == 10 {
+                    self.select(self.previous_page, app);
+                } else {
+                    self.cancel();
+                    self.refresh_page(app, false);
+                }
+            }
+            _ if self.editor_width == 0 => (),
+            Key::PageDown => self.scroll = self.scroll.saturating_add(8).min(self.max_scroll),
+            Key::PageUp => self.scroll = self.scroll.saturating_sub(8),
+            Key::Char('f') if ctrl => self.wide = !self.wide,
+            _ if self.task.is_some() => (),
+            Key::Char('k') if ctrl && self.focus != Focus::Consent => {
+                self.notice.clear();
+                self.focus(Focus::Palette);
+            }
+            Key::Char('q') if nav => return Ok(true),
+            Key::Delete if nav && self.page == 1 => self.request_workspace_deletion(app)?,
+            Key::Char('?') if nav => self.select(10, app),
+            Key::Char(n @ '1'..='9') if nav => self.select(n as usize - '1' as usize, app),
+            Key::Up if nav => self.select((self.page + PAGES.len() - 1) % PAGES.len(), app),
+            Key::Down if nav => self.select((self.page + 1) % PAGES.len(), app),
+            Key::Tab | Key::BackTab
+                if self.focus != Focus::Consent && (!nav || self.editable()) =>
+            {
+                self.focus(if nav { Focus::Editor } else { Focus::Nav })
+            }
+            Key::Enter if nav && !self.editable() => self.select(self.page, app),
+            Key::Enter if nav => self.focus(Focus::Editor),
+            Key::Enter => self.submit(app, rt)?,
+            Key::Char(c) if !nav && !ctrl => self.insert(&c.to_string()),
+            Key::Home if !nav => self.cursor = 0,
+            Key::End if !nav => self.cursor = self.text().len(),
+            Key::Left | Key::Backspace | Key::Right | Key::Delete if !nav => self.edit(k.code),
+            _ => (),
+        }
+        Ok(false)
+    }
+
+    fn event(&mut self, event: Event, app: &App, rt: &Runtime) -> Result<bool> {
+        match event {
+            Event::Key(key) => return self.key(key, app, rt),
+            _ if self.editor_width == 0 => (),
+            Event::Paste(s)
+                if self.task.is_none() && matches!(self.focus, Focus::Editor | Focus::Palette) =>
+            {
+                self.insert(&s)
+            }
+            Event::Mouse(m) if self.focus != Focus::Palette => match m.kind {
+                MouseEventKind::ScrollUp => self.scroll = self.scroll.saturating_sub(3),
+                MouseEventKind::ScrollDown => {
+                    self.scroll = self.scroll.saturating_add(3).min(self.max_scroll)
+                }
+                MouseEventKind::Down(MouseButton::Left)
+                    if self.task.is_none() && self.focus != Focus::Consent =>
+                {
+                    if m.column < self.nav_width
+                        && m.row >= 3
+                        && usize::from(m.row - 3) < self.nav_rows
+                    {
+                        self.select(self.nav_first + usize::from(m.row - 3), app);
+                    } else if self.editable()
+                        && m.row == self.editor_y
+                        && (1..=self.editor_width).contains(&m.column)
+                    {
+                        let offset =
+                            view::hit(self.text(), self.cursor, self.editor_width, m.column - 1);
+                        self.focus(Focus::Editor);
+                        self.cursor = offset;
+                    }
+                }
+                _ => (),
+            },
+            _ => (),
+        }
+        Ok(false)
+    }
+}
+
+fn field<'a>(record: &'a Value, key: &str) -> Result<&'a str> {
+    record[key].as_str().ok_or(Error::Internal)
+}
+
+fn tool_list(lib: &Library, ws: &str) -> Result<String> {
+    let enabled = tools::list(lib, ws, Some("rust"))?;
+    let current = enabled["rust"].as_array().ok_or(Error::Internal)?;
+    let catalog = tools::scan(Some("rust"))?;
+    let mut lines = vec![format!(
+        "当前工作区已启用 {} 项。输入工具 ID 查看示例并预检。",
+        current.len()
+    )];
+    for item in current {
+        lines.push(format!(
+            "  {}   {}",
+            field(item, "id")?,
+            field(item, "name")?
+        ));
+    }
+    lines.push("\n可用工具    输入 +ID 启用，例如 +stats.descriptive".into());
+    for item in catalog["rust"].as_array().ok_or(Error::Internal)? {
+        if !current.iter().any(|selected| selected["id"] == item["id"]) {
+            lines.push(format!(
+                "  {}   {}",
+                field(item, "id")?,
+                field(item, "name")?
+            ));
+        }
+    }
+    Ok(lines.join("\n"))
+}
+
+// Only the built-in example parameters are formatted. User input never
+// becomes a command, and a successful preview is not an execution result.
+fn parameter(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Null => "缺失".into(),
+        Value::Bool(b) => if *b { "是" } else { "否" }.into(),
+        Value::Number(n) => n.to_string(),
+        Value::Array(a) => format!(
+            "[{}]",
+            a.iter().map(parameter).collect::<Vec<_>>().join(", ")
+        ),
+        Value::Object(m) => m
+            .iter()
+            .map(|(k, v)| format!("{k} = {}", parameter(v)))
+            .collect::<Vec<_>>()
+            .join("，"),
+    }
+}
+
+fn tool_preview(lib: &Library, ws: &str, id: &str) -> Result<String> {
+    let tool = tools::show(lib, ws, "rust", id)?;
+    let check = tools::prepare(lib, ws, "rust", id, json!({"dry_run":true,"parameters":{}}))?;
+    if check["status"] != "prepared"
+        || check["dry_run"] != true
+        || check["executed"] != false
+        || check["uses_example"] != true
+        || check["tool_id"] != id
+    {
+        return Err(Error::Internal);
+    }
+    let example = tool["example"].as_object().ok_or(Error::Internal)?;
+    let mut lines = vec![format!(
+        "{}   ·   {id}\n{}\n\n内置示例",
+        field(&tool, "name")?,
+        field(&tool, "description")?
+    )];
+    if example.is_empty() {
+        lines.push("无需参数".into());
+    }
+    for (key, value) in example {
+        lines.push(format!("  {key} = {}", parameter(value)));
+    }
+    lines.push("\n示例参数预检通过，未执行工具。按 Esc 返回清单。".into());
+    Ok(lines.join("\n"))
+}
+
+fn monitor(app: &App, instance: &str) -> Result<String> {
+    let report = app.research.monitor(instance)?;
+    let counts = &report["checkpoints"];
+    let count = |values: &Value, key: &str| values[key].as_u64().ok_or(Error::Internal);
+    let mut lines = vec![
+        format!(
+            "问答任务 {}    尝试 {}    运行中 {}",
+            count(counts, "runs")?,
+            count(counts, "attempts")?,
+            count(counts, "running")?
+        ),
+        format!(
+            "模型请求    已授权 {}    已拒绝 {}",
+            count(&report["permission_audit"], "allowed")?,
+            count(&report, "denied_actions")?
+        ),
+    ];
+    for (key, title) in [("single", "单角色"), ("multi", "四角色复核")] {
+        let row = &report["performance"][key];
+        if !row.is_null() {
+            lines.push(format!(
+                "{title}    成功 {}    失败 {}    取消 {}    平均 {:.0} 毫秒",
+                count(row, "success")?,
+                count(row, "failed")?,
+                count(row, "cancelled")?,
+                row["avg_duration_ms"].as_f64().ok_or(Error::Internal)?
+            ));
+        }
+    }
+    let runs = app.research.runs(instance, 20)?;
+    lines.push(
+        if runs.is_empty() {
+            "\n暂无运行记录"
+        } else {
+            "\n最近记录（UTC）"
+        }
+        .into(),
+    );
+    for run in runs {
+        let when = time::OffsetDateTime::from_unix_timestamp(run.updated)
+            .map_err(|_| Error::Internal)?
+            .format(time::macros::format_description!(
+                "[year]-[month]-[day] [hour]:[minute]:[second]"
+            ))
+            .map_err(|_| Error::Internal)?;
+        let state = match run.state.as_str() {
+            "completed" => "完成",
+            "failed" => "失败",
+            "cancelled" => "已取消",
+            "running" => "进行中",
+            _ => "未知状态",
+        };
+        lines.push(format!(
+            "{}    {state}    尝试 {} 次    {} 毫秒",
+            when, run.attempts, run.duration_ms
+        ));
+    }
+    Ok(lines.join("\n"))
+}
+
+fn template_label(entry: &Value) -> Result<String> {
+    let kind = match field(entry, "type")? {
+        "markdown" => "复核说明",
+        "python_tool" => "Python 注释模板",
+        "r_tool" => "R 注释模板",
+        _ => return Err(Error::Internal),
+    };
+    let state = if entry["status"] == "success" {
+        "已确认"
+    } else {
+        "待复核"
+    };
+    let instruction = field(entry, "instruction")?;
+    if crate::research::sensitive_input(instruction) {
+        return Err(Error::Forbidden);
+    }
+    let first = instruction
+        .lines()
+        .next()
+        .unwrap_or("")
+        .chars()
+        .take(48)
+        .collect::<String>();
+    Ok(format!("{kind}    {state}    {first}"))
+}
+
+fn template_detail(lib: &Library, ws: &str, id: &str) -> Result<String> {
+    if artifacts::owner(id)? != Some(ws) {
+        return Err(Error::Forbidden);
+    }
+    let entry = artifacts::show(lib, id)?;
+    if field(&entry, "workspace_id")? != ws || entry["result"]["plan"]["executes_code"] != false {
+        return Err(Error::Forbidden);
+    }
+    let mut lines = vec![
+        template_label(&entry)?,
+        "只读预览。按 Esc 返回列表。".into(),
+    ];
+    for item in entry["result"]["artifacts"]
+        .as_array()
+        .ok_or(Error::Internal)?
+    {
+        lines.push(format!("\n{}", field(item, "content")?));
+    }
+    Ok(lines.join("\n"))
+}
+
+struct Restore;
+impl Drop for Restore {
+    fn drop(&mut self) {
+        let _ = execute!(
+            io::stdout(),
+            DisableBracketedPaste,
+            DisableMouseCapture,
+            LeaveAlternateScreen,
+            crossterm::cursor::Show
+        );
+        let _ = disable_raw_mode();
+    }
+}
+pub fn run(app: App, workspace: Option<&str>, rt: &Runtime) -> Result<()> {
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        return Err(Error::Invalid("请从交互终端启动。"));
+    }
+    let mut state = Screen::new(workspace.map(|w| app.library.workspace(w)).transpose()?);
+    state.select(0, &app);
+    let fail = |_: io::Error| Error::Invalid("终端不可用，请检查输入输出设备。");
+    enable_raw_mode().map_err(fail)?;
+    let _restore = Restore;
+    execute!(
+        io::stdout(),
+        EnterAlternateScreen,
+        EnableMouseCapture,
+        EnableBracketedPaste
+    )
+    .map_err(fail)?;
+    let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout())).map_err(fail)?;
+    loop {
+        state.poll(&app);
+        if state.quit_after_import && state.task.is_none() {
+            break;
+        }
+        terminal
+            .draw(|frame| view::render(frame, &mut state))
+            .map_err(fail)?;
+        if !event::poll(Duration::from_millis(if state.task.is_some() {
+            80
+        } else {
+            500
+        }))
+        .map_err(fail)?
+        {
+            continue;
+        }
+        match state.event(event::read().map_err(fail)?, &app, rt) {
+            Ok(true) => break,
+            Err(e) => state.failure(e),
+            _ => (),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crossterm::event::MouseEvent;
+    use ratatui::backend::TestBackend;
+
+    fn draw(state: &mut Screen, width: u16, height: u16) {
+        let mut term = Terminal::new(TestBackend::new(width, height)).unwrap();
+        term.draw(|frame| view::render(frame, state)).unwrap();
+    }
+    fn key(code: Key) -> Event {
+        Event::Key(KeyEvent::new(code, Mod::NONE))
+    }
+    fn click(column: u16, row: u16) -> Event {
+        Event::Mouse(MouseEvent {
+            column,
+            row,
+            modifiers: Mod::NONE,
+            kind: MouseEventKind::Down(MouseButton::Left),
+        })
+    }
+
+    #[test]
+    fn paste_and_edit_never_split_a_cluster_or_silently_truncate_input() {
+        let mut s = Screen::new(None);
+        s.page = 4;
+        s.focus(Focus::Editor);
+        s.insert("a字👩‍🔬e\u{301}");
+        s.edit(Key::Left);
+        assert_eq!(&s.text()[s.cursor..], "e\u{301}");
+        s.edit(Key::Backspace);
+        assert_eq!(s.text(), "a字e\u{301}");
+        s.edit(Key::Delete);
+        assert_eq!(s.text(), "a字");
+        s.insert("\r\nb\tc");
+        assert_eq!(s.text(), "a字 b c");
+        for bad in ["a".repeat(4001), "x".repeat(4000), "a\u{202e}b".into()] {
+            s.insert(&bad);
+            assert_eq!(s.text(), "a字 b c");
+            assert!(!s.notice.is_empty());
+        }
+        s.insert("👩🔬");
+        s.edit(Key::Left);
+        s.insert("\u{200d}");
+        assert_eq!(s.cursor, s.text().len());
+        s.edit(Key::Backspace);
+        assert_eq!(s.text(), "a字 b c");
+    }
+
+    #[test]
+    fn a_hidden_editor_or_modal_cannot_submit_or_select_a_background_item() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = App::isolated(dir.path()).unwrap();
+        let rt = Runtime::new().unwrap();
+        let mut s = Screen::new(None);
+        s.select(1, &app);
+        draw(&mut s, 80, 24);
+        s.focus(Focus::Editor);
+        s.insert("+demo");
+        draw(&mut s, 37, 12);
+        for event in [key(Key::Enter), Event::Paste("extra".into()), click(1, 3)] {
+            assert!(!s.event(event, &app, &rt).unwrap());
+        }
+        assert_eq!(s.text(), "+demo");
+        assert_eq!(s.page, 1);
+        assert!(app.library.workspaces().unwrap().is_empty());
+        draw(&mut s, 80, 24);
+        s.focus(Focus::Palette);
+        s.event(click(1, 3), &app, &rt).unwrap();
+        assert!(s.focus == Focus::Palette && s.page == 1);
+        s.event(Event::Paste("运行监控".into()), &app, &rt).unwrap();
+        s.event(key(Key::Enter), &app, &rt).unwrap();
+        assert_eq!(s.page, MONITOR);
+        s.event(key(Key::Char('?')), &app, &rt).unwrap();
+        s.event(key(Key::Esc), &app, &rt).unwrap();
+        assert_eq!(s.page, MONITOR);
+        s.event(key(Key::Char('2')), &app, &rt).unwrap();
+        assert_eq!(s.text(), "+demo");
+    }
+
+    #[test]
+    fn scoped_drafts_do_not_cross_a_recreated_workspace_or_global_pages() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = App::isolated(dir.path()).unwrap();
+        let a = app.library.create_workspace("a", None).unwrap();
+        let b = app.library.create_workspace("b", None).unwrap();
+        let mut s = Screen::new(Some(a.clone()));
+        for i in SCOPED_INPUTS {
+            s.drafts[i] = "private".into();
+        }
+        s.drafts[8] = "global".into();
+        s.switch_workspace(b.clone());
+        assert!(SCOPED_INPUTS.iter().all(|&i| s.drafts[i].is_empty()));
+        assert_eq!(s.drafts[8], "global");
+        s.switch_workspace(a);
+        assert!(SCOPED_INPUTS.iter().all(|&i| s.drafts[i] == "private"));
+        s.switch_workspace(b);
+        app.library.delete_workspace("a", "a").unwrap();
+        s.switch_workspace(app.library.create_workspace("a", None).unwrap());
+        assert!(SCOPED_INPUTS.iter().all(|&i| s.drafts[i].is_empty()));
+    }
+
+    #[test]
+    fn deletion_is_typed_cancellable_and_bound_to_the_open_generation() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = App::isolated(dir.path()).unwrap();
+        let rt = Runtime::new().unwrap();
+        let a = app.library.create_workspace("same", None).unwrap();
+        app.library.create_workspace("other", None).unwrap();
+        let mut s = Screen::new(Some(a));
+        s.select(1, &app);
+        draw(&mut s, 90, 24);
+        s.event(key(Key::Delete), &app, &rt).unwrap();
+        assert!(s.focus == Focus::Consent && s.body.contains("不可恢复"));
+        s.event(Event::Paste("same".into()), &app, &rt).unwrap();
+        s.event(click(1, 3), &app, &rt).unwrap();
+        assert!(s.page == 1 && s.query.is_empty());
+        s.insert("other");
+        assert!(s.event(key(Key::Enter), &app, &rt).is_err());
+        s.event(key(Key::Esc), &app, &rt).unwrap();
+        assert!(s.focus == Focus::Nav && s.query.is_empty());
+        assert_eq!(app.library.workspaces().unwrap().len(), 2);
+
+        s.event(key(Key::Delete), &app, &rt).unwrap();
+        app.library.delete_workspace("same", "same").unwrap();
+        let replacement = app.library.create_workspace("same", None).unwrap();
+        s.insert("same");
+        let error = s.event(key(Key::Enter), &app, &rt).unwrap_err();
+        assert_eq!(error.code(), "workspace_changed");
+        s.failure(error);
+        assert!(s.ws.is_none() && s.query.is_empty());
+        assert_eq!(
+            app.library.workspace("same").unwrap().instance_id,
+            replacement.instance_id
+        );
+
+        s.switch_workspace(replacement);
+        s.drafts[4] = "private".into();
+        s.event(key(Key::Delete), &app, &rt).unwrap();
+        for ch in "same".chars() {
+            s.event(key(Key::Char(ch)), &app, &rt).unwrap();
+        }
+        s.event(key(Key::Enter), &app, &rt).unwrap();
+        assert!(s.ws.is_none() && s.drafts[4].is_empty() && s.focus == Focus::Nav);
+        assert!(app.library.workspace("same").is_err());
+        assert!(app.library.workspace("other").is_ok());
+    }
+
+    #[test]
+    fn selecting_or_refreshing_a_retired_workspace_drops_private_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = App::isolated(dir.path()).unwrap();
+        let rt = Runtime::new().unwrap();
+        let a = app.library.create_workspace("a", None).unwrap();
+        let mut s = Screen::new(Some(a));
+        s.select(5, &app);
+        draw(&mut s, 80, 24);
+        s.drafts[5] = "private".into();
+        s.body = "private".into();
+        let mut other = Screen::new(s.ws.clone());
+        other.drafts[4] = "private".into();
+        app.library.delete_workspace("a", "a").unwrap();
+        app.library.create_workspace("a", None).unwrap();
+        s.event(key(Key::Esc), &app, &rt).unwrap();
+        other.select(4, &app);
+        for state in [s, other] {
+            assert!(state.ws.is_none() && state.body.is_empty() && state.text().is_empty());
+            assert!(!state.notice.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_cancelled_or_retired_response_cannot_overwrite_another_view() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = App::isolated(dir.path()).unwrap();
+        let rt = Runtime::new().unwrap();
+        let a = app.library.create_workspace("a", None).unwrap();
+        let mut s = Screen::new(Some(a.clone()));
+        s.select(4, &app);
+        draw(&mut s, 80, 24);
+        s.focus(Focus::Editor);
+        s.insert("draft");
+        s.start(&rt, std::future::pending());
+        s.event(key(Key::Esc), &app, &rt).unwrap();
+        assert!(s.task.is_none() && s.pending.is_none());
+        assert_eq!(s.text(), "draft");
+
+        let (tx, result) = mpsc::channel();
+        s.task = Some(Task {
+            result,
+            page: 4,
+            instance: Some(a.instance_id),
+            handle: rt.spawn(std::future::pending::<()>()),
+        });
+        app.library.delete_workspace("a", "a").unwrap();
+        app.library.create_workspace("a", None).unwrap();
+        tx.send(Ok("old answer".into())).unwrap();
+        s.poll(&app);
+        assert!(s.ws.is_none() && s.body.is_empty() && s.text().is_empty());
+    }
+
+    #[test]
+    fn tools_preflight_and_template_details_are_bound_to_the_selected_instance() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = App::isolated(dir.path()).unwrap();
+        let rt = Runtime::new().unwrap();
+        let a = app.library.create_workspace("a", None).unwrap();
+        let b = app.library.create_workspace("b", None).unwrap();
+        let mut s = Screen::new(Some(a.clone()));
+        s.select(TOOLS, &app);
+        s.focus(Focus::Editor);
+        s.insert("+stats.descriptive");
+        s.submit(&app, &rt).unwrap();
+        assert!(s.body.contains("已启用 1 项"));
+        s.insert("stats.descriptive");
+        s.submit(&app, &rt).unwrap();
+        assert!(s.body.contains("data = [1, 3, 6, 7]") && s.body.contains("未执行工具"));
+        s.select(MONITOR, &app);
+        assert!(s.body.contains("暂无运行记录"));
+        let item = artifacts::generate(
+            &app.library,
+            json!({"workspace_id":"a","instruction":"核对原文和引用"}),
+        )
+        .unwrap();
+        s.select(TEMPLATES, &app);
+        assert!(s.body.contains("#1") && s.body.contains("核对原文和引用"));
+        s.focus(Focus::Editor);
+        s.insert("#1");
+        s.submit(&app, &rt).unwrap();
+        assert!(s.body.contains("复核计划") && s.body.contains("只读"));
+        s.switch_workspace(b);
+        let (lib, _) = s.scoped(&app).unwrap();
+        assert!(template_detail(&lib, "b", item["id"].as_str().unwrap()).is_err());
+        assert!(tool_preview(&lib, "b", "stats.descriptive").is_err());
+        s.select(TEMPLATES, &app);
+        assert!(s.template_ids.is_empty() && !s.body.contains("核对原文和引用"));
+        s.switch_workspace(a);
+        app.library.delete_workspace("a", "a").unwrap();
+        app.library.create_workspace("a", None).unwrap();
+        assert!(s.scoped(&app).is_err());
+    }
+}

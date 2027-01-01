@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
@@ -80,8 +81,29 @@ class RuntimeCapabilities:
 
 @lru_cache(maxsize=16)
 def _validate_entry(source: str, filename: str) -> None:
-    """Reuse a successful syntax check only for byte-equivalent source."""
-    compile(source, filename, "exec")
+    """Reject missing entry points without running plugins during discovery."""
+    tree = ast.parse(source, filename)
+    compile(tree, filename, "exec")
+    # Required entries can declare, decorate, alias or re-export execute.
+    # Never import an arbitrary project file just to display status.
+    # Only module bindings are visible to the runner. A later assignment or
+    # deletion can shadow a function declared earlier in the module.
+    for node in reversed(tree.body):
+        if isinstance(node, ast.FunctionDef) and node.name in {"execute", "__getattr__"}:
+            return
+        if isinstance(node, ast.ImportFrom):
+            if any((alias.asname or alias.name) in {"execute", "*"} for alias in node.names):
+                return
+        if isinstance(node, ast.Delete):
+            if any(isinstance(t, ast.Name) and t.id == "execute" for t in node.targets):
+                break
+        if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            if any(isinstance(t, ast.Name) and t.id == "execute" for t in targets):
+                if isinstance(node.value, (ast.Constant, ast.List, ast.Dict, ast.Set, ast.Tuple)):
+                    break
+                return
+    raise ValueError("Required plugin has no execute entry point")
 
 
 def validate_required_plugins(
@@ -113,7 +135,7 @@ def validate_required_plugins(
                 f"Required runtime plugin is unavailable: {plugin_name}",
                 {"plugin": plugin_name},
             )
-        if not meta.required or meta.disable_supported:
+        if not meta.required or meta.disable_supported or meta.language != "python":
             raise RuntimeInvariantError(
                 "required_plugin_manifest_invalid",
                 f"Required runtime plugin manifest is not mandatory: {plugin_name}",
@@ -132,7 +154,7 @@ def validate_required_plugins(
             )
         try:
             _validate_entry(entry_path.read_text(encoding="utf-8"), str(entry_path))
-        except (OSError, SyntaxError, UnicodeError) as exc:
+        except (OSError, SyntaxError, ValueError) as exc:
             raise RuntimeInvariantError(
                 "required_plugin_import_error",
                 f"Required runtime plugin entry cannot be imported: {plugin_name}",

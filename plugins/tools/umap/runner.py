@@ -32,6 +32,17 @@ def main() -> int:
         if unavailable:
             print(json.dumps({"status": "missing", "packages": unavailable}))
             return 2
+        # A package may be present but unusable because of a missing dependency
+        # or incompatible binary. Exercise imports only for this explicit check.
+        for package in required:
+            try:
+                loaded = importlib.import_module(package)
+                if package == "umap" and not callable(getattr(loaded, "UMAP", None)):
+                    raise ImportError("Missing required API")
+            except Exception as exc:
+                print(json.dumps({"status": "error", "package": package,
+                                  "error": f"Import failed ({type(exc).__name__})"}))
+                return 2
         print(json.dumps({"status": "ok", "packages": required}))
         return 0
 
@@ -76,7 +87,7 @@ def main() -> int:
             raise ValueError("expected a JSON, PNG, JPG or SVG output")
         if image and args.n_components < 2:
             raise ValueError("a scatter plot requires at least two dimensions; use JSON for 1D")
-        if args.input and args.output and Path(args.output).resolve() == Path(args.input).resolve():
+        if args.input and args.output and Path(args.output).exists() and Path(args.input).samefile(args.output):
             raise ValueError("output would replace the input")
 
         import umap  # type: ignore[import-not-found]
@@ -88,6 +99,8 @@ def main() -> int:
             random_state=args.seed, n_jobs=1, **options,
         )
         embedding = reducer.fit_transform(matrix)
+        if not np.isfinite(embedding).all():
+            raise ValueError("UMAP produced non-finite coordinates; check the data and neighborhood size")
 
         embedding_df = pd.DataFrame(
             embedding,
@@ -105,15 +118,17 @@ def main() -> int:
                 import matplotlib.pyplot as plt
 
                 fig, ax = plt.subplots(figsize=(8, 6))
-                ax.scatter(embedding[:, 0], embedding[:, 1], s=50, alpha=0.7)
-                if len(embedding_df) <= 100:
-                    for i, label in enumerate(embedding_df.index):
-                        ax.annotate(label, (embedding[i, 0], embedding[i, 1]), fontsize=8)
-                ax.set_xlabel("UMAP1")
-                ax.set_ylabel("UMAP2")
-                ax.set_title("UMAP Projection" if args.input else "UMAP Projection (demo)")
-                fig.savefig(output_path, dpi=150, bbox_inches="tight")
-                plt.close(fig)
+                try:
+                    ax.scatter(embedding[:, 0], embedding[:, 1], s=50, alpha=0.7)
+                    if len(embedding_df) <= 100:
+                        for i, label in enumerate(embedding_df.index):
+                            ax.annotate(label, (embedding[i, 0], embedding[i, 1]), fontsize=8)
+                    ax.set_xlabel("UMAP1")
+                    ax.set_ylabel("UMAP2")
+                    ax.set_title("UMAP Projection" if args.input else "UMAP Projection (demo)")
+                    fig.savefig(output_path, dpi=150, bbox_inches="tight")
+                finally:
+                    plt.close(fig)
             else:
                 output_path.write_text(
                     embedding_df.to_json(orient="index", indent=2) + "\n",

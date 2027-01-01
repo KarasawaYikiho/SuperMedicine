@@ -6,11 +6,11 @@ on:
     types: [completed]
     branches: [master]
   push:
-    tags: ["Beta*"]
+    tags: ["v[0-9]*", "Beta*"]
   workflow_dispatch:
     inputs:
       dry_run:
-        description: Validate only (publishing requires dispatch on an existing Beta tag)
+        description: Validate only (publishing requires an existing version tag)
         type: boolean
         default: true
 
@@ -37,12 +37,12 @@ jobs:
       archive_name: ${{ steps.validate.outputs.archive_name }}
       source_sha: ${{ steps.validate.outputs.source_sha }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
       - name: Validate version, tag, commit, and immutability
@@ -59,21 +59,25 @@ jobs:
               args+=(--allow-non-tag)
             fi
           elif [[ "$GITHUB_REF_TYPE" != tag ]]; then
-            echo "::error::Publishing requires an existing Beta tag, not a branch."
+            echo "::error::Select an existing version tag to publish."
             exit 1
           fi
           python scripts/ci/validate_release_tag.py "${args[@]}"
+      - name: Check release notes on the validated commit
+        env:
+          TAG: ${{ steps.validate.outputs.release_label }}
+        run: python scripts/ci/generate_release_notes.py --tag "$TAG" --dry-run --output "$RUNNER_TEMP/release-notes.md"
 
   release-tests:
     needs: [validate-tag]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ needs.validate-tag.outputs.source_sha }}
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
           cache: pip
@@ -99,18 +103,18 @@ jobs:
     outputs:
       verified_artifact_id: ${{ steps.verified.outputs.artifact-id }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ needs.validate-tag.outputs.source_sha }}
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
       - name: Require the upstream artifact ID
         env:
           ARTIFACT_ID: ${{ needs.build-windows-artifacts.outputs.archive_artifact_id }}
         run: '[[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]'
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.build-windows-artifacts.outputs.archive_artifact_id }}
           merge-multiple: true
@@ -124,7 +128,7 @@ jobs:
           python scripts/ci/verify_release_artifacts.py \
             --archive "$ARCHIVE" --checksum "$ARCHIVE.sha256" \
             --tag "$TAG" --sha "$SHA" --report release-artifacts/verification.json
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: verified
         with:
           name: verified-release-${{ needs.validate-tag.outputs.release_label }}-${{ github.run_attempt }}
@@ -146,7 +150,9 @@ jobs:
 
   publish-release:
     if: >-
-      github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/Beta') &&
+      github.ref_type == 'tag' &&
+      (startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/Beta')) &&
+      github.ref_name == needs.validate-tag.outputs.release_label &&
       ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) ||
        (github.event_name == 'workflow_dispatch' && toJSON(inputs.dry_run) == 'false'))
     needs: [validate-tag, verify-artifacts]
@@ -160,19 +166,19 @@ jobs:
       SHA: ${{ needs.validate-tag.outputs.source_sha }}
       ARCHIVE: release-artifacts/${{ needs.validate-tag.outputs.archive_name }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
           ref: ${{ needs.validate-tag.outputs.source_sha }}
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
       - name: Require the upstream artifact ID
         env:
           ARTIFACT_ID: ${{ needs.verify-artifacts.outputs.verified_artifact_id }}
         run: '[[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]'
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.verify-artifacts.outputs.verified_artifact_id }}
           merge-multiple: true

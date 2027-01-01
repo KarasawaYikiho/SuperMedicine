@@ -457,6 +457,25 @@ def install_components(
         result.update({"status": "in-place", "file_count": 0, "payload_files": []})
         return result
 
+    return copy_install_files(
+        target_dir, files, result, overwrite=overwrite, dry_run=dry_run,
+        owned=owned, on_copied=on_copied,
+    )
+
+
+def copy_install_files(
+    target_dir: Path,
+    files: list[tuple[Path, Path]],
+    result: dict[str, Any],
+    *,
+    overwrite: bool,
+    dry_run: bool,
+    owned: set[str] | None,
+    on_copied: Callable[[dict[str, Any]], None] | None,
+) -> dict[str, Any]:
+    """Use the same rollback boundary for staged releases and component installs."""
+    selected = result.get("components", [])
+
     # There cannot be a conflict below an absent root. Still validate every
     # destination immediately before writing, including on a fresh install.
     existing: list[Path] = []
