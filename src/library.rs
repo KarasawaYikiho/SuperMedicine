@@ -18,8 +18,8 @@ use thiserror::Error;
 use uuid::Uuid;
 
 pub use import::MAX_FILE_BYTES;
-pub use retrieval::Evidence;
 pub(crate) use retrieval::verify_sources;
+pub use retrieval::{Evidence, PaperMatches};
 
 #[derive(Debug, Error)]
 pub enum LibraryError {

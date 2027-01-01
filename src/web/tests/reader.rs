@@ -10,6 +10,43 @@ fn import(app: &App, ws: &str, text: &[u8]) -> String {
 }
 
 #[tokio::test]
+async fn reader_find_is_literal_local_and_instance_bound() {
+    let root = tempfile::tempdir().unwrap();
+    let app = App::isolated(root.path()).unwrap();
+    let workspace = app.library.create_workspace("one", None).unwrap();
+    let token = Some(workspace.instance_id.as_str());
+    let paper = import(&app, "one", "🧭A+B 中a+b private".as_bytes());
+    import(&app, "one", b"other paper a+b");
+    let path = format!("/workspaces/one/papers/{paper}/find");
+    let server = router(app.clone(), 8421);
+    let body = json!({"query":"a+b"});
+    let (code, result) = send(&server, "POST", &path, body.clone(), token).await;
+    assert_eq!(code, 200, "{result}");
+    assert_eq!(
+        result,
+        json!({
+            "paper_id": paper, "pages": 1, "hits":[[1,2,5],[1,7,10]], "truncated":false
+        })
+    );
+    for invalid in [
+        json!({"query":""}),
+        json!({"query":"a\nb"}),
+        json!({"query":"字".repeat(161)}),
+        json!({"query":"x","other":false}),
+    ] {
+        assert_eq!(send(&server, "POST", &path, invalid, token).await.0, 422);
+    }
+    assert_eq!(
+        send(&server, "POST", &path, body.clone(), None).await.0,
+        403
+    );
+    assert!(app.library.history("one").unwrap().is_empty());
+    app.library.delete_workspace("one", "one").unwrap();
+    app.library.create_workspace("one", None).unwrap();
+    assert_eq!(send(&server, "POST", &path, body, token).await.0, 409);
+}
+
+#[tokio::test]
 async fn reader_questions_reject_unbound_pages_unverified_text_and_remote_dispatch() {
     let root = tempfile::tempdir().unwrap();
     let app = App::isolated(root.path()).unwrap();

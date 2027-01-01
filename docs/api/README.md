@@ -40,6 +40,7 @@ Use `/api/v1` as the prefix. In the table, `{ws}` identifies a workspace and `{p
 | `GET /workspaces` | Available workspaces. Use the returned IDs in subsequent requests. |
 | `GET /workspaces/{ws}/papers` | Papers in the selected workspace. |
 | `GET /workspaces/{ws}/papers/{paper}/pages/1` | Extracted text for the first page. Page numbers start at 1. |
+| `POST /workspaces/{ws}/papers/{paper}/find` | Send `{"query":"results"}` and `X-Workspace-Instance`. Literal, case-insensitive search within one paper, up to 160 characters. Each hit is `[page, start, end]` with a 1-based page and zero-based, half-open UTF-16 offsets into the page text. `truncated` indicates more than 10,000 hits. |
 | `POST /workspaces/{ws}/papers/{paper}/ask` | A question scoped to one paper. See the reader example below. |
 | `POST /chat` | Workspace question with `workspace_id` and `message`. Rust also requires the current model revision. |
 | `GET /llm/current` | Python model destination, revision and remote flag. Rust exposes these fields under `GET /status`. |

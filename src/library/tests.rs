@@ -247,6 +247,11 @@ fn pdf_source_numbers_include_blank_pages() {
     assert_eq!(result.paper.status, "imported");
     assert_eq!(result.warnings.len(), 1);
     assert_eq!(lib.search("a", "omega", 3).unwrap()[0].page, 3);
+    let found = lib.find_in_paper("a", &result.paper.id, "OMEGA").unwrap();
+    assert_eq!(found.pages, 3);
+    assert_eq!(found.hits.len(), 1);
+    assert_eq!(found.hits[0].0, 3);
+    assert_eq!(found.hits[0].2 - found.hits[0].1, 5);
     assert!(
         lib.page("a", &result.paper.id, 2)
             .unwrap()
@@ -254,6 +259,22 @@ fn pdf_source_numbers_include_blank_pages() {
             .is_empty()
     );
     assert!(lib.page("a", &result.paper.id, 4).is_err());
+}
+
+#[test]
+fn reader_find_only_reports_truncation_after_an_additional_match() {
+    let (_root, lib) = library();
+    for count in [10_000, 10_001] {
+        let text = "🤝".repeat(count);
+        let paper = lib
+            .import_bytes("a", "many.txt", text.as_bytes())
+            .unwrap()
+            .paper;
+        let found = lib.find_in_paper("a", &paper.id, "🤝").unwrap();
+        assert_eq!(found.hits.len(), 10_000);
+        assert_eq!(found.truncated, count > 10_000);
+        assert_eq!(found.hits[9_999], (1, 19_998, 20_000));
+    }
 }
 
 #[test]

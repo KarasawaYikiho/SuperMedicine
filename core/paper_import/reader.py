@@ -1,12 +1,14 @@
-"""Read a single page from the checked local archive and validate reader turns."""
+"""Read and search a checked archive snapshot and validate reader turns."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
+import re
 from typing import Any
 
 from core.paper_import.contracts import MissingPaperSourceError, UnsupportedPaperFormatError
@@ -77,30 +79,79 @@ def legacy_pages(path: Path, paper_id: str, modified_ns: int, size: int) -> int:
     return int(bool(readable_text(content).strip()))
 
 
-def page_text(path: Path, paper_id: str, page: int) -> tuple[str, int]:
-    if type(page) is not int or page < 1:
-        raise ValueError("请输入有效页码。")
+def _open_document(path: Path, paper_id: str) -> tuple[int, Callable[[int], str]]:
+    """Verify and parse once per operation, including multi-page searches."""
     content = _verified(path, paper_id)
     if path.suffix == ".pdf":
         reader = _pdf(content)
-        pages = len(reader.pages)
-        if page > pages:
-            raise ValueError("页码超出论文范围。")
-        try:
-            text = reader.pages[page - 1].extract_text() or ""
-        except Exception as exc:
-            raise UnsupportedPaperFormatError("无法提取本页文字。") from exc
-    else:
-        if page != 1:
-            raise ValueError("页码超出论文范围。")
-        pages = 1
-        try:
-            text = readable_text(content)
-        except UnicodeError as exc:
-            raise UnsupportedPaperFormatError("请以 UTF-8 编码重新导入文档。") from exc
+
+        def extract(page: int) -> str:
+            try:
+                text = reader.pages[page - 1].extract_text() or ""
+            except Exception as exc:
+                raise UnsupportedPaperFormatError("无法提取本页文字。") from exc
+            return _display_text(text)
+
+        return len(reader.pages), extract
+    try:
+        text = _display_text(readable_text(content))
+    except UnicodeError as exc:
+        raise UnsupportedPaperFormatError("请以 UTF-8 编码重新导入文档。") from exc
+    return 1, lambda page: text
+
+
+def _display_text(text: str) -> str:
     if "\x00" in text or len(text.encode("utf-8")) > 16 * 1024 * 1024:
         raise UnsupportedPaperFormatError("本页文字无法显示。")
-    return text.replace("\r\n", "\n").replace("\r", "\n"), pages
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def page_text(path: Path, paper_id: str, page: int) -> tuple[str, int]:
+    if type(page) is not int or page < 1:
+        raise ValueError("请输入有效页码。")
+    pages, read = _open_document(path, paper_id)
+    if page > pages:
+        raise ValueError("页码超出论文范围。")
+    return read(page), pages
+
+
+@dataclass(frozen=True, slots=True)
+class PaperMatches:
+    paper_id: str
+    pages: int
+    hits: list[tuple[int, int, int]]
+    truncated: bool
+
+
+def find_text(
+    path: Path, paper_id: str, query: str, cancelled: Callable[[], bool] | None = None,
+) -> PaperMatches:
+    """Return page numbers and half-open UTF-16 offsets, never excerpts."""
+    query = query.strip()
+    if not query or len(query) > 160 or any(
+        ord(c) < 32 or 127 <= ord(c) <= 159 or 0xD800 <= ord(c) <= 0xDFFF for c in query
+    ):
+        raise ValueError("请输入 1 至 160 字的查找内容。")
+    pattern = re.compile(re.escape(query), re.IGNORECASE)
+    pages, read = _open_document(path, paper_id)
+    hits: list[tuple[int, int, int]] = []
+    remaining = 64 * 1024 * 1024
+    for page in range(1, pages + 1):
+        if cancelled and cancelled():
+            raise InterruptedError("查找已取消。")
+        text = read(page)
+        remaining -= len(text.encode("utf-8"))
+        if remaining < 0:
+            raise UnsupportedPaperFormatError("原文过长，请改用页内查找。")
+        previous = offset = 0
+        for match in pattern.finditer(text):
+            if len(hits) == 10_000:
+                return PaperMatches(paper_id, pages, hits, True)
+            start = offset + len(text[previous:match.start()].encode("utf-16-le")) // 2
+            offset = start + len(match[0].encode("utf-16-le")) // 2
+            previous = match.end()
+            hits.append((page, start, offset))
+    return PaperMatches(paper_id, pages, hits, False)
 
 
 def _text(value: Any, limit: int) -> str:

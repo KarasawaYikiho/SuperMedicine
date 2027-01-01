@@ -1509,6 +1509,12 @@
       "expected_result": "Reads the specified page from the selected paper in the active workspace."
     },
     {
+      "feature_id": "web:POST /api/v1/workspaces/{workspace_id}/papers/{paper_id}/find",
+      "category": "web",
+      "entrypoint": "web:POST /api/v1/workspaces/{workspace_id}/papers/{paper_id}/find",
+      "expected_result": "Find literal text across one verified paper and return bounded positions without sending content to a model."
+    },
+    {
       "feature_id": "web:POST /api/v1/workspaces/{workspace_id}/papers/{paper_id}/ask",
       "category": "web",
       "entrypoint": "web:POST /api/v1/workspaces/{workspace_id}/papers/{paper_id}/ask",

@@ -8,7 +8,7 @@ globalThis.createPaperReader = function ({ api, authorize, confirm, settings, to
     const sessions = new Map();
     const key = (ws, id) => JSON.stringify([ws, id]);
     let active, pageRequest, chatRequest, selection = "", size = 18;
-    let hits = [], hit = 0;
+    const finder = createReaderSearch(el, api, () => active, page => read(page, "", true), showMatch);
     const kit = globalThis.SMChat;
     const context = kit.panel({
         mount: el("context"), thread, input: question, getOwner: () => active?.verified ? active.state : null,
@@ -37,11 +37,14 @@ globalThis.createPaperReader = function ({ api, authorize, confirm, settings, to
         context.update();
         if (!active) return;
         const { quote, page, pages, log } = active.state;
+        const displayed = active.displayPage || page;
+        el("search").disabled = !pages;
+        el("find-all").hidden = pages <= 1;
         const busy = Boolean(chatRequest);
         const ready = active.verified && Boolean(quote || active.content?.trim());
         el("page").disabled = !pages || Boolean(pageRequest);
-        el("prev").disabled = el("page").disabled || page <= 1;
-        el("next").disabled = el("page").disabled || page >= pages;
+        el("prev").disabled = el("page").disabled || displayed <= 1;
+        el("next").disabled = el("page").disabled || displayed >= pages;
         el("clear").disabled = busy || !log.length;
         el("quoted").hidden = !quote;
         el("excerpt").textContent = quote?.text || "";
@@ -80,35 +83,6 @@ globalThis.createPaperReader = function ({ api, authorize, confirm, settings, to
         text.replaceChildren(content.slice(0, start), mark, content.slice(end));
         mark.scrollIntoView({ block: "center" });
     }
-    function find(delta = 0) {
-        const query = el("query").value.trim();
-        if (!delta) {
-            hit = 0;
-            hits = [];
-            if (query) {
-                const pattern = new RegExp(query.replace(/[.*+?^\x24{}()|[\]\\]/g, "\\$&"), "giu");
-                // Bound allocations for multi-megabyte single-page documents.
-                for (const match of active.content.matchAll(pattern)) {
-                    hits.push([match.index, match.index + match[0].length]);
-                    if (hits.length === 10000) break;
-                }
-            }
-        } else if (hits.length) hit = (hit + delta + hits.length) % hits.length;
-        el("count").textContent = query ? hits.length ? (hit + 1) + "/" + hits.length +
-            (hits.length === 10000 ? "+" : "") : "无匹配" : "";
-        showMatch(...(hits[hit] || []));
-    }
-    function search(show) {
-        el("find").hidden = !show;
-        el("search").setAttribute("aria-expanded", String(show));
-        if (show) {
-            el("query").focus();
-            el("query").select();
-        } else {
-            el("query").value = "";
-            find();
-        }
-    }
     function stop() {
         if (!chatRequest) return;
         chatRequest.abort();
@@ -119,14 +93,15 @@ globalThis.createPaperReader = function ({ api, authorize, confirm, settings, to
     }
     function close() {
         if (!active) return;
+        if (active.content) active.state.readTop = el("scroll").scrollTop;
         stop();
+        finder.close();
         pageRequest?.abort();
         pageRequest = null;
         kit.detach(active.state.log);
         active = null;
         context.update();
         selection = "";
-        hits = [];
         if (dialog.open) dialog.close();
         text.replaceChildren();
         el("messages").replaceChildren();
@@ -145,9 +120,13 @@ globalThis.createPaperReader = function ({ api, authorize, confirm, settings, to
         el("page-status").textContent = error.message;
         el("retry").hidden = false;
     }
-    async function read(page, target = "") {
+    async function read(page, target = "", fromFind = false, restoreTop = 0) {
         const owner = active;
         const state = owner.state;
+        if (target) finder.close();
+        finder.beforeRead(fromFind);
+        owner.displayPage = page;
+        owner.loading = true;
         pane("read");
         pageRequest?.abort();
         const request = new AbortController();
@@ -155,8 +134,6 @@ globalThis.createPaperReader = function ({ api, authorize, confirm, settings, to
         owner.retry = null;
         owner.content = "";
         selection = "";
-        hits = [];
-        el("count").textContent = "";
         text.replaceChildren();
         el("selection-info").textContent = "选中原文后可引用提问";
         el("scroll").scrollTop = 0;
@@ -172,18 +149,21 @@ globalThis.createPaperReader = function ({ api, authorize, confirm, settings, to
                 throw new Error("原文与所选论文或页码不一致。");
             }
             state.page = page;
+            owner.loading = false;
             owner.content = data.text;
             el("page-label").textContent = (owner.format ? owner.format + "    /    " : "") + "第 " + page + " 页";
             el("page-status").textContent = data.text.trim() ? "" : "本页没有可读文字。";
             if (target) {
-                search(false);
                 const pos = data.text.indexOf(target);
                 showMatch(pos, pos + target.length);
-            } else find();
+            } else {
+                finder.pageReady();
+                if (restoreTop) el("scroll").scrollTop = restoreTop;
+            }
         } catch (error) {
             if (pageRequest !== request) return;
-            state.page = page;
-            offerRetry(error, () => read(page, target));
+            owner.loading = false;
+            offerRetry(error, () => read(page, target, fromFind, restoreTop));
         } finally {
             if (pageRequest === request) {
                 pageRequest = null;
@@ -257,7 +237,7 @@ globalThis.createPaperReader = function ({ api, authorize, confirm, settings, to
         const request = pageRequest = new AbortController();
         pane("read");
         feedback();
-        search(false);
+        finder.close();
         el("page-status").textContent = "正在读取论文…";
         el("retry").hidden = true;
         el("title").textContent = "论文阅读器";
@@ -292,7 +272,7 @@ globalThis.createPaperReader = function ({ api, authorize, confirm, settings, to
             thread.scrollTop = thread.scrollHeight;
             if (state.pages) {
                 const n = page || state.page;
-                await read(n >= 1 && n <= state.pages ? n : 1, fragment);
+                await read(n >= 1 && n <= state.pages ? n : 1, fragment, false, page ? 0 : state.readTop);
             } else {
                 state.quote = null;
                 el("page-status").textContent = paper.status === "ocr_required" ? "请先识别扫描件中的文字。" :
@@ -467,18 +447,18 @@ globalThis.createPaperReader = function ({ api, authorize, confirm, settings, to
     grip.addEventListener("dblclick", () => split(60));
     dialog.addEventListener("cancel", e => {
         e.preventDefault();
-        if (!el("find").hidden && dialog.dataset.pane === "read") search(false);
+        if (!el("find").hidden && dialog.dataset.pane === "read") finder.close(true);
         else close();
     });
     dialog.addEventListener("keydown", e => {
         if (e.isComposing) return;
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
             e.preventDefault();
-            if (el("conversation").contains(e.target)) {
+            if (!e.shiftKey && el("conversation").contains(e.target)) {
                 context.find();
             } else {
                 pane("read");
-                search(true);
+                finder.open(e.shiftKey);
             }
         }
     });
@@ -488,23 +468,18 @@ globalThis.createPaperReader = function ({ api, authorize, confirm, settings, to
     el("theme").addEventListener("click", toggleTheme);
     el("settings").addEventListener("click", () => { close(); settings(); });
     el("retry").addEventListener("click", () => active?.retry?.());
-    el("prev").addEventListener("click", () => read(active.state.page - 1));
-    el("next").addEventListener("click", () => read(active.state.page + 1));
+    el("prev").addEventListener("click", () => read(active.displayPage - 1));
+    el("next").addEventListener("click", () => read(active.displayPage + 1));
     el("pager").addEventListener("submit", e => {
         e.preventDefault();
         const n = Number(el("page").value);
         if (!Number.isInteger(n) || n < 1 || n > active.state.pages) {
-            el("page").value = String(active.state.page);
+            el("page").value = String(active.displayPage);
             el("page").select();
         } else read(n);
     });
     el("smaller").addEventListener("click", () => scale(-2));
     el("larger").addEventListener("click", () => scale(2));
-    el("search").addEventListener("click", () => search(el("find").hidden));
-    el("find-close").addEventListener("click", () => search(false));
-    el("query").addEventListener("input", () => find());
-    el("find").addEventListener("submit", e => { e.preventDefault(); find(1); });
-    el("find-prev").addEventListener("click", () => find(-1));
     document.addEventListener("selectionchange", updateSelection);
     el("quote").addEventListener("pointerdown", e => e.preventDefault());
     el("quote").addEventListener("click", () => {
@@ -537,3 +512,166 @@ globalThis.createPaperReader = function ({ api, authorize, confirm, settings, to
         hasDraft: () => [...sessions.values()].some(s => Boolean(s.draft || s.quote))
     };
 };
+
+// Page search stays local. Full-paper search returns offsets into verified
+// pages, so changing matches only fetches text when a page boundary is crossed.
+function createReaderSearch(el, api, current, navigate, highlight) {
+    const form = el("find"), input = el("query"), scope = el("find-all");
+    const counter = el("count"), error = el("find-error");
+    const limit = 10000;
+    let whole = false, timer, request, hits = [], index = -1, truncated = false;
+
+    function reset() {
+        if (timer != null) clearTimeout(timer);
+        timer = null;
+        request?.abort();
+        request = null;
+        hits = [];
+        index = -1;
+        truncated = false;
+        counter.textContent = "";
+        error.hidden = true;
+        error.textContent = "";
+    }
+    function scopeMode(full) {
+        whole = full && current()?.state.pages > 1;
+        scope.setAttribute("aria-pressed", String(whole));
+        input.placeholder = whole ? "查找全文" : "查找本页文字";
+        input.setAttribute("aria-label", input.placeholder);
+    }
+    function open(full) {
+        form.hidden = false;
+        el("search").setAttribute("aria-expanded", "true");
+        if (full && !whole) {
+            scopeMode(true);
+            search();
+        }
+        input.focus();
+        input.select();
+    }
+    function close(restoreFocus = false) {
+        reset();
+        form.hidden = true;
+        el("search").setAttribute("aria-expanded", "false");
+        input.value = "";
+        scopeMode(false);
+        if (current()) highlight();
+        if (restoreFocus) el("search").focus();
+    }
+    function show() {
+        const owner = current();
+        const count = hits.length + (truncated ? "+" : "");
+        counter.textContent = !hits.length ? "无匹配" : index < 0 ?
+            "共 " + count + " 处" : (index + 1) + "/" + count;
+        if (index < 0) return highlight();
+        const [page, start, end] = hits[index];
+        if (owner.state.page !== page || owner.loading) return navigate(page);
+        if (end > owner.content.length) {
+            reset();
+            return failure("原文已变化，请重新查找。");
+        }
+        highlight(start, end);
+    }
+    function failure(message) {
+        counter.textContent = "";
+        error.hidden = false;
+        error.textContent = message;
+    }
+    function local(query) {
+        const owner = current();
+        const pattern = new RegExp(query.replace(/[.*+?^\x24{}()|[\]\\]/g, "\\$&"), "giu");
+        for (const match of owner.content.matchAll(pattern)) {
+            if (hits.length === limit) {
+                truncated = true;
+                break;
+            }
+            hits.push([owner.state.page, match.index, match.index + match[0].length]);
+        }
+        index = hits.length ? 0 : -1;
+        show();
+    }
+    async function across(query, reverse) {
+        const owner = current();
+        const pending = request = new AbortController();
+        counter.textContent = "查找中…";
+        try {
+            const result = await api("POST", owner.path + "/find", { query }, pending.signal);
+            if (pending !== request || current() !== owner) return;
+            if (result.paper_id !== owner.id || result.pages !== owner.state.pages ||
+                !Array.isArray(result.hits) || result.hits.length > limit ||
+                !result.hits.every(item => Array.isArray(item) && item.length === 3 &&
+                    item.every(Number.isSafeInteger) && item[0] >= 1 && item[0] <= result.pages &&
+                    item[1] >= 0 && item[2] > item[1])) {
+                return failure("查找结果与原文不符，请重新打开论文。");
+            }
+            hits = result.hits;
+            truncated = result.truncated === true;
+            locate(reverse);
+        } catch (reason) {
+            if (pending === request) failure(reason.publicReason || "查找失败，请重试或改用本页查找。");
+        } finally {
+            if (pending === request) request = null;
+        }
+    }
+    function locate(reverse) {
+        const page = current().state.page;
+        index = reverse ? hits.findLastIndex(item => item[0] <= page) : hits.findIndex(item => item[0] >= page);
+        if (index < 0 && hits.length) index = reverse ? hits.length - 1 : 0;
+        show();
+    }
+    function search(delay = false, reverse = false) {
+        reset();
+        const owner = current();
+        if (!owner?.verified || owner.loading) return;
+        const query = input.value.trim();
+        if (!query) return highlight();
+        if (!whole) return local(query);
+        highlight();
+        if (!delay) return across(query, reverse);
+        timer = setTimeout(() => {
+            timer = null;
+            across(query, reverse);
+        }, 400);
+    }
+    function move(delta) {
+        if (timer != null || !error.hidden) return search(false, delta < 0);
+        if (request || !hits.length) return;
+        if (index < 0) return locate(delta < 0);
+        index = (index + delta + hits.length) % hits.length;
+        show();
+    }
+    function pageReady() {
+        if (!whole || !hits.length) return search();
+        const page = current().state.page;
+        if (hits[index]?.[0] !== page) index = hits.findIndex(item => item[0] === page);
+        show();
+    }
+    function beforeRead(fromFind) {
+        if (!fromFind) {
+            if (whole && hits.length) index = -1;
+            else reset();
+        }
+    }
+    scope.addEventListener("click", () => {
+        scopeMode(!whole);
+        search();
+        input.focus();
+    });
+    el("search").addEventListener("click", () => form.hidden ? open() : close(true));
+    el("find-close").addEventListener("click", () => close(true));
+    input.addEventListener("input", event => {
+        if (event.isComposing) reset();
+        else search(true);
+    });
+    input.addEventListener("keydown", event => {
+        if (event.isComposing || event.keyCode === 229) return;
+        if (event.key === "Enter" || event.key === "Escape") {
+            event.preventDefault();
+            if (event.key === "Escape") close(true);
+            else move(event.shiftKey ? -1 : 1);
+        }
+    });
+    form.addEventListener("submit", event => { event.preventDefault(); move(1); });
+    el("find-prev").addEventListener("click", () => move(-1));
+    return { open, close, beforeRead, pageReady };
+}

@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-__version__ = "0.6.1b0"
-PUBLIC_VERSION = "Beta0.6.1"
-API_VERSION = "0.6.1"
+__version__ = "0.6.2b0"
+PUBLIC_VERSION = "Beta0.6.2"
+API_VERSION = "0.6.2"
 
 if TYPE_CHECKING:
     from core.config_center import ConfigCenter

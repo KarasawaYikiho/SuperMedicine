@@ -3,7 +3,7 @@
 [简体中文](README.zh-CN.md) · [Installation](docs/guides/INSTALL.md) · [Changelog](CHANGELOG.md)
 
 <!-- BEGIN GENERATED: release-metadata -->
-Source version **Beta0.6.1** · [Downloads](https://github.com/KarasawaYikiho/SuperMedicine/releases)
+Source version **Beta0.6.2** · [Downloads](https://github.com/KarasawaYikiho/SuperMedicine/releases)
 <!-- END GENERATED: release-metadata -->
 
 <a id="product"></a>
@@ -45,7 +45,7 @@ Open <http://127.0.0.1:8000>. To use OpenTUI from source, install Node.js 26.4.0
 ## Read your first paper
 
 1. Create a workspace and import a PDF with selectable text, a UTF-8 text file or Markdown.
-2. Open the paper title and check a passage. Search the current page with Ctrl+F.
+2. Open the paper title and check a passage. Search the current page with Ctrl+F or the whole paper with Ctrl+Shift+F.
 3. [Configure a model](docs/guides/getting-started.md#model), select the passage and ask which claims it supports. Click a cited page to check the answer.
 
 <a id="documentation"></a>

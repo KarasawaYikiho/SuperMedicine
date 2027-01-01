@@ -37,6 +37,10 @@ pub(super) fn routes() -> Router<App> {
         .route("/workspaces/{ws}/papers/{id}/enrich", post(enrich))
         .route("/workspaces/{ws}/papers/{id}/pages/{page}", get(page))
         .route(
+            "/workspaces/{ws}/papers/{id}/find",
+            post(find_in_paper).layer(DefaultBodyLimit::max(4096)),
+        )
+        .route(
             "/workspaces/{ws}/papers/{id}/ask",
             post(ask_paper).layer(DefaultBodyLimit::max(128 * 1024)),
         )
@@ -151,6 +155,22 @@ async fn page(
     })
     .await
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Find {
+    query: String,
+}
+async fn find_in_paper(
+    State(app): State<App>,
+    h: HeaderMap,
+    Path((ws, id)): Path<(String, String)>,
+    Json(find): Json<Find>,
+) -> Reply {
+    let library = bound(&app, &h, &ws)?;
+    app.blocking(move || payload(library.find_in_paper(&ws, &id, &find.query)?))
+        .await
+}
+
 #[derive(Deserialize)]
 struct Upload {
     filename: String,

@@ -62,8 +62,8 @@ async def _stop_task(task: asyncio.Task[Any]) -> None:
         task.exception()
 
 
-async def _http_chat(connection: Request, work: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
-    """Forward client disconnects to a synchronous conversation worker."""
+async def _until_disconnect(connection: Request, work: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    """Forward client disconnects to a synchronous worker."""
     stopped = Event()
 
     async def watch() -> None:
@@ -142,7 +142,7 @@ def register_status_routes(app: Any, runtime: WebRuntime) -> None:
             return web_error("agent_mode must be 'single' or 'multi'", 400)
 
         try:
-            result = await _http_chat(
+            result = await _until_disconnect(
                 connection, runtime.execute_chat_message,
                 message, workspace_id=workspace_id, agent_mode=agent_mode,
                 **_conversation_options(request, instance),
@@ -166,7 +166,7 @@ def register_status_routes(app: Any, runtime: WebRuntime) -> None:
         options = _conversation_options(request, instance)
         if not options:
             raise APIError(400, "invalid_context", "请提供对话标识。")
-        return await _http_chat(
+        return await _until_disconnect(
             connection, runtime.update_context,
             workspace_id=request.get("workspace_id"), paper_id=request.get("paper_id"),
             action=request.get("action", ""), agent_mode=request.get("agent_mode"), **options,
@@ -278,6 +278,19 @@ def register_workspace_paper_routes(app: Any, runtime: WebRuntime) -> None:
         source = result.data
         return {"paper_id": paper_id, "page": page, "pages": source.pages, "text": source.text}
 
+    @app.post("/api/v1/workspaces/{workspace_id}/papers/{paper_id}/find")
+    async def find_in_paper(
+        workspace_id: str, paper_id: str, request: dict[str, Any], connection: Request,
+        instance: str = Header(alias="X-Workspace-Instance"),
+    ) -> Any:
+        if set(request) != {"query"} or not isinstance(request["query"], str):
+            raise APIError(400, "invalid_query", "请输入查找内容。")
+        result = await _until_disconnect(
+            connection, runtime.service("paper_rag").find_in_paper,
+            workspace_id, paper_id, request["query"], instance=instance,
+        )
+        return service_data(result)
+
     @app.post("/api/v1/workspaces/{workspace_id}/papers/{paper_id}/ask")
     async def ask_paper(
         workspace_id: str, paper_id: str, request: dict[str, Any], connection: Request,
@@ -288,7 +301,7 @@ def register_workspace_paper_routes(app: Any, runtime: WebRuntime) -> None:
             return stream_reader(lambda progress, cancelled: _answer_paper(
                 workspace_id, paper_id, request, instance, progress, cancelled,
             ))
-        return await _http_chat(connection, _answer_paper, workspace_id, paper_id, request, instance)
+        return await _until_disconnect(connection, _answer_paper, workspace_id, paper_id, request, instance)
 
     def _answer_paper(
         workspace_id: str, paper_id: str, request: dict[str, Any], instance: str | None,

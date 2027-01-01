@@ -3,7 +3,7 @@
 [English](README.md) · [安装指南](docs/guides/INSTALL.md) · [版本记录](CHANGELOG.md)
 
 <!-- BEGIN GENERATED: release-metadata -->
-源码版本 **Beta0.6.1** · [下载发布包](https://github.com/KarasawaYikiho/SuperMedicine/releases)
+源码版本 **Beta0.6.2** · [下载发布包](https://github.com/KarasawaYikiho/SuperMedicine/releases)
 <!-- END GENERATED: release-metadata -->
 
 <a id="product"></a>
@@ -45,7 +45,7 @@ supermedicine web
 ## 阅读第一篇论文
 
 1. 新建工作区，导入可选中文字的 PDF、UTF-8 文本或 Markdown 文件。
-2. 点击论文标题查看正文。按 Ctrl+F 查找本页关键词。
+2. 点击论文标题查看正文。按 Ctrl+F 查找本页，按 Ctrl+Shift+F 查找全文。
 3. [配置模型](docs/guides/WEB.md#第一次使用)，选中一段文字，点击「引用选文」，提问“这段文字支持哪些结论？”点击回答下方的页码核对原文。
 
 <a id="documentation"></a>

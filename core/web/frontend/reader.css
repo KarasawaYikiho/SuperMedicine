@@ -40,6 +40,21 @@ body:has(#paper-reader[open]) { overflow: hidden; }
 #reader-find { padding: 8px 18px; gap: 5px; border-bottom: 1px solid var(--border); background: var(--surface); }
 #reader-query { flex: 1; min-width: 40px; padding: 6px 9px; }
 #reader-find .icon-btn { font-size: 18px; width: 32px; height: 32px; }
+#reader-find-all { padding: 5px 9px; font-size: 13px; border-radius: 7px; color: var(--muted); white-space: nowrap; }
+#reader-find-all:is(:hover, [aria-pressed="true"]) { background: var(--tint); color: var(--accent); }
+#reader-find-all[aria-pressed="true"] { box-shadow: inset 0 0 0 1px var(--accent); }
+#reader-count { white-space: nowrap; font-variant-numeric: tabular-nums; }
+#reader-find-error { padding: 6px 16px; color: var(--danger); background: var(--surface); font-size: 13px; }
+#reader-document { container-type: inline-size; }
+@container (max-width: 410px) {
+    #reader-find { padding-inline: 8px; gap: 2px; }
+    #reader-find .icon-btn { flex: none; width: 28px; }
+    #reader-find-all { padding-inline: 6px; }
+    #reader-count { font-size: 12px; }
+    #reader-document .reader-controls > strong { display: none; }
+    #reader-document .reader-controls { padding-inline: 8px; gap: 3px; }
+    #reader-document .reader-type { margin-left: auto; }
+}
 #reader-scroll, #reader-thread { overflow-y: auto; overscroll-behavior: contain; flex: 1; min-height: 0; }
 #reader-scroll { padding: clamp(14px, 2.2vw, 40px); }
 .reader-sheet {

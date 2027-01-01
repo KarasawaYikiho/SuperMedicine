@@ -66,9 +66,46 @@ def test_archive_page_is_bound_to_workspace_paper_and_snapshot(reader, tmp_path)
     path.write_text(json.dumps(data), encoding="utf-8")
     assert client.get(paper + "/pages/1").json()["text"] == ARTICLE
     (copy / "originals" / (data["id"] + ".md")).write_text("replacement", encoding="utf-8")
-    for response in [client.get(paper + "/pages/1"), client.post(paper + "/ask", json=QUESTION)]:
+    headers = {"X-Workspace-Instance": client.get("/api/v1/workspaces/reader").json()["instance_id"]}
+    for response in [
+        client.get(paper + "/pages/1"), client.post(paper + "/ask", json=QUESTION),
+        client.post(paper + "/find", headers=headers, json={"query": "replacement"}),
+    ]:
         assert response.status_code == 404
         assert str(tmp_path) not in response.text and "replacement" not in response.text
+
+
+def test_reader_find_is_literal_local_and_uses_utf16_positions(reader, tmp_path):
+    client, paper, other, calls, _ = reader
+    headers = {"X-Workspace-Instance": client.get("/api/v1/workspaces/reader").json()["instance_id"]}
+    source = tmp_path / "literal.txt"
+    source.write_bytes("🧭A+B 中a+b\r\nprivate".encode())
+    pid = PaperImporter(tmp_path).import_file("reader", source).metadata.id
+    url = paper.rsplit("/", 1)[0] + "/" + pid + "/find"
+    found = client.post(url, headers=headers, json={"query": "a+b"})
+    assert found.json() == {
+        "paper_id": pid, "pages": 1, "hits": [[1, 2, 5], [1, 7, 10]], "truncated": False,
+    }
+    assert client.post(url, headers=headers, json={"query": "private"}).json()["hits"] == [[1, 11, 18]]
+    assert client.post(other + "/find", headers=headers, json={"query": "private"}).json()["hits"] == []
+    assert client.post(url, json={"query": "a+b"}).status_code in (400, 422)
+    for body in [{"query": " "}, {"query": "字" * 161}, {"query": False}, {"query": "a\nb"}, {"query": "x", "page": 1}]:
+        assert client.post(url, headers=headers, json=body).status_code == 400
+    assert not calls
+
+
+@pytest.mark.parametrize("count", [10000, 10001])
+def test_reader_find_caps_positions_without_overstating_matches(tmp_path, count):
+    from hashlib import sha256
+
+    from core.paper_import.reader import find_text
+
+    path = tmp_path / "many.txt"
+    content = ("🤝" * count).encode()
+    path.write_bytes(content)
+    found = find_text(path, sha256(content).hexdigest(), "🤝")
+    assert len(found.hits) == 10000 and found.hits[-1] == (1, 19998, 20000)
+    assert found.truncated == (count > 10000)
 
 
 def test_reader_evidence_and_followups_stay_in_one_paper(reader):
@@ -121,6 +158,7 @@ def test_same_name_recreation_invalidates_reader(reader, tmp_path):
     assert client.get("/api/v1/workspaces/reader").json()["instance_id"] != instance
     assert client.get(paper, headers=headers).status_code == 409
     assert client.get(paper + "/pages/1", headers=headers).status_code == 409
+    assert client.post(paper + "/find", headers=headers, json={"query": "only"}).status_code == 409
     assert client.post(paper + "/ask", headers=headers, json=QUESTION).status_code == 409
     assert not calls
 
@@ -171,6 +209,8 @@ def test_legacy_pdf_keeps_empty_page_numbers(reader, tmp_path):
     assert client.get(url).json()["pages"] == 2
     assert client.get(url + "/pages/1").json()["text"] == ""
     assert client.get(url + "/pages/2").json()["text"].strip() == "Page two"
+    headers = {"X-Workspace-Instance": client.get("/api/v1/workspaces/reader").json()["instance_id"]}
+    assert client.post(url + "/find", headers=headers, json={"query": "TWO"}).json()["hits"] == [[2, 5, 8]]
     assert client.post(url + "/ask", json=QUESTION).status_code == 422
     assert client.post(url + "/ask", json={**QUESTION, "page": 2}).json()["status"] == "success"
     assert len(calls) == 1

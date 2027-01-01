@@ -111,8 +111,8 @@ castaway 0.2.4  MIT  [040]
 cbc 0.1.2  MIT OR Apache-2.0  [012] [041]
   https://static.crates.io/crates/cbc/cbc-0.1.2.crate
 
-cc 1.16.0  MIT OR Apache-2.0  [022] [042]
-  https://static.crates.io/crates/cc/cc-1.16.0.crate
+cc 1.17.0  MIT OR Apache-2.0  [022] [042]
+  https://static.crates.io/crates/cc/cc-1.17.0.crate
 
 cff-parser 0.2.0  MIT OR Apache-2.0  [022] [043]
   https://static.crates.io/crates/cff-parser/cff-parser-0.2.0.crate
@@ -279,8 +279,8 @@ filtra_kernels 0.1.1  Apache-2.0 OR MIT  [084] [087]
 filtra_types 0.1.1  Apache-2.0 OR MIT  [084] [087]
   https://static.crates.io/crates/filtra_types/filtra_types-0.1.1.crate
 
-find-msvc-tools 0.1.18  MIT OR Apache-2.0  [022] [042]
-  https://static.crates.io/crates/find-msvc-tools/find-msvc-tools-0.1.18.crate
+find-msvc-tools 0.1.19  MIT OR Apache-2.0  [022] [042]
+  https://static.crates.io/crates/find-msvc-tools/find-msvc-tools-0.1.19.crate
 
 flate2 1.2.0  MIT OR Apache-2.0  [022] [088]
   https://static.crates.io/crates/flate2/flate2-1.2.0.crate
@@ -813,11 +813,11 @@ tao 0.38.1  Apache-2.0  [010] [219]
 tempfile 3.27.0  MIT OR Apache-2.0  [022] [220]
   https://static.crates.io/crates/tempfile/tempfile-3.27.0.crate
 
-thiserror 2.0.30  MIT OR Apache-2.0  [017] [009]
-  https://static.crates.io/crates/thiserror/thiserror-2.0.30.crate
+thiserror 2.0.31  MIT OR Apache-2.0  [017] [009]
+  https://static.crates.io/crates/thiserror/thiserror-2.0.31.crate
 
-thiserror-impl 2.0.30  MIT OR Apache-2.0  [017] [009]
-  https://static.crates.io/crates/thiserror-impl/thiserror-impl-2.0.30.crate
+thiserror-impl 2.0.31  MIT OR Apache-2.0  [017] [009]
+  https://static.crates.io/crates/thiserror-impl/thiserror-impl-2.0.31.crate
 
 time 0.3.55  MIT OR Apache-2.0  [084] [221]
   https://static.crates.io/crates/time/time-0.3.55.crate

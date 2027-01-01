@@ -5,6 +5,8 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from io import BytesIO
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
@@ -21,7 +23,9 @@ from core.paper_import.contracts import (
     UnsupportedPaperFormatError,
 )
 from core.path_safety import validate_path_in_project_root
-from core.paper_import.reader import PaperPage, StaleWorkspaceError, legacy_pages, page_text, readable_text
+from core.paper_import.reader import (
+    PaperMatches, PaperPage, StaleWorkspaceError, find_text, legacy_pages, page_text, readable_text,
+)
 from core.secure_files import read_snapshot
 from core.serialization import json_ready
 from core.time_utils import utc_now_datetime
@@ -375,9 +379,10 @@ class PaperImporter:
         except (OSError, ValueError, MissingPaperSourceError, UnsupportedPaperFormatError):
             return 0
 
-    def read_page(
-        self, workspace_id: str, paper_id: str, page: int, *, instance: str | None = None
-    ) -> PaperPage:
+    @contextmanager
+    def _reader_source(
+        self, workspace_id: str, paper_id: str, instance: str | None,
+    ) -> Iterator[tuple[Path, PaperMetadata, str]]:
         workspace = self.workspace_manager.get_workspace(workspace_id)
         if instance is not None and instance != workspace.metadata.instance_id:
             raise StaleWorkspaceError("工作区已更换，请重新打开论文。")
@@ -386,14 +391,26 @@ class PaperImporter:
         paper = self.get_paper(workspace_id, paper_id)
         if paper.id != paper_id:
             raise MissingPaperSourceError("论文标识无效。")
-        original = self._original(workspace, paper)
-        text, pages = page_text(original, paper_id, page)
-        if self.workspace_manager.load_metadata(workspace_id).instance_id != workspace.metadata.instance_id:
+        current = workspace.metadata.instance_id
+        yield self._original(workspace, paper), paper, current
+        if self.workspace_manager.load_metadata(workspace_id).instance_id != current:
             raise StaleWorkspaceError("工作区已更换，请重新打开论文。")
-        return PaperPage(
-            workspace_id, workspace.metadata.instance_id, paper_id, paper.title or "未命名论文",
-            page, pages, text,
-        )
+
+    def read_page(
+        self, workspace_id: str, paper_id: str, page: int, *, instance: str | None = None
+    ) -> PaperPage:
+        with self._reader_source(workspace_id, paper_id, instance) as (original, paper, current):
+            text, pages = page_text(original, paper_id, page)
+            return PaperPage(
+                workspace_id, current, paper_id, paper.title or "未命名论文", page, pages, text,
+            )
+
+    def find_in_paper(
+        self, workspace_id: str, paper_id: str, query: str, *, instance: str,
+        cancelled: Callable[[], bool] | None = None,
+    ) -> PaperMatches:
+        with self._reader_source(workspace_id, paper_id, instance) as (original, _, _):
+            return find_text(original, paper_id, query, cancelled)
 
     def list_papers(self, workspace_id: str) -> list[PaperMetadata]:
         """Return all persisted paper metadata for an existing workspace."""

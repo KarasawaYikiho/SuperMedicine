@@ -29,7 +29,7 @@ from core.paper_import.contracts import (
 from core.paper_import.enrichment import PaperEnricher, PaperEnrichmentResult
 from core.paper_import.importer import PaperImporter
 from core.paper_import.online import OnlinePaperClient, OnlinePaperError
-from core.paper_import.reader import PaperPage, StaleWorkspaceError
+from core.paper_import.reader import PaperMatches, PaperPage, StaleWorkspaceError
 from core.path_safety import reject_sensitive_content, validate_destructive_path
 from core.secure_files import atomic_write, exclusive_writer, read_snapshot, read_snapshot_bytes, state_path
 from core.self_evolution import ARTIFACT_TYPE_WHITELIST, SelfEvolutionService
@@ -506,6 +506,17 @@ class PaperRAGService:
             lambda: self.importer.read_page(workspace_id, paper_id, page, instance=instance),
         )
 
+    def find_in_paper(
+        self, workspace_id: str, paper_id: str, query: str, *, instance: str,
+        cancelled: Callable[[], bool] | None = None,
+    ) -> ServiceResult[PaperMatches]:
+        return self._call(
+            "find_in_paper", None,
+            lambda: self.importer.find_in_paper(
+                workspace_id, paper_id, query, instance=instance, cancelled=cancelled,
+            ),
+        )
+
     def edit_metadata(
         self,
         workspace_id: str,
@@ -632,12 +643,12 @@ class PaperRAGService:
         elif isinstance(exc, UnsupportedPaperFormatError):
             code = "unsupported_paper_format"
         elif isinstance(exc, MissingPaperSourceError) or (
-            operation == "read_page" and isinstance(exc, FileNotFoundError)
+            operation in {"read_page", "find_in_paper"} and isinstance(exc, FileNotFoundError)
         ):
             code = (
                 "paper_not_found"
                 if operation
-                in {"show_paper", "edit_metadata", "enrich_metadata", "delete_paper", "read_page"}
+                in {"show_paper", "edit_metadata", "enrich_metadata", "delete_paper", "read_page", "find_in_paper"}
                 else "paper_source_missing"
             )
         elif isinstance(exc, InvalidWorkspaceId):
@@ -649,12 +660,13 @@ class PaperRAGService:
         else:
             code = "paper_error"
         message = str(exc)
-        if operation == "read_page":
+        if operation in {"read_page", "find_in_paper"}:
             message = {
                 "workspace_not_found": "找不到所选工作区。",
                 "paper_not_found": "论文原件缺失或已更改，请重新导入。",
-                "invalid_paper_request": "页码或原文无效，请重新打开论文。",
+                "invalid_paper_request": "请检查查找内容。" if operation == "find_in_paper" else "页码或原文无效，请重新打开论文。",
                 "invalid_workspace_id": "工作区标识无效。",
+                "paper_error": "原文暂时无法读取，请稍后重试。",
             }.get(code, message)
         return ServiceResult.failure(
             code, message, request_id=request_id, details=details, meta=self._meta(operation),

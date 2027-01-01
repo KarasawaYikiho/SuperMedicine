@@ -465,7 +465,7 @@ def test_http_disconnect_prevents_a_manual_summary_commit(chat, monkeypatch):
     from fastapi import Request
 
     from core.web.errors import APIError
-    from core.web.routes import _http_chat
+    from core.web.routes import _until_disconnect
 
     client, model, runtime = chat
     cursor = ask(client).json()["context"]["cursor"]
@@ -489,7 +489,7 @@ def test_http_disconnect_prevents_a_manual_summary_commit(chat, monkeypatch):
 
     async def invoke():
         with pytest.raises(APIError) as error:
-            await _http_chat(
+            await _until_disconnect(
                 Request({"type": "http"}, receive=disconnect), runtime.update_context,
                 workspace_id=None, conversation={"cursor": cursor}, action="compact",
                 allow_remote=True, expected_revision=revision,

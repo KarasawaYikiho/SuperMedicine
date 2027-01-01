@@ -28,6 +28,16 @@ pub struct Evidence {
     pub pmid: Option<String>,
 }
 
+/// Offsets are UTF-16 code units in the exact text returned by the reader.
+/// Positions keep the result bounded without copying private passages.
+#[derive(Debug, Serialize)]
+pub struct PaperMatches {
+    pub paper_id: String,
+    pub pages: u32,
+    pub hits: Vec<(u32, usize, usize)>,
+    pub truncated: bool,
+}
+
 fn tokens(input: &str) -> Vec<String> {
     static WORD: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"[\p{Han}]+|[a-z0-9α-ω][a-z0-9α-ω._-]*").expect("fixed token grammar")
@@ -327,6 +337,44 @@ impl Library {
     pub fn page(&self, ws: &str, id: &str, page: u32) -> Result<String> {
         self.transaction(Some(ws), false, |db| {
             Archives::default().read_page(db, ws, id, page)
+        })
+    }
+
+    pub fn find_in_paper(&self, ws: &str, id: &str, query: &str) -> Result<PaperMatches> {
+        const LIMIT: usize = 10_000;
+        let query = query.trim();
+        if query.is_empty() || query.chars().count() > 160 || query.chars().any(char::is_control) {
+            return Err(LibraryError::InvalidQuery);
+        }
+        let pattern = regex::RegexBuilder::new(&regex::escape(query))
+            .case_insensitive(true)
+            .build()
+            .map_err(|_| LibraryError::InvalidQuery)?;
+        self.transaction(Some(ws), false, |db| {
+            let pages = get_paper(db, ws, id)?.pages;
+            let mut result = PaperMatches {
+                paper_id: id.to_owned(),
+                pages,
+                hits: Vec::new(),
+                truncated: false,
+            };
+            let mut archive = Archives::default();
+            for page in 1..=pages {
+                let text = archive.read_page(db, ws, id, page)?;
+                let (mut byte, mut offset) = (0, 0);
+                for found in pattern.find_iter(&text) {
+                    if result.hits.len() == LIMIT {
+                        result.truncated = true;
+                        return Ok(result);
+                    }
+                    // Advance from the previous match, never rescan a page prefix.
+                    let start = offset + text[byte..found.start()].encode_utf16().count();
+                    offset = start + found.as_str().encode_utf16().count();
+                    byte = found.end();
+                    result.hits.push((page, start, offset));
+                }
+            }
+            Ok(result)
         })
     }
 

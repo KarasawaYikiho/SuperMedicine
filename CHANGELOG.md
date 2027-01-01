@@ -1,6 +1,16 @@
 # Changelog
 
-Source version **Beta0.6.1**.
+Source version **Beta0.6.2**.
+
+## [Beta0.6.2]
+
+### 精读与查找
+
+- 阅读器按 Ctrl+F 查找本页，点「全文」或按 Ctrl+Shift+F 搜索整篇论文。Enter 和 Shift+Enter 可跨页跳转，空白页保留原页码。查找在本机完成。
+- 在当前窗口重新打开论文可回到上次阅读位置。切换文献会取消旧查找，页面加载失败时保留上一次成功阅读的进度。
+- 更新 Windows 原生版的编译依赖和错误处理组件，核对第三方许可。
+
+Windows CI 验证包为 `SuperMedicine.Beta0.6.2.zip`。公开下载仍以 [Releases](https://github.com/KarasawaYikiho/SuperMedicine/releases) 中的最新版本为准。
 
 ## [Beta0.6.1]
 

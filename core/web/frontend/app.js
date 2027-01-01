@@ -882,7 +882,7 @@
         if (webAuthToken) opts.headers.Authorization = "Bearer " + webAuthToken;
         const chatRoute = url === "/api/v1/chat" || url === "/api/v1/chat/context";
         if (!native) {
-            const scope = url.match(/^\/api\/v1\/workspaces\/([^/?]+)\/papers\/[^/?]+(?:\/(?:pages\/\d+|ask))?$/);
+            const scope = url.match(/^\/api\/v1\/workspaces\/([^/?]+)\/papers\/[^/?]+(?:\/(?:pages\/\d+|ask|find))?$/);
             const instance = projects.get(chatRoute ? workspaceId :
                 scope && decodeURIComponent(scope[1]))?.instance_id;
             if (instance) opts.headers["X-Workspace-Instance"] = instance;
