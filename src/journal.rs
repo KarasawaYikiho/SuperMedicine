@@ -222,16 +222,23 @@ impl Library {
     pub fn log_entries(&self, after: Option<i64>) -> Result<Vec<(i64, String)>> {
         self.transaction(None, false, |tx| {
             let mut stmt = tx.prepare(if after.is_some() {
-                "SELECT id,created_at,content FROM journal WHERE id>?1 ORDER BY id LIMIT 500"
+                "SELECT id,content FROM journal WHERE id>?1 ORDER BY id LIMIT 500"
             } else {
-                "SELECT id,created_at,content FROM journal WHERE ?1 IS NULL ORDER BY id DESC LIMIT 500"
+                "SELECT id,content FROM journal WHERE ?1 IS NULL ORDER BY id DESC LIMIT 500"
             })?;
             let rows = stmt.query_map([after], |r| {
-                let content: String = r.get(2)?;
-                Ok((r.get(0)?,format!("{}  {}",r.get::<_,String>(1)?,redact(&content))))
+                // created_at stays in the database. A manual message cannot
+                // choose a severity, inject a second line or forge an event.
+                let content: String = r.get(1)?;
+                Ok((
+                    r.get(0)?,
+                    format!("[INFO]LOG_MANUAL_ENTRY: {}", redact(&content)),
+                ))
             })?;
             let mut lines = rows.collect::<rusqlite::Result<Vec<_>>>()?;
-            if after.is_none() { lines.reverse(); }
+            if after.is_none() {
+                lines.reverse();
+            }
             Ok(lines)
         })
     }
@@ -340,7 +347,7 @@ mod tests {
         assert_eq!(batch.len(), 500);
         let tail = lib.log_entries(Some(batch[499].0)).unwrap();
         assert_eq!(tail.len(), 3);
-        assert!(tail[2].1.ends_with("  503"));
+        assert_eq!(tail[2].1, "[INFO]LOG_MANUAL_ENTRY: 503");
         assert!(lib.log_entries(Some(tail[2].0)).unwrap().is_empty());
     }
     #[test]
@@ -348,5 +355,29 @@ mod tests {
         assert!(!redact("Authorization: Bearer private").contains("private"));
         assert_eq!(redact("started\nok"), "started ok");
         assert!(field("\u{1b}[2J", 16).is_err());
+    }
+
+    #[test]
+    fn log_lines_keep_user_text_separate_from_event_and_timestamp() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Library::open(dir.path()).unwrap();
+        lib.write_log("Case Study\n[ERROR]FAKE_EVENT: test")
+            .unwrap();
+        lib.write_log("Authorization: Bearer private").unwrap();
+        assert_eq!(
+            lib.logs().unwrap(),
+            "[INFO]LOG_MANUAL_ENTRY: Case Study [ERROR]FAKE_EVENT: test\n[INFO]LOG_MANUAL_ENTRY: 已省略可能含凭据的日志内容"
+        );
+        lib.transaction(None, false, |tx| {
+            let (text, created): (String, String) = tx.query_row(
+                "SELECT content,created_at FROM journal ORDER BY id LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            assert_eq!(text, "Case Study [ERROR]FAKE_EVENT: test");
+            assert!(created.ends_with('Z'));
+            Ok(())
+        })
+        .unwrap();
     }
 }

@@ -6,9 +6,12 @@ import json
 import re
 import sys
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
+from core.config_center import ConfigCenter
+from core.conversation import active_model, model_revision
+from core.llm_providers.config import is_local_endpoint, validate_base_url
 from core.runtime_paths import RuntimePaths
 from core.services import (
     AgentHarnessService,
@@ -20,8 +23,12 @@ from core.services import (
     ServiceResult,
     WorkspaceService,
 )
+from core.web.errors import APIError
 from core.web.presentation import clean_text, public_chat_result
 from permission.redaction import redact_sensitive
+
+if TYPE_CHECKING:
+    from core.tui.bridge import ChatTransfer
 
 
 _CONTROL_CHARACTERS = re.compile(r"[\x00-\x1f\x7f]")
@@ -151,7 +158,7 @@ def _presentation_entry(route: str, record: Any) -> dict[str, Any]:
         if record.get("current") and record.get("model"):
             entry["label"] += " · " + _safe_label(record["model"], "")
     elif route == "permission" and "enabled" in record and "mode" not in record:
-        entry["label"] = "Multi-Agent · " + entry["label"]
+        entry["label"] = "MultiAgent · " + entry["label"]
     return entry
 
 
@@ -174,6 +181,8 @@ def _settings_records(result: ServiceResult[Any]) -> list[dict[str, str]]:
         return []
     records: list[dict[str, str]] = []
     for section, value in result.data.items():
+        if section == "tui_theme":
+            continue
         if isinstance(value, dict):
             summary = ", ".join(
                 f"{key}={redact_sensitive(str(item))}"
@@ -184,6 +193,34 @@ def _settings_records(result: ServiceResult[Any]) -> list[dict[str, str]]:
             summary = str(redact_sensitive(str(value)))
         records.append({"section": str(section), "value": summary or "已配置"})
     return records
+
+
+def _theme(value: Any) -> dict[str, Any] | None:
+    """Reject unknown keys, control characters, paths and non-integer opacity."""
+    if not isinstance(value, dict) or set(value) != {"mode", "accent", "background", "opacity"}:
+        return None
+    if value["mode"] not in ("dark", "light", "system"):
+        return None
+    if type(value["opacity"]) is not int or not 0 <= value["opacity"] <= 100:
+        return None
+    for key in ("accent", "background"):
+        color = value[key]
+        if not isinstance(color, str) or (color and not re.fullmatch(r"#[0-9a-fA-F]{6}", color)):
+            return None
+    return dict(value)
+
+
+def _save_theme(paths: RuntimePaths, value: Any) -> dict[str, Any]:
+    theme = _theme(value)
+    if theme is None:
+        return ServiceResult.failure("invalid_theme", "请检查主题设置。").to_dict()
+    config = ConfigCenter(paths.config_path)
+    try:
+        config.set("tui_theme", theme)
+        config.save()
+    except (OSError, ValueError):
+        return ServiceResult.failure("config_conflict", "无法保存主题，请检查配置。").to_dict()
+    return ServiceResult.success(theme).to_dict()
 
 
 def catalog_snapshot(project_root: Any) -> dict[str, Any]:
@@ -198,6 +235,17 @@ def catalog_snapshot(project_root: Any) -> dict[str, Any]:
 
     workspaces = WorkspaceService(root, config_path=paths.config_path).list()
     llm = LLMService(root, config_path=paths.config_path).list_providers()
+    config = ConfigCenter(paths.config_path)
+    model = active_model(config)
+    try:
+        target = urlsplit(validate_base_url(model.base_url, model.api_format))
+        origin = f"{target.scheme}://{target.netloc}"
+    except ValueError:
+        origin = ""
+    instance = next((
+        item.get("instance_id", "") for item in _records(workspaces)
+        if isinstance(item, dict) and item.get("id") == workspace_id
+    ), "")
     experiments = _tools(paths)
     capabilities = system.plugin_capabilities()
     capability_data = (
@@ -279,10 +327,16 @@ def catalog_snapshot(project_root: Any) -> dict[str, Any]:
     return ServiceResult.success(
         {
             "pages": pages,
+            "theme": _theme(config.get("tui_theme")),
             "notices": notices,
             "runtime_state": runtime_data,
             "current_provider": _safe_label(llm.data.get("current_provider") or "", "")
             if llm.ok and isinstance(llm.data, dict) else "",
+            "workspace_instance": instance,
+            "model_revision": model_revision(config),
+            "model_remote": not is_local_endpoint(model.base_url),
+            "model_origin": origin,
+            "chat_model": _safe_label(f"{model.provider} / {model.model}", "") if model.model else "",
             "capabilities": capability_data,
         },
         meta={"service": "opentui", "operation": "catalog_snapshot"},
@@ -340,7 +394,8 @@ def _workspace_changed() -> dict[str, Any]:
 
 def _execute_chat(
     value: str, target: Any, *, expected_workspace: str | None = None,
-    progress_callback: Any = None,
+    progress_callback: Any = None, transfer: ChatTransfer | None = None,
+    request: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run TUI chat through the same Kernel runtime as Web."""
     from core.application import ApplicationFacade
@@ -364,25 +419,50 @@ def _execute_chat(
         resource_root=paths.resource_root,
         application=ApplicationFacade(paths),
     )
+    meta = {"service": "opentui", "operation": "chat"}
     try:
-        result = runtime.execute_chat_message(
-            value, workspace_id=workspace_id or None, progress_callback=progress_callback
-        )
-        view = public_chat_result(result)
-        meta = {"service": "opentui", "operation": "chat"}
-        if view["status"] != "success":
-            return ServiceResult.failure(
-                view["error"]["code"], view["error"]["message"], meta=meta,
-            ).to_dict()
-        return ServiceResult.success(
-            {"message": view["display"], "sources": view["metadata"]["sources"]},
-            meta=meta,
-        ).to_dict()
+        options: dict[str, Any] = {"workspace_id": workspace_id or None}
+        if transfer is not None and request is not None:
+            if transfer.cursor and transfer.prior is None:
+                return ServiceResult.failure(
+                    "context_expired", "上下文已失效，请开始新对话。", meta=meta,
+                ).to_dict()
+            if transfer.prior is not None:
+                runtime.context_store.restore(transfer.cursor, transfer.prior)
+            options.update(
+                conversation=request["conversation"],
+                expected_revision=request.get("model_revision"),
+                instance=request.get("workspace_instance"),
+                allow_remote=request.get("allow_remote") is True,
+            )
+        if transfer is not None and value in ("/compact", "/new"):
+            clear = value == "/new"
+            view = runtime.update_context(action="clear" if clear else "compact", **options)
+            if clear:
+                transfer.change = ("", None)
+                return ServiceResult.success({"message": "已开始新对话。"}, meta=meta).to_dict()
+            data: dict[str, Any] = {"message": "已压缩上下文。"}
+        else:
+            result = runtime.execute_chat_message(value, progress_callback=progress_callback, **options)
+            view = public_chat_result(result)
+            if view["status"] != "success":
+                return ServiceResult.failure(
+                    view["error"]["code"], view["error"]["message"], meta=meta,
+                ).to_dict()
+            data = {"message": view["display"], "sources": view["metadata"]["sources"]}
+        if transfer is not None and (context := view.get("context")):
+            cursor = context["cursor"]
+            state = runtime.context_store.export(cursor)
+            if state is None:
+                raise APIError(409, "context_expired", "上下文已失效，请开始新对话。")
+            data["context"] = context
+            transfer.change = (cursor, state)
+        return ServiceResult.success(data, meta=meta).to_dict()
+    except APIError as exc:
+        return ServiceResult.failure(exc.code, clean_text(exc.message), meta=meta).to_dict()
     except Exception:
         return ServiceResult.failure(
-            "chat_unavailable",
-            "对话服务暂时不可用，请检查模型配置后重试。",
-            meta={"service": "opentui", "operation": "chat"},
+            "chat_unavailable", "对话服务暂时不可用，请检查模型配置后重试。", meta=meta,
         ).to_dict()
     finally:
         runtime.close()
@@ -391,8 +471,11 @@ def _execute_chat(
 def _add_provider(value: str, paths: RuntimePaths) -> dict[str, Any]:
     """Configure a new provider by environment reference, never by inline key."""
     fields = value.split()
-    if len(fields) >= 4:
-        name, base_url, model, key_env, *extra = fields
+    if len(fields) >= 3:
+        name, base_url, model, *extra = fields
+        key_env = extra.pop(0) if extra and "=" not in extra[0] else None
+        if key_env == "-":
+            key_env = None
         options: dict[str, Any] = {}
         for field in extra:
             key, _, option = field.partition("=")
@@ -401,14 +484,10 @@ def _add_provider(value: str, paths: RuntimePaths) -> dict[str, Any]:
                 return ServiceResult.failure("invalid_provider_options", "请检查模型选项。").to_dict()
             options[key] = option
         try:
-            endpoint = urlsplit(base_url)
-            valid = (
-                re.fullmatch(r"[A-Za-z0-9_-]+", name)
-                and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key_env)
-                and endpoint.scheme in ("https", "http")
-                and endpoint.hostname
-                and endpoint.username is None
-                and not endpoint.query and not endpoint.fragment
+            base_url = validate_base_url(base_url)
+            valid = re.fullmatch(r"[A-Za-z0-9_-]+", name) and (
+                is_local_endpoint(base_url) if key_env is None
+                else re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key_env)
             )
         except ValueError:
             valid = False
@@ -652,6 +731,7 @@ def activate_record(
 def submit_value(
     route: str, value: str, project_root: str | Path | RuntimePaths,
     *, expected_workspace: str | None = None, progress_callback: Any = None,
+    transfer: ChatTransfer | None = None, request: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Submit the OpenTUI input bar to a route-specific application service."""
     paths = _paths(project_root)
@@ -665,7 +745,8 @@ def submit_value(
         return (created if saved.ok else saved).to_dict()
     if route == "chat":
         return _execute_chat(
-            value, paths, expected_workspace=expected_workspace, progress_callback=progress_callback
+            value, paths, expected_workspace=expected_workspace, progress_callback=progress_callback,
+            transfer=transfer, request=request,
         )
     if route == "log":
         # The bridge needs an acknowledgement, not the entire launch log.
@@ -678,12 +759,15 @@ def submit_value(
 
 
 def bridge_request(
-    request: dict[str, Any], target: Any, *, progress_callback: Any = None
+    request: dict[str, Any], target: Any, *, progress_callback: Any = None,
+    transfer: ChatTransfer | None = None,
 ) -> dict[str, Any]:
     paths = _paths(target)
     operation = str(request.get("operation") or "")
     if operation == "catalog":
         return catalog_snapshot(paths)
+    if operation == "theme":
+        return _save_theme(paths, request.get("value"))
     if operation == "multi-agent":
         return multi_agent_operation(
             str(request.get("action") or "status"), paths
@@ -713,6 +797,7 @@ def bridge_request(
             paths,
             expected_workspace=request.get("workspace_id"),
             progress_callback=progress_callback,
+            transfer=transfer, request=request,
         )
     if operation == "action":
         return perform_action(

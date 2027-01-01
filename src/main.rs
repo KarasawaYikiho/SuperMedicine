@@ -11,7 +11,7 @@ fn main() -> ExitCode {
             {
                 supermedicine::desktop::report_failure(&error.to_string());
             } else {
-                eprintln!("{}", error);
+                eprintln!("[ERROR]CLI_COMMAND_FAILED: {error}");
             }
             ExitCode::FAILURE
         }

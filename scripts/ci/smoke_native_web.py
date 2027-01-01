@@ -15,6 +15,7 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from smoke_native import Runner, SmokeError, require, sha256, validate_binary
 
@@ -38,9 +39,12 @@ class LocalApi:
         status: int = 200,
         trusted: bool = True,
         origin: str | None = None,
+        stream: bool = False,
     ) -> Any:
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=35)
         headers = {"X-SuperMedicine": "1"} if trusted else {}
+        if stream:
+            headers["Accept"] = "application/x-ndjson"
         if origin:
             headers["Origin"] = origin
         if self.instance:
@@ -58,6 +62,10 @@ class LocalApi:
             raw = reply.read()
             require(KEY.encode() not in raw, "Model secret exposed in a response")
             require(reply.getheader("Cache-Control") == "no-store", "Cacheable API")
+            if stream and reply.status == status:
+                require(reply.getheader("Content-Type") == "application/x-ndjson", "Stream not negotiated")
+                require(raw.endswith(b"\n"), "Unterminated stream")
+                return [json.loads(line) for line in raw.splitlines()]
             result = json.loads(raw)
             if reply.status != status:
                 code = (
@@ -227,6 +235,32 @@ def check_records(api: LocalApi, cli: Runner) -> None:
     require(not api.call(url)["items"], "Record removal incomplete")
 
 
+def check_conversation(api: LocalApi, endpoint: str, paper_id: str, question: dict[str, Any]) -> None:
+    """Check the shipped HTTP protocol against a real loopback model."""
+    data = dict(question, request_id=str(uuid4()), conversation={"budget": 1024})
+    events = api.call(endpoint, data, stream=True)
+    phases = [event["phase"] for event in events if event["type"] == "phase"]
+    require("retrieving" in phases and "generating" in phases, "No reader progress")
+    require(events[-1]["type"] == "done", "Missing terminal event")
+    chunks = events[len(phases):-1]
+    require(chunks and all(event["type"] == "delta" for event in chunks), "Invalid answer stream")
+    text = "".join(event["text"] for event in chunks)
+    result = events[-1]["result"]
+    require(text == "The marker is quartzprobe. [1]" and result["citations"] == [1], "Stream lost a citation")
+    context = result["context"]
+    require(context["turns"] == 1 and context["used"] > 0 and context["cursor"], "Missing conversation")
+    request = {
+        "workspace_id": "review", "paper_id": paper_id, "action": "compact",
+        "expected_revision": question["expected_revision"], "conversation": {"cursor": context["cursor"]},
+    }
+    saved = api.call("/chat/context", request)["context"]
+    require(saved["compacted"] == 1 and saved["method"] == "model" and saved["summary"], "Summary not saved")
+    api.call("/chat/context", dict(request, action="clear", conversation={"cursor": saved["cursor"]}))
+    expired = api.call(endpoint, dict(data, request_id=str(uuid4()), conversation=request["conversation"]), stream=True)
+    require(expired[-1]["type"] == "error" and expired[-1]["error"]["code"] == "context_expired",
+            "Cleared reader context was reused")
+
+
 def exercise(api: LocalApi, cli: Runner) -> dict[str, Any]:
     api.call("/status", trusted=False, status=403)
     api.call("/shutdown", method="POST", trusted=False, status=403)
@@ -353,10 +387,12 @@ def exercise(api: LocalApi, cli: Runner) -> dict[str, Any]:
             second["sources"][0]["page"] == 1 and selected["message"].encode() in calls[-1],
             "Reader lost page or conversation history",
         )
+        check_conversation(api, endpoint, paper["id"], selected)
+        require(len(calls) == 9, "Unexpected model calls for reader and summary")
         api.call(path, {"confirm": paper["id"]}, method="DELETE")
         api.call(endpoint, selected, status=404)
         api.call("/chat", question, status=422)
-        require(len(calls) == 7, "Withheld evidence was dispatched")
+        require(len(calls) == 9, "Withheld evidence was dispatched")
     api.call(WS, {"confirm": "review"}, method="DELETE")
     instance = api.call("/workspaces", {"id": "review"})["instance_id"]
     api.call(WS + "/papers", status=409)

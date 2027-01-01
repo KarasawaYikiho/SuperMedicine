@@ -36,6 +36,10 @@ export function safeUiText(value, fallback = "记录") {
   return hideSecrets(text).slice(0, 160)
 }
 
+export function runtimeFailure(message) {
+  return "[ERROR]TUI_RUNTIME_FAILED: " + safeUiText(message, "OpenTUI 启动失败。") + "\n"
+}
+
 export function userFacingError(error) {
   const code = typeof error?.code === "string" ? error.code : ""
   if (code === "disconnected") return "服务连接已中断，请退出后重新启动。"
@@ -43,7 +47,13 @@ export function userFacingError(error) {
   if (code === "permission_denied") return "权限不足，操作未执行。"
   if (code === "cancelled") return "操作已取消。"
   if (code === "workspace_not_selected" || code === "paper_input_required") return "请先选择工作区。"
-  if (code === "workspace_changed") return "工作区已变更，请重新选择工作区后重试。"
+  if (code === "context_empty") return "暂无可压缩的对话。"
+  if (code === "context_expired") return "上下文已失效，输入 /new 开始新对话。"
+  if (code === "context_full") return "上下文已满，输入 /compact 压缩或 /new 重新开始。"
+  if (code === "model_changed") return "请在模型配置页重新选择模型，再确认发送。"
+  if (code === "remote_consent_required") return "请检查模型配置并确认发送。"
+  if (code === "missing_provider") return "请先配置模型提供方。"
+  if (code === "workspace_changed" || code === "stale_workspace") return "工作区已变更，请重新选择工作区后重试。"
   if (code === "workspace_exists") return "工作区已存在，请选择已有工作区或更换 ID。"
   if (code === "invalid_workspace_id") return "请检查工作区 ID 的格式。"
   if (code === "experience_input_required") return "请先选择工作区并输入笔记内容。"
@@ -54,7 +64,8 @@ export function userFacingError(error) {
   if (code === "provider_exists") return "提供方已存在，输入名称即可切换。"
   if (code === "provider_not_found") return "未找到该提供方，请先添加。"
   if (code === "missing_api_key") return "未读取到密钥，请检查环境变量并重新启动。"
-  if (code === "invalid_provider_input") return "请输入 add:名称 地址 模型 密钥环境变量名。"
+  if (code === "invalid_provider_input") return "请输入 add:名称 BaseURL 模型 密钥环境变量名，本机可省略密钥。"
+  if (code === "invalid_base_url") return "请检查 BaseURL、端口及接口格式。"
   if (code === "invalid_provider_options") return "请检查接口格式、超时和生成参数。"
   if (code === "config_conflict") return "配置已在其他窗口修改，请刷新后重试。"
   if (code === "incomplete_response") return "回复中断或长度超限，请检查生成上限后重试。"

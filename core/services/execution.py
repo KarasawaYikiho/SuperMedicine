@@ -9,6 +9,7 @@ from typing import Any, Callable
 from core.config_center import ConfigCenter, ConfigConflictError, resolve_config_path
 from core.dialog_history import DialogHistoryPrivacyError, DialogHistoryStore
 from core.llm_manager import LLMConfigManager
+from core.llm_providers.config import LLMProviderConfig, is_credential_header, is_local_endpoint, validate_base_url
 from core.workspace import WorkspaceError
 
 from . import result as _result
@@ -83,6 +84,65 @@ class LLMService:
             ),
         )
 
+    def save_provider(
+        self, provider: str, values: dict[str, Any], *, set_current: bool, clear_api_key: bool,
+    ) -> ServiceResult[dict[str, Any]]:
+        """Require a credential decision when an interactive edit changes the destination."""
+        values = dict(values)
+        name = provider.strip().lower()
+        previous = self.config.get_llm_providers().get(name)
+        if "baseURL" in values:
+            if "base_url" in values and values["base_url"] != values["baseURL"]:
+                return ServiceResult.failure("invalid_base_url", "模型服务地址不一致。")
+            values["base_url"] = values.pop("baseURL")
+        if clear_api_key:
+            headers = values.get("headers")
+            has_auth = isinstance(headers, dict) and any(v and is_credential_header(k) for k, v in headers.items())
+            if values.get("api_key") or values.get("api_key_env") or has_auth:
+                return ServiceResult.failure("invalid_provider_options", "请勿同时填写和清除密钥。")
+            values.update(api_key="", api_key_env="")
+        if not previous and not values.get("api_key"):
+            # A newly entered Web destination has no implicit grant to use
+            # a provider's machine-wide environment credential.
+            values.setdefault("api_key_env", "")
+        if previous:
+            prior = LLMProviderConfig.from_mapping(name, previous)
+            fmt = values.get("api_format", prior.api_format)
+            endpoint = values.get("base_url", prior.base_url)
+            if not isinstance(fmt, str) or not isinstance(endpoint, str):
+                return ServiceResult.failure("invalid_provider_options", "模型配置格式无效。")
+            if endpoint:
+                try:
+                    target = validate_base_url(endpoint, fmt)
+                except ValueError:
+                    return ServiceResult.failure("invalid_base_url", "请检查模型服务地址。")
+                try:
+                    old = validate_base_url(prior.base_url, prior.api_format)
+                except ValueError:
+                    old = ""
+                if target != old or fmt != prior.api_format:
+                    replaced = any(str(values.get(k) or "").strip() for k in ("api_key", "api_key_env"))
+                    if (prior.api_key or previous.get("api_key_env") or prior.headers) and not (replaced or clear_api_key):
+                        return ServiceResult.failure(
+                            "credential_change_required", "服务地址或接口已更改，请重新填写密钥或确认清除。",
+                        )
+                    values.setdefault("model", prior.model)
+                    values.setdefault("api_format", prior.api_format)
+                    values.setdefault("headers", {})
+                    if not replaced:
+                        values.setdefault("api_key_env", "")
+                    values["base_url"] = target
+                else:
+                    # The request may include a complete route or a trailing slash.
+                    # Keep credential handling identical to an omitted, unchanged URL.
+                    values.pop("base_url", None)
+            if "headers" not in values and (clear_api_key or values.get("api_key") or values.get("api_key_env")):
+                # A retained Authorization header would override the replacement key.
+                values["headers"] = {
+                    key: value for key, value in prior.headers.items() if not is_credential_header(key)
+                }
+        return self.add_provider(provider, values, set_current=set_current)
+
     def list_providers(
         self, *, request_id: str | None = None
     ) -> ServiceResult[dict[str, Any]]:
@@ -97,15 +157,20 @@ class LLMService:
         )
 
     def show_provider(
-        self, provider: str | None = None, *, request_id: str | None = None
+        self, provider: str | None = None, *, request_id: str | None = None, include_status: bool = False,
     ) -> ServiceResult[dict[str, Any]]:
-        return self._call(
-            "show_provider",
-            request_id,
-            lambda: self.manager.get_provider(provider, redacted=True)
-            if provider
-            else self.manager.get_current_provider(redacted=True),
-        )
+        def details() -> dict[str, Any]:
+            name = provider or self.config.get_llm_runtime_provider_name()
+            public = self.manager.get_provider(name, redacted=True)
+            if public and include_status:
+                model = LLMProviderConfig.from_mapping(name, self.config.get_llm_provider_config(name))
+                protected = any(v and is_credential_header(k) for k, v in model.headers.items())
+                public.update(has_api_key=bool(model.api_key or protected), remote=not is_local_endpoint(model.base_url))
+                if "baseURL" in public and "base_url" not in public:
+                    public["base_url"] = public["baseURL"]
+            return public
+
+        return self._call("show_provider", request_id, details)
 
     def switch_provider(
         self, provider: str, *, request_id: str | None = None

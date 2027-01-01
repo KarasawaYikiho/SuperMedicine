@@ -167,8 +167,139 @@ def test_loopback_authentication_request_ids_and_workspace_facade(bridge) -> Non
     peer.close()
 
 
-@pytest.mark.parametrize("override", [None, 5])
-def test_streaming_chat_budgets_for_active_provider_and_respects_explicit_limit(tmp_path, override):
+def test_terminal_context_is_private_to_the_socket_and_clear_retires_its_branches(tmp_path):
+    from core.config_center import ConfigCenter
+    from core.conversation import ContextScope, ContextState, model_revision
+    from core.tui.bridge import ChatTransfer
+
+    paths = RuntimePaths.resolve(project_root=tmp_path, source_root=tmp_path, environ={})
+    server = TUIBridgeServer(ApplicationFacade(paths), request_timeout=8).start()
+    peer = BridgePeer(server)
+    other = None
+    try:
+        peer.send(_request("catalog", "ui.request", {"operation": "catalog"}, token=server.token))
+        catalog = peer.receive()["result"]["data"]
+        revision = model_revision(ConfigCenter(paths.config_path))
+        assert catalog["model_revision"] == revision
+        with server._lock:
+            connection, = server._connections
+        # Seed an accepted reply without contacting a provider, then exercise
+        # real separate workers for compaction, restore and clearing.
+        state = ContextState(ContextScope(revision)).append("earlier", "first")
+        state = state.append("recent", "private-recent-answer")
+        connection.contexts.restore("original", state)
+
+        def submit(target, value, cursor):
+            target.send(_request("chat", "ui.request", {
+                "operation": "submit", "route": "chat", "value": value,
+                "model_revision": revision, "workspace_id": "", "workspace_instance": "",
+                "conversation": {"cursor": cursor}, "allow_remote": False,
+            }, token=server.token))
+            return target.receive()["result"]
+
+        compacted = submit(peer, "/compact", "original")
+        assert compacted["ok"], compacted
+        usage = compacted["data"]["context"]
+        assert usage["compacted"] == usage["retained"] == 1
+        assert usage["method"] == "local" and "earlier" in usage["summary"]
+        assert "private-recent-answer" not in json.dumps(compacted)
+        assert connection.contexts.export(usage["cursor"]).recent[-1].answer == "private-recent-answer"
+        other = BridgePeer(server)
+        assert submit(other, "/compact", usage["cursor"])["error"]["code"] == "context_expired"
+        assert submit(peer, "/new", usage["cursor"])["ok"]
+        assert connection.contexts.export("original") is None
+        assert not connection.apply(ChatTransfer("original", None, ("late", state)))
+        assert submit(peer, "/compact", usage["cursor"])["error"]["code"] == "context_expired"
+    finally:
+        if other is not None:
+            other.close()
+        peer.close()
+        server.close()
+
+
+def test_tui_progress_projects_only_stages_and_complete_public_lines(tmp_path, monkeypatch):
+    from core.tui.bridge import _call_facade
+    from core.web.runtime import WebRuntime
+
+    paths = RuntimePaths.resolve(project_root=tmp_path, source_root=tmp_path, environ={})
+    events = []
+    context = BridgeContext(lambda name, data: events.append((name, data)), threading.Event())
+
+    def chat(self, _question, *, progress_callback, **_):
+        for stage in ("retrieving", "retrieving", "unknown", "reviewing", "generating"):
+            progress_callback({"kind": "status", "stage": stage, "message": "private-route"})
+        progress_callback({"kind": "thinking_content", "content": "private-thought\n"})
+        progress_callback({"kind": "assistant_delta", "content": "<thi"})
+        progress_callback({"kind": "assistant_delta", "content": "nk>private-inline\n</think>public\n"})
+        progress_callback({"kind": "assistant_delta", "content": "token=private-"})
+        progress_callback({"kind": "assistant_delta", "content": "secret\nunfinished"})
+        progress_callback({"kind": "status", "stage": "compacting"})
+        return {
+            "status": "success", "output": "complete answer",
+            "metadata": {"sources": [{"title": "published paper", "page": 8}]},
+        }
+
+    monkeypatch.setattr(WebRuntime, "execute_chat_message", chat)
+    reply = _call_facade(ApplicationFacade(paths), "ui.request", {
+        "operation": "submit", "route": "chat", "value": "question", "stream": True,
+    }, context)
+    assert [data for kind, data in events if kind == "progress"] == [
+        {"kind": stage} for stage in ("retrieving", "reviewing", "generating", "compacting")
+    ]
+    public = "".join(data for kind, data in events if kind == "chunk")
+    assert "public" in public and "unfinished" not in public
+    assert "private-" not in json.dumps(events)
+    assert reply["ok"]
+    assert "complete answer" in reply["data"]["message"]
+    assert "[1] published paper · 第 8 页" in reply["data"]["message"]
+
+
+def test_terminal_context_resume_uses_only_accepted_worker_state(tmp_path, monkeypatch):
+    from core.tui.bridge import _Connection
+    from core.tui.service_bridge import bridge_request
+    from core.web.runtime import WebRuntime
+
+    paths = RuntimePaths.resolve(project_root=tmp_path, source_root=tmp_path, environ={})
+
+    class Kernel:
+        _config_path = paths.config_path
+
+        def execute_task(self, message, *, params, **_):
+            history = params["_conversation"].state
+            return {"status": "success", "output": f"{message} / prior={len(history.recent)}"}
+
+    monkeypatch.setattr(WebRuntime, "get_kernel", lambda self: Kernel())
+    catalog = bridge_request({"operation": "catalog"}, paths)["data"]
+    with socket.socket() as sock:
+        connection = _Connection(sock)
+
+        def send(value, conversation):
+            request = {
+                "operation": "submit", "route": "chat", "value": value,
+                "conversation": conversation, "model_revision": catalog["model_revision"],
+                "allow_remote": True,
+                "workspace_id": "", "workspace_instance": "",
+            }
+            transfer = connection.transfer(request)
+            result = bridge_request(request, paths, transfer=transfer)
+            assert connection.apply(transfer)
+            return result
+
+        result = send("first", {})
+        assert result["ok"], result
+        first = result["data"]
+        assert "prior=0" in first["message"]
+        cursor = first["context"]["cursor"]
+        forged = send("forged", {"cursor": cursor, "history": ["fake"]})
+        assert forged["error"]["code"] == "invalid_context"
+        second = send("next", {"cursor": cursor})["data"]
+        assert "prior=1" in second["message"]
+        assert second["context"]["turns"] == 2
+        assert second["context"]["cursor"] != cursor
+
+
+@pytest.mark.parametrize("override,summary", [(None, False), (None, True), (5, True)])
+def test_streaming_chat_budgets_for_active_provider_and_respects_explicit_limit(tmp_path, override, summary):
     paths = RuntimePaths.resolve(project_root=tmp_path, source_root=tmp_path, environ={})
     paths.config_path.parent.mkdir(parents=True, exist_ok=True)
     paths.config_path.write_text(
@@ -183,11 +314,12 @@ def test_streaming_chat_budgets_for_active_provider_and_respects_explicit_limit(
         peer.send(_request("chat", "ui.request", {
             "operation": "submit", "route": "chat", "value": "ask",
             "workspace_id": "stale", "stream": True,
+            **({"conversation": {}, "allow_remote": True} if summary else {}),
         }, token=server.token))
         if override is None:
             event = peer.receive()
             assert event["type"] == "event" and event["event"] == "progress"
-            assert event["data"] == {"kind": "chat_timeout", "milliseconds": 112_000}
+            assert event["data"] == {"kind": "chat_timeout", "milliseconds": 209_000 if summary else 112_000}
         terminal = peer.receive()
         assert terminal["type"] == "result"
         assert terminal["result"]["error"]["code"] == "workspace_changed"

@@ -246,6 +246,8 @@ def log_follow(
     no_clear: bool = False,
 ) -> dict:
     """Show a realtime/tail-style redacted log view with test-safe exit controls."""
+    from core.logs.formatting import event_lines
+
     if file_name and session_id:
         raise ValueError(
             "log follow accepts either --file or --session-id, not both"
@@ -267,9 +269,11 @@ def log_follow(
             raise ValueError("--iterations must be a positive integer")
 
     service = cli.service(PermissionLogSystemService)
+    interactive = sys.stderr.isatty()
     rendered_snapshots = 0
     latest: dict[str, Any] | None = None
     while iterations is None or rendered_snapshots < iterations:
+        previous = latest
         latest = service.require_data(
             service.follow_log_snapshot(
                 file_name=file_name,
@@ -278,17 +282,33 @@ def log_follow(
                 max_lines=max_lines,
             )
         )
-        if rendered_snapshots and not no_clear:
-            print("-" * 40, file=sys.stderr)
         storage = latest.get("storage", {})
         location = storage.get("current_log_file") or storage.get("log_dir")
-        print(f"Log storage: {redact_sensitive(location)}", file=sys.stderr)
-        print(
-            f"Follow: interval={refresh_interval}s max_entries={latest.get('max_entries')} "
-            f"max_lines={latest.get('max_lines') or 'unlimited'} exit=Ctrl+C",
-            file=sys.stderr,
-        )
-        for line in latest.get("lines", []):
+        lines = latest.get("lines", [])
+        if not interactive:
+            # Piped output exposes complete snapshots for existing consumers.
+            if rendered_snapshots and not no_clear:
+                print(event_lines("-" * 40, "INFO", "LOG_FOLLOW_REFRESH"), file=sys.stderr)
+            print(event_lines(f"Log storage: {location}", "INFO", "LOG_STORAGE_LOCATION"), file=sys.stderr)
+            print(
+                event_lines(
+                    f"Follow: interval={refresh_interval}s max_entries={latest.get('max_entries')} "
+                    f"max_lines={latest.get('max_lines') or 'unlimited'} exit=Ctrl+C",
+                    "INFO", "LOG_FOLLOW_STATUS",
+                ),
+                file=sys.stderr,
+            )
+        elif previous is None or previous["file"] != latest["file"]:
+            suffix = " · Ctrl+C 退出" if iterations is None else ""
+            print(event_lines(f"{location}{suffix}", "INFO", "LOG_FOLLOW_STATUS"), file=sys.stderr)
+        else:
+            # Use the count to retain repeated identical messages. A replaced
+            # or truncated file must show the new tail even if its name matches.
+            delta = latest["entry_count"] - previous["entry_count"]
+            overlap = len(lines) - delta
+            if delta >= 0 and overlap > 0 and lines[:overlap] == previous["lines"][-overlap:]:
+                lines = lines[overlap:]
+        for line in lines:
             print(redact_sensitive(str(line)), file=sys.stderr)
         rendered_snapshots += 1
         if iterations is not None and rendered_snapshots >= iterations:

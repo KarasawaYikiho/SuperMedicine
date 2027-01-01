@@ -1,5 +1,6 @@
 //! Embedded local application. No runtime directory is ever exposed as a
 //! static-file root. Only the assets compiled into this binary can be served.
+mod appearance;
 mod artifacts;
 mod library;
 mod records;
@@ -45,6 +46,8 @@ impl IntoResponse for Error {
             | "record_not_found"
             | "page_not_found" => StatusCode::NOT_FOUND,
             "model_changed"
+            | "context_expired"
+            | "context_full"
             | "evidence_changed"
             | "workspace_changed"
             | "workspace_exists"
@@ -181,10 +184,10 @@ async fn health(State(app): State<App>) -> Reply {
 
 #[cfg(test)]
 fn router(app: App, port: u16) -> Router {
-    routes(app, port, Control(None))
+    routes(app, port, Control(None), false)
 }
 
-fn routes(app: App, port: u16, control: Control) -> Router {
+fn routes(app: App, port: u16, control: Control, desktop: bool) -> Router {
     let api = Router::new()
         .merge(library::routes())
         .merge(records::routes())
@@ -200,10 +203,24 @@ fn routes(app: App, port: u16, control: Control) -> Router {
         .route("/analysis", post(system::analysis))
         .route("/figure", post(system::figure))
         .route("/standards", post(system::standards));
+    let api = if desktop {
+        api.merge(appearance::routes())
+    } else {
+        api
+    };
+    let html = move |body: &str| {
+        if desktop {
+            body.replacen("<html ", "<html data-desktop=\"true\" ", 1)
+        } else {
+            body.to_owned()
+        }
+    };
     Router::new()
         .route(
             "/",
-            get(|| async { Html(FRONT.replacen("<html ", "<html data-runtime=\"rust\" ", 1)) }),
+            get(move || async move {
+                Html(html(FRONT).replacen("<html ", "<html data-runtime=\"rust\" ", 1))
+            }),
         )
         .route(
             "/static/style.css",
@@ -213,7 +230,34 @@ fn routes(app: App, port: u16, control: Control) -> Router {
             "/static/app.js",
             get(|| async { asset("text/javascript; charset=utf-8", JS) }),
         )
-        .route("/statistics", get(|| async { Html(STATS) }))
+        .route(
+            "/static/appearance.js",
+            get(|| async {
+                asset(
+                    "text/javascript; charset=utf-8",
+                    include_str!("../core/web/frontend/appearance.js"),
+                )
+            }),
+        )
+        .route(
+            "/static/context.js",
+            get(|| async {
+                asset(
+                    "text/javascript; charset=utf-8",
+                    include_str!("../core/web/frontend/context.js"),
+                )
+            }),
+        )
+        .route(
+            "/static/context.css",
+            get(|| async {
+                asset(
+                    "text/css; charset=utf-8",
+                    include_str!("../core/web/frontend/context.css"),
+                )
+            }),
+        )
+        .route("/statistics", get(move || async move { Html(html(STATS)) }))
         .route(
             "/static/reader.js",
             get(|| async {
@@ -283,7 +327,11 @@ pub async fn serve(
     listener: TcpListener,
     stop: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> Result<()> {
-    serve_with_control(app, listener, false, stop).await
+    let port = listener.local_addr().map_err(|_| Error::Internal)?.port();
+    axum::serve(listener, routes(app, port, Control(None), true))
+        .with_graceful_shutdown(stop)
+        .await
+        .map_err(|_| Error::Internal)
 }
 
 /// Only the owning process can opt into API shutdown. A desktop window
@@ -297,7 +345,7 @@ pub async fn serve_with_control(
     let port = listener.local_addr().map_err(|_| Error::Internal)?.port();
     let signal = std::sync::Arc::new(tokio::sync::Notify::new());
     let control = Control(allow_shutdown.then(|| signal.clone()));
-    axum::serve(listener, routes(app, port, control))
+    axum::serve(listener, routes(app, port, control, false))
         .with_graceful_shutdown(async move {
             tokio::select! {
                 _ = stop => {}

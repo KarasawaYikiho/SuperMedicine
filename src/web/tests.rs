@@ -5,6 +5,7 @@ use axum::{
 };
 use tower::ServiceExt;
 
+mod conversation;
 mod reader;
 
 async fn send(
@@ -65,7 +66,7 @@ async fn only_an_opted_in_server_can_be_stopped_via_http() {
     assert_eq!(code, 503);
     assert_eq!(body["error"]["code"], "shutdown_unavailable");
     let signal = std::sync::Arc::new(tokio::sync::Notify::new());
-    let managed = routes(app, 8421, Control(Some(signal.clone())));
+    let managed = routes(app, 8421, Control(Some(signal.clone())), false);
     let (code, body) = send(&managed, "POST", "/shutdown", Value::Null, None).await;
     assert_eq!(code, 200);
     assert_eq!(body["status"], "closing");
@@ -272,4 +273,46 @@ async fn preview_execution_and_review_are_bound_to_the_selected_instance() {
         .0,
         409
     );
+}
+
+#[tokio::test]
+async fn desktop_appearance_survives_reopen_and_is_private_to_the_desktop() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = "/settings/appearance";
+    let open = || App::isolated(dir.path()).unwrap();
+    let desktop = || routes(open(), 8421, Control(None), true);
+    let server = desktop();
+    assert_eq!(
+        send(&server, "GET", path, Value::Null, None).await,
+        (200, Value::Null)
+    );
+    let mut data = json!({"mode":"dark", "accent":"#3281AB", "background":"",
+        "image":"data:image/jpeg;base64,/9j/2Q==","opacity":32,"glass":true,"motion":false,"fold":true});
+    assert_eq!(send(&server, "POST", path, data.clone(), None).await.0, 200);
+    drop(server);
+    let server = desktop();
+    assert_eq!(send(&server, "GET", path, Value::Null, None).await.1, data);
+    data.as_object_mut().unwrap().remove("image");
+    data["opacity"] = json!(0);
+    assert_eq!(send(&server, "POST", path, data.clone(), None).await.0, 200);
+    let stored = send(&server, "GET", path, Value::Null, None).await.1;
+    assert_eq!(stored["opacity"], 0);
+    assert_eq!(stored["image"], "data:image/jpeg;base64,/9j/2Q==");
+    for (key, value) in [
+        ("image", json!("https://example.invalid/image")),
+        ("image", json!("data:image/jpeg;base64,ZmFrZQ==")),
+        ("accent", json!("url(file:///secret)")),
+        ("opacity", json!(101)),
+        ("mode", json!("other")),
+    ] {
+        let mut invalid = data.clone();
+        invalid[key] = value;
+        assert_eq!(send(&server, "POST", path, invalid, None).await.0, 422);
+    }
+    data["image"] = json!("");
+    assert_eq!(send(&server, "POST", path, data.clone(), None).await.0, 200);
+    assert_eq!(send(&server, "GET", path, Value::Null, None).await.1, data);
+    drop(server);
+    let browser = router(open(), 8421);
+    assert_eq!(send(&browser, "GET", path, Value::Null, None).await.0, 404);
 }

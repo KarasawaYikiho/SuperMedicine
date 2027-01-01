@@ -57,6 +57,8 @@ def frontend_directory() -> Path:
         "index.html", "app.js", "style.css",
         "records.js", "records.css", "record-templates.json",
         "reader.js", "reader.css",
+        "appearance.js",
+        "context.js", "context.css",
     )
     if not directory.is_dir() or not all((directory / name).is_file() for name in required):
         raise FileNotFoundError(
@@ -143,6 +145,9 @@ class DesktopServer:
         self.socket = reserve_loopback_socket(host)
         self.port = int(self.socket.getsockname()[1])
         self.url = f"http://{host}:{self.port}"
+        if host == "127.0.0.1" and getattr(getattr(app, "state", None), "paths", None):
+            from core.web.appearance import register_desktop_appearance
+            register_desktop_appearance(app, self.url)
         self._server: Any = None
         self._thread: threading.Thread | None = None
         self._stopped = False
@@ -154,7 +159,10 @@ class DesktopServer:
             raise RuntimeError("Desktop server can only be started once")
         config = uvicorn.Config(
             self.app, log_level="warning", access_log=False, log_config=None,
-            lifespan="on",
+            # A closing WebView can reset idle HTTP sockets. On Windows the
+            # proactor may miss connection_lost on that path and stall shutdown.
+            loop="asyncio:SelectorEventLoop" if sys.platform == "win32" else "auto",
+            lifespan="on", timeout_graceful_shutdown=3,
         )
         self._server = uvicorn.Server(config)
         self._thread = threading.Thread(

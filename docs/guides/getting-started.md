@@ -44,6 +44,8 @@ Open the saved paper in the reader to inspect its text. In this edition, `paper 
 | `not_indexed` | The library holds the record. Import a text-bearing file for full-text search. |
 | `imported_with_index_error` | Review the warning, check the file and available storage, then import it again. |
 
+For a local OpenAI-compatible model, choose the Ollama or LM Studio preset under model settings. Set the exact model name and check the endpoint preview. A loopback reverse proxy may use a custom port and path such as `http://127.0.0.1:8317/proxy/v1`. Leave the key blank only when the service permits it. A proxy may forward requests to an external provider.
+
 The reader displays extracted text by page. Keep the source PDF for figures, page layout and tables.
 
 <a id="model"></a>
@@ -63,12 +65,22 @@ To update just the limits at the same endpoint, run `supermedicine llm add demo 
 ## Verify the answer
 
 1. Open **Reading group**. Select the second sentence and choose **引用选文**.
-2. Ask “When was the report revised? Quote the sentence and cite the page.” Check the destination before sending. A remote service receives the question, paper excerpts and up to three recent exchanges.
+2. Ask “When was the report revised? Quote the sentence and cite the page.” Check the destination before sending. The service receives the question, paper excerpts, recent turns and any earlier summary. Use `/context` to check the history estimate, `/compact` to summarize now, or `/new` to start over. Automatic summarization at 80% of the history budget may incur an additional model charge. The Web and desktop apps also support `/find` and `/export`.
 3. Follow the page link. The answer should say **July** and cite page **1**. June is the meeting date. Compare the quotation with the file.
 
 For a question across the whole workspace, use **证据问答**. The Rust CLI equivalent is `.\SuperMedicineNative.exe run "When was the report revised? Cite the page." -w demo`. Add `--allow-remote` to authorize that request to a remote provider. In Python, use `supermedicine run "Use only workspace evidence. When was the report revised? Cite the page." --workspace demo`.
 
 If evidence is missing, check the workspace, import status and extracted text. Retry an interrupted request after reconnecting. To remove the sample in either CLI, use `paper delete PAPER_ID --workspace demo --confirm PAPER_ID` with the same full ID twice. This removes the workspace copy, metadata and search entries. Your original file stays in place.
+
+## Appearance and shortcuts
+
+Open **设置 → 外观** to follow the system, choose a light or dark theme, change the accent and background colors, or select a local PNG, JPEG or WebP image up to 12 MiB. The opacity slider affects the background. Desktop preferences stay in the application data directory. Web preferences stay in the current browser for that address and port.
+
+In **界面效果**, toggle acrylic panels, motion and automatic folding independently. Completed answers keep the conclusion in view. Expand an analysis heading to read the supporting text. Copy and export include folded sections.
+
+Open **对话选项 → 快捷操作** for chat shortcuts. Use **更多** under an answer to edit the question, save a favorite or continue from that answer. In either terminal UI, press F2 to toggle progress details. Press Ctrl+T or enter `/theme` to adjust colors. Try `/theme accent #3673C9` or `/theme reset`. The terminal emulator controls wallpaper and window transparency.
+
+Use `status --verbose` for a detailed status report or `run --json` for structured results. Set `NO_COLOR=1` to disable CLI colors.
 
 ## Tune Python retrieval
 

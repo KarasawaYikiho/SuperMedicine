@@ -2,6 +2,7 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import vm from "node:vm"
+import { contextState, loadChat } from "./web_chat_dom.mjs"
 
 class Control extends EventTarget {
   value = ""
@@ -42,7 +43,7 @@ const document = Object.assign(new EventTarget(), {
   createElement: () => new Control(),
   getElementById: id,
 })
-const context = { document, AbortController }
+const context = loadChat({ document }, Control)
 vm.runInNewContext(readFileSync(new URL("../core/web/frontend/reader.js", import.meta.url), "utf8"), context)
 const requests = []
 let delay
@@ -57,7 +58,7 @@ const reader = context.createPaperReader({
     if (page) return { paper_id: paper, page: Number(page), text: "Text " + page }
     if (method === "GET") return { id: paper, pages: 2, title: paper, imported_at: "v1" }
     return {
-      status: "success", output: "An answer [2]", citations: [2],
+      context: contextState("reader-" + requests.length), status: "success", output: "An answer [2]", citations: [2],
       sources: [{ paper_id: paper, page: 1 }, { paper_id: paper, page: 2, text: "Text 2" }],
     }
   },
@@ -73,7 +74,9 @@ async function submit(value) {
 }
 
 await reader.open("ws", "paper")
+assert.equal(reader.hasConversation(), false)
 await submit("First question")
+assert.equal(reader.hasConversation(), true)
 assert.equal(requests.at(-1).body.page, 1)
 const references = el("messages").children[0].children.filter(c => c.className === "reader-reference")
 assert.equal(references.length, 1)
@@ -84,11 +87,13 @@ assert.equal(el("text").textContent, "Text 2")
 await submit("Follow-up")
 const follow = requests.at(-1).body
 assert.equal(follow.page, 2)
-assert.equal(follow.history.length, 2)
-assert.equal(follow.history[1].content, "An answer [2]")
+assert.equal(follow.history, undefined)
+assert.equal(follow.conversation.cursor, "reader-3")
+assert.doesNotMatch(JSON.stringify(follow), /An answer/)
 draft("Not for other workspaces")
 reader.close()
 assert.equal(reader.hasDraft(), true)
+assert.equal(reader.hasConversation(), true)
 await reader.open("other", "paper")
 assert.equal(el("question").value, "")
 assert.equal(el("messages").textContent, "")
@@ -124,6 +129,7 @@ delay = null
 await tick()
 await reader.open("ws", "paper")
 assert.equal(reader.hasDraft(), false)
+assert.equal(reader.hasConversation(), false)
 assert.equal(el("question").value, "")
 assert.equal(el("messages").textContent, "")
 assert.equal(el("page").value, "1")
@@ -158,8 +164,11 @@ assert.equal(highlight(), "Text 2")
 const answer = "Read [1](https://example.org) and [3]."
 delay = true
 await submit("Check citations")
+const liveRow = el("messages").children.at(-1)
+const liveProgress = liveRow.querySelector(".chat-process")
+assert.ok(liveProgress.open)
 delay({
-  status: "success", output: answer,
+  status: "success", output: answer, context: contextState("checked-citations"),
   metadata: {
     citation_review: { status: "unknown_reference" },
     sources: [{ paper_id: "paper", page: 2, snippet: "Text 2" }],
@@ -168,8 +177,13 @@ delay({
 delay = null
 await tick()
 const last = el("messages").children.at(-1)
+assert.equal(last, liveRow)
+assert.equal(last.querySelector(".chat-process"), liveProgress)
+assert.equal(liveProgress.open, false)
+assert.equal(last.className, "reader-turn")
 assert.match(last.textContent, /部分引用未在检索来源中找到/)
 assert.equal(last.children.find(node => node.className === "reader-reference")?.textContent, "来源 [1] 第 2 页")
 await submit("Check the original")
-assert.equal(requests.at(-1).body.history.at(-1).content, answer)
+assert.equal(requests.at(-1).body.conversation.cursor, "checked-citations")
+assert.equal(requests.at(-1).body.history, undefined)
 console.log("Reader state, citations, retry targets, history and late responses passed")

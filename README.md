@@ -3,7 +3,7 @@
 [简体中文](README.zh-CN.md) · [Installation](docs/guides/INSTALL.md) · [Changelog](CHANGELOG.md)
 
 <!-- BEGIN GENERATED: release-metadata -->
-Source version **Beta0.6.0** · [Downloads](https://github.com/KarasawaYikiho/SuperMedicine/releases)
+Source version **Beta0.6.1** · [Downloads](https://github.com/KarasawaYikiho/SuperMedicine/releases)
 <!-- END GENERATED: release-metadata -->
 
 <a id="product"></a>
@@ -18,10 +18,12 @@ SuperMedicine keeps papers, notes and analysis tools together by project. Read a
 
 The editions use separate data stores. Back up your project before [importing its library into Rust](docs/guides/INSTALL.md#native). Changes in one copy stay there.
 
+Set theme colors, a local background image and its opacity in **设置 → 外观**. In the terminal UI, press Ctrl+T for colors and background controls.
+
 <a id="safety"></a>
 ## Data sharing
 
-Before sending a question, check the model and its address. A remote provider receives the question, selected evidence and, for follow-ups in the reader, up to three previous exchanges. Online searches send the search terms to the chosen literature service.
+Check the model and its address before sending a question. The provider receives the question, evidence and conversation context. At 80% of the history budget, automatic compaction can make an extra model call. Use `/context` to inspect the summary or turn it off. For local models and reverse proxies, set `BaseURL` in model settings. Online searches send terms to the selected literature service.
 
 <a id="install"></a>
 ## Install

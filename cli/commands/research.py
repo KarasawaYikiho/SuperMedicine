@@ -260,5 +260,5 @@ def experience_export(
             path=output,
         )
     )
-    logger.info("%s", redact_sensitive(rendered))
+    logger.info("%s", redact_sensitive(rendered), extra={"data_output": True})
     return rendered

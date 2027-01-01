@@ -64,6 +64,7 @@ pub(super) struct Profile {
     pub api_format: String,
     pub base_url: String,
     pub api_key: String,
+    explicit_key_env: bool,
     pub remote: bool,
     pub revision: String,
     pub timeout: f64,
@@ -85,11 +86,63 @@ fn name(raw: &str) -> Result<String> {
     Ok(name)
 }
 
-fn endpoint(raw: &str) -> Result<(String, bool)> {
+const CHAT: &str = "/chat/completions";
+const RESPONSES: &str = "/responses";
+const MESSAGES: &str = "/messages";
+
+pub(super) fn api_path(format: &str) -> Result<&'static str> {
+    match format {
+        "openai" | "openrouter" => Ok(CHAT),
+        "responses" => Ok(RESPONSES),
+        "anthropic" => Ok(MESSAGES),
+        _ => Err(E::Config),
+    }
+}
+
+fn safe_path(path: &str) -> bool {
+    if path.starts_with('/')
+        || path.contains("//")
+        || path.split('/').any(|part| matches!(part, "." | ".."))
+    {
+        return false;
+    }
+    let mut decoded = Vec::with_capacity(path.len());
+    let mut bytes = path.bytes();
+    while let Some(byte) = bytes.next() {
+        if byte != b'%' {
+            decoded.push(byte);
+            continue;
+        }
+        let mut hex = || bytes.next().and_then(|b| char::from(b).to_digit(16));
+        let (Some(high), Some(low)) = (hex(), hex()) else {
+            return false;
+        };
+        let value = ((high << 4) | low) as u8;
+        if value.is_ascii_control() || b"./\\?#%".contains(&value) {
+            return false;
+        }
+        decoded.push(value);
+    }
+    std::str::from_utf8(&decoded).is_ok_and(|s| !guard::sensitive(s, "") && !guard::controls(s))
+}
+
+fn endpoint(raw: &str, format: &str) -> Result<(String, bool)> {
     if raw.len() > 2048
+        || !raw.is_ascii()
         || raw.contains('\\')
         || raw.chars().any(|c| c.is_whitespace() || c.is_control())
         || guard::sensitive(raw, "")
+    {
+        return Err(E::Config);
+    }
+    // Check the submitted path before URL normalization removes dot segments.
+    // A reverse proxy and the client must resolve the same route.
+    let (_, rest) = raw.split_once("://").ok_or(E::Config)?;
+    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+    if authority.is_empty()
+        || authority.contains(['@', '%'])
+        || authority.ends_with(':')
+        || !safe_path(path)
     {
         return Err(E::Config);
     }
@@ -105,14 +158,36 @@ fn endpoint(raw: &str) -> Result<(String, bool)> {
         return Err(E::Config);
     }
     // Never let DNS, a redirect or a system proxy decide what "local" means.
+    let raw_host = authority.split(':').next().ok_or(E::Config)?;
+    if url
+        .host_str()
+        .is_some_and(|s| s.parse::<std::net::Ipv4Addr>().is_ok() && s != raw_host)
+    {
+        // Reject abbreviated, octal and integer IPv4 spellings.
+        return Err(E::Config);
+    }
     if url.host_str() == Some("localhost") {
         url.set_host(Some("127.0.0.1")).map_err(|_| E::Config)?;
     }
-    let remote = !matches!(url.host_str(), Some("127.0.0.1" | "[::1]"));
+    let host = url.host_str().ok_or(E::Config)?;
+    let remote = host != "[::1]"
+        && !host
+            .parse::<std::net::Ipv4Addr>()
+            .is_ok_and(|ip| ip.is_loopback());
     if remote && url.scheme() != "https" {
         return Err(E::Config);
     }
-    Ok((url.as_str().trim_end_matches('/').to_owned(), remote))
+    let mut base = url.as_str().trim_end_matches('/');
+    let path = url.path().trim_end_matches('/');
+    let routes = [CHAT, RESPONSES, MESSAGES];
+    if let Some(suffix) = routes.iter().find(|&&suffix| path.ends_with(suffix)) {
+        let prefix = path.strip_suffix(suffix).ok_or(E::Config)?;
+        if *suffix != api_path(format)? || routes.iter().any(|&route| prefix.ends_with(route)) {
+            return Err(E::Config);
+        }
+        base = base.strip_suffix(suffix).ok_or(E::Config)?;
+    }
+    Ok((base.to_owned(), remote))
 }
 
 impl Profile {
@@ -127,7 +202,7 @@ impl Profile {
             _ => return Err(E::Config),
         }
         .to_owned();
-        let (base_url, remote) = endpoint(&edit.base_url)?;
+        let (base_url, remote) = endpoint(&edit.base_url, &api_format)?;
         if model.is_empty()
             || model.len() > 256
             || model.chars().any(char::is_control)
@@ -146,6 +221,7 @@ impl Profile {
             api_format,
             base_url,
             api_key: key,
+            explicit_key_env: false,
             remote,
             revision,
             timeout: 60.0,
@@ -154,7 +230,7 @@ impl Profile {
     }
 
     pub fn ready(&self) -> bool {
-        !self.key_locked && (!self.remote || !self.api_key.is_empty())
+        !self.key_locked && (!(self.remote || self.explicit_key_env) || !self.api_key.is_empty())
     }
 
     fn info(&self, selected: bool, read_only: bool) -> ProviderInfo {
@@ -302,6 +378,7 @@ impl External {
                     // credential after applying environment overrides.
                     profile = Profile::new(&edit, previous.api_key.clone(), String::new())?;
                 }
+                profile.explicit_key_env = previous.explicit_key_env;
                 profile.generation.clone_from(&previous.generation);
                 profile.timeout = previous.timeout;
             }
@@ -321,6 +398,7 @@ impl External {
             &profile.model,
             &profile.base_url,
             &profile.api_format,
+            profile.explicit_key_env,
             profile.timeout,
             &profile.generation,
         ))?;
@@ -391,18 +469,26 @@ impl External {
                     .ok_or(E::Config)?,
                 ..ProviderEdit::default()
             };
-            let key = match string(item, "api_key")? {
-                Some(key) => key,
-                None => {
-                    let var = string(item, "api_key_env")?
-                        .unwrap_or_else(|| format!("{}_API_KEY", id.to_uppercase()));
+            let mut profile = Profile::new(&edit, String::new(), String::new())?;
+            // A local mapping called "openai" must never inherit a cloud
+            // OPENAI_API_KEY unless the operator explicitly selected it.
+            let env_name = string(item, "api_key_env")?;
+            let explicit_key_env = env_name.is_some();
+            let key = match (string(item, "api_key")?, env_name) {
+                (Some(key), _) => Some(key),
+                (None, None) if !profile.remote => None,
+                (None, env_name) => {
+                    let var = env_name.unwrap_or_else(|| format!("{}_API_KEY", id.to_uppercase()));
                     if !var.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
                         return Err(E::Config);
                     }
-                    variable(&var)?.unwrap_or_default()
+                    variable(&var)?
                 }
             };
-            let mut profile = Profile::new(&edit, key, String::new())?;
+            if let Some(key) = key {
+                profile = Profile::new(&edit, key, String::new())?;
+            }
+            profile.explicit_key_env = explicit_key_env;
             profile.options(item)?;
             Self::bind_revision(&mut profile)?;
             if self.profiles.insert(id, profile).is_some() {

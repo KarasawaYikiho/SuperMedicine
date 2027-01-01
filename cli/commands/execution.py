@@ -29,7 +29,7 @@ def _log_provider_result(result: dict) -> None:
         show_limit(result["provider"], safe["provider"])
     else:
         show_limit(result, safe)
-    logger.info(json.dumps(safe, ensure_ascii=False, indent=2))
+    logger.info(json.dumps(safe, ensure_ascii=False, indent=2), extra={"data_output": True})
 
 
 def llm_add(

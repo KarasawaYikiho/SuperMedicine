@@ -2,15 +2,107 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 import math
 import os
+import re
+from dataclasses import dataclass, field
+from ipaddress import ip_address
 from typing import Any, Mapping
+from urllib.parse import unquote, urlsplit
 
-from permission.redaction import redact_sensitive
+from permission.redaction import is_sensitive_key, redact_sensitive
 
 
-_SECRET_KEYS = ("api_key", "authorization", "x-api-key", "key", "token")
+def is_credential_header(name: str) -> bool:
+    """Cover custom proxy credentials as well as standard authentication headers."""
+    return (
+        is_sensitive_key(name, allow_env_names=False)
+        or "key" in name.lower()
+        or "auth" in re.split(r"[-_.]", name.lower())
+    )
+
+
+def _endpoint(value: str) -> tuple[str, bool]:
+    """Classify explicit loopback endpoints without resolving arbitrary hostnames."""
+    invalid = "LLM provider base_url is invalid"
+    if (not isinstance(value, str) or len(value) > 2048 or not value.isascii()
+            or any(ord(ch) <= 32 or ord(ch) == 127 or ch in "\\?#" for ch in value)):
+        raise ValueError(invalid)
+    try:
+        parts = urlsplit(value)
+        port = parts.port
+    except ValueError:
+        raise ValueError(invalid) from None
+    if parts.username is not None or parts.password is not None:
+        raise ValueError("LLM provider base_url must not include credentials")
+    host = parts.hostname
+    if not host or "%" in host or port == 0 or parts.scheme not in ("http", "https"):
+        raise ValueError(invalid)
+    # urlsplit tolerates trailing junk after an IPv6 literal and empty ports.
+    authority = f"[{host}]" if ":" in host else host
+    if port is not None:
+        authority += f":{port}"
+    if parts.netloc.lower() != authority:
+        raise ValueError(invalid)
+    try:
+        address = ip_address(host)
+        local = address.is_loopback if address.version == 4 else address.compressed == "::1"
+    except ValueError:
+        if (len(host) > 253 or re.fullmatch(r"[0-9.]+", host)
+                or not all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+                           for label in host.split("."))):
+            raise ValueError(invalid) from None
+        local = host == "localhost"
+    if parts.scheme == "http" and not local:
+        raise ValueError("Remote LLM providers require HTTPS")
+    path = parts.path
+    if "//" in path or re.search(r"%2[eE]|%(?![0-9a-fA-F]{2})", path):
+        raise ValueError(invalid)
+    for segment in path.split("/"):
+        decoded = unquote(segment, errors="strict")
+        if (
+            decoded in (".", "..")
+            or not decoded.isprintable()
+            or redact_sensitive(decoded) != decoded
+            or any(ch in "\\/?#%" for ch in decoded)
+        ):
+            raise ValueError(invalid)
+    if host == "localhost":
+        # Match the native client and avoid DNS or hosts-file overrides.
+        parts = parts._replace(netloc="127.0.0.1" + (f":{port}" if port else ""))
+    return parts.geturl().rstrip("/"), local
+
+
+def validate_base_url(base_url: str, api_format: str | None = None) -> str:
+    """Validate an endpoint and optionally peel a matching API route from it."""
+    base, _ = _endpoint(base_url)
+    if api_format is None:
+        return base
+    paths = {"anthropic": "/messages", "responses": "/responses", "openai_responses": "/responses"}
+    expected = paths.get(api_format, "/chat/completions")
+    routes = ("/chat/completions", "/responses", "/messages")
+    prefix = urlsplit(base).path
+    for path in routes:
+        if prefix.endswith(path):
+            if path != expected or prefix.removesuffix(path).endswith(routes):
+                raise ValueError("LLM provider URL does not match api_format")
+            return base.removesuffix(path)
+    return base
+
+
+def is_local_endpoint(base_url: str) -> bool:
+    try:
+        return _endpoint(base_url)[1]
+    except ValueError:
+        return False
+
+
+def safe_base_url(base_url: str) -> str:
+    """Never include malformed credentials or query strings in diagnostics."""
+    try:
+        return str(redact_sensitive(validate_base_url(base_url)))
+    except ValueError:
+        return "<invalid>" if base_url else ""
 
 
 def provider_options(values: Mapping[str, Any], api_format: str) -> dict[str, int | float]:
@@ -76,8 +168,7 @@ def sanitized_headers(headers: Mapping[str, Any] | None) -> dict[str, Any]:
     """Return headers with secret-looking values redacted."""
     result: dict[str, Any] = {}
     for key, value in (headers or {}).items():
-        lowered = key.lower()
-        if any(secret_key in lowered for secret_key in _SECRET_KEYS):
+        if is_credential_header(key):
             result[key] = redact_secret(value)
         else:
             result[key] = redact_sensitive(value)
@@ -97,6 +188,7 @@ class LLMProviderConfig:
     headers: dict[str, str] = field(default_factory=dict)
     generation: dict[str, int | float] = field(default_factory=dict)
     option_error: str = ""
+    explicit_key_env: bool = False
 
     REQUIRED_FIELDS = ("base_url", "api_key", "model")
 
@@ -122,16 +214,16 @@ class LLMProviderConfig:
         raw_base_url = raw.get("base_url", raw.get("baseURL", None))
         if raw_base_url is None and normalized_provider == "openrouter":
             raw_base_url = _default_base_url(normalized_provider)
-        base_url = "" if raw_base_url is None else str(raw_base_url).strip()
+        base_url = "" if raw_base_url is None else str(raw_base_url)
         raw_model = raw.get("model", None)
         if raw_model is None and normalized_provider == "openrouter":
             raw_model = _default_model(normalized_provider)
         model = "" if raw_model is None else str(raw_model).strip()
 
         api_key = raw.get("api_key")
-        api_key_env = raw.get("api_key_env") or _default_api_key_env(
-            normalized_provider
-        )
+        api_key_env = raw.get("api_key_env")
+        if "api_key_env" not in raw and not is_local_endpoint(base_url):
+            api_key_env = _default_api_key_env(normalized_provider)
         if not api_key and api_key_env:
             api_key = os.environ.get(str(api_key_env), "")
 
@@ -151,11 +243,12 @@ class LLMProviderConfig:
             provider=normalized_provider,
             api_format=api_format,
             base_url=base_url,
-            api_key=str(api_key or ""),
+            api_key=str(api_key or "").strip(),
             model=model,
             timeout=timeout,
             generation=options,
             option_error=option_error,
+            explicit_key_env=bool(raw.get("api_key_env")),
             headers={str(key): str(value) for key, value in headers.items()},
         )
 
@@ -165,6 +258,7 @@ class LLMProviderConfig:
             field
             for field in self.REQUIRED_FIELDS
             if not str(getattr(self, field, "") or "").strip()
+            and not (field == "api_key" and not self.explicit_key_env and is_local_endpoint(self.base_url))
         ]
 
     def validation_error(self) -> dict[str, Any] | None:
@@ -173,7 +267,11 @@ class LLMProviderConfig:
             return self.error("invalid_provider_options", self.option_error)
         if not self.base_url:
             return self.error("missing_base_url", "LLM provider base_url is required")
-        if not self.api_key:
+        try:
+            validate_base_url(self.base_url, self.api_format)
+        except ValueError as exc:
+            return self.error("invalid_base_url", str(exc))
+        if not self.api_key and (self.explicit_key_env or not is_local_endpoint(self.base_url)):
             return self.error("missing_api_key", "LLM provider api_key is required")
         if not self.model:
             return self.error("missing_model", "LLM provider model is required")
@@ -197,7 +295,7 @@ class LLMProviderConfig:
         return {
             "provider": self.provider,
             "api_format": self.api_format,
-            "base_url": self.base_url,
+            "base_url": safe_base_url(self.base_url),
             "api_key": redact_secret(self.api_key),
             "model": self.model,
             "timeout": self.timeout,

@@ -6,18 +6,17 @@ import json
 import logging
 import socket
 import urllib.error
-import urllib.parse
 import urllib.request
 from typing import Any, Generator, Iterable
 
 from core.llm_client import LLMClient
 from core.llm_providers.config import (
     LLMProviderConfig,
+    is_local_endpoint,
     provider_options,
     sanitize_error_message,
-    sanitized_headers,
+    validate_base_url,
 )
-from permission.redaction import redact_sensitive
 
 
 logger = logging.getLogger(__name__)
@@ -39,6 +38,13 @@ _INCOMPLETE_ANTHROPIC = ("max_tokens", "model_context_window_exceeded", "pause_t
 
 class UnsafeProviderURL(ValueError):
     """Raised when a configured provider URL is unsafe before network access."""
+
+
+class _NoLocalRedirects(urllib.request.HTTPRedirectHandler):
+    """Local-only consent cannot follow a redirect to another destination."""
+
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        return None
 
 
 class ConfiguredLLMClient(LLMClient):
@@ -139,6 +145,32 @@ class ConfiguredLLMClient(LLMClient):
         else:
             yield from self._openai_stream_request(messages, **kwargs)
 
+    def _headers(self, *, anthropic: bool = False) -> dict[str, str]:
+        headers = {"Content-Type": "application/json"}
+        if anthropic:
+            headers["anthropic-version"] = ANTHROPIC_API_VERSION
+        if self.config.api_key:
+            if anthropic:
+                headers["x-api-key"] = self.config.api_key
+            else:
+                headers["Authorization"] = f"Bearer {self.config.api_key}"
+        for name, value in self.config.headers.items():
+            if name.lower() in {"authorization", "x-api-key"} and value.strip().lower() in ("", "bearer"):
+                continue
+            headers[name] = value
+        return headers
+
+    def _open(self, url: str, data: bytes, headers: dict[str, str], timeout: float) -> Any:
+        request = urllib.request.Request(url, data=data, method="POST")
+        for name, value in headers.items():
+            # Restrict credentials and custom proxy headers to the chosen origin.
+            request.add_unredirected_header(name, value)
+        if is_local_endpoint(self.config.base_url):
+            # Do not send a local prompt, evidence, or proxy key via the OS HTTP proxy.
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoLocalRedirects())
+            return opener.open(request, timeout=timeout)
+        return urllib.request.urlopen(request, timeout=timeout)
+
     def _openai_request(
         self, messages: list[dict[str, str]], **kwargs: Any
     ) -> dict[str, Any]:
@@ -162,11 +194,7 @@ class ConfiguredLLMClient(LLMClient):
             ),
             defaults=DEFAULT_OPENAI_OPTIONS,
         )
-        headers = {
-            "Authorization": f"Bearer {self.config.api_key}",
-            "Content-Type": "application/json",
-            **self.config.headers,
-        }
+        headers = self._headers()
         response = self._post_json(OPENAI_CHAT_COMPLETIONS_PATH, payload, headers, timeout=kwargs.get("timeout"))
         if "error" in response:
             return response
@@ -198,11 +226,7 @@ class ConfiguredLLMClient(LLMClient):
             defaults=DEFAULT_OPENAI_OPTIONS,
         )
         payload["stream_options"] = {"include_usage": True}
-        headers = {
-            "Authorization": f"Bearer {self.config.api_key}",
-            "Content-Type": "application/json",
-            **self.config.headers,
-        }
+        headers = self._headers()
         model = self.config.model
         usage: dict[str, Any] = {}
         finish_reason = ""
@@ -223,7 +247,10 @@ class ConfiguredLLMClient(LLMClient):
                 if not isinstance(delta, dict):
                     yield self.config.error("invalid_response", "Invalid streaming delta")
                     return
-                content = self._content_to_text(delta.get("content"))
+                content = self._content_to_text(delta.get("content")) if (
+                    delta.get("role") in (None, "assistant")
+                    and delta.get("type") in (None, "text", "text_delta", "output_text")
+                ) else ""
                 if content:
                     yield {"delta": content, "model": model, "usage": usage}
                 finish = choice.get("finish_reason")
@@ -257,11 +284,7 @@ class ConfiguredLLMClient(LLMClient):
                 "max_output_tokens": kwargs.get("max_tokens", DEFAULT_OPENAI_OPTIONS["max_tokens"]),
             },
         )
-        headers = {
-            "Authorization": f"Bearer {self.config.api_key}",
-            "Content-Type": "application/json",
-            **self.config.headers,
-        }
+        headers = self._headers()
         response = self._post_json(OPENAI_RESPONSES_PATH, payload, headers, timeout=kwargs.get("timeout"))
         if "error" in response:
             return response
@@ -288,11 +311,7 @@ class ConfiguredLLMClient(LLMClient):
                 "max_output_tokens": kwargs.get("max_tokens", DEFAULT_OPENAI_OPTIONS["max_tokens"]),
             },
         )
-        headers = {
-            "Authorization": f"Bearer {self.config.api_key}",
-            "Content-Type": "application/json",
-            **self.config.headers,
-        }
+        headers = self._headers()
         model = self.config.model
         usage: dict[str, Any] = {}
         emitted = False
@@ -342,7 +361,8 @@ class ConfiguredLLMClient(LLMClient):
         message = choice.get("message", {}) if isinstance(choice, dict) else {}
         content = (
             self._content_to_text(message.get("content", ""))
-            if isinstance(message, dict)
+            if isinstance(message, dict) and message.get("role") in (None, "assistant")
+            and message.get("type") in (None, "message")
             else ""
         )
         if not content:
@@ -367,7 +387,9 @@ class ConfiguredLLMClient(LLMClient):
             if not isinstance(output, list):
                 return self._invalid_response("Invalid response output", response)
             for item in output:
-                if not isinstance(item, dict):
+                if not isinstance(item, dict) or item.get("type") not in (None, "message"):
+                    continue
+                if item.get("role") not in (None, "assistant"):
                     continue
                 parts.append(self._content_to_text(item.get("content")))
             content = "".join(parts)
@@ -401,12 +423,7 @@ class ConfiguredLLMClient(LLMClient):
             payload["tools"] = kwargs["tools"]
         if "tool_choice" in kwargs and kwargs["tool_choice"] is not None:
             payload["tool_choice"] = kwargs["tool_choice"]
-        headers = {
-            "x-api-key": self.config.api_key,
-            "anthropic-version": ANTHROPIC_API_VERSION,
-            "Content-Type": "application/json",
-            **self.config.headers,
-        }
+        headers = self._headers(anthropic=True)
         response = self._post_json(ANTHROPIC_MESSAGES_PATH, payload, headers, timeout=kwargs.get("timeout"))
         if "error" in response:
             return response
@@ -445,12 +462,7 @@ class ConfiguredLLMClient(LLMClient):
             payload["tools"] = kwargs["tools"]
         if "tool_choice" in kwargs and kwargs["tool_choice"] is not None:
             payload["tool_choice"] = kwargs["tool_choice"]
-        headers = {
-            "x-api-key": self.config.api_key,
-            "anthropic-version": ANTHROPIC_API_VERSION,
-            "Content-Type": "application/json",
-            **self.config.headers,
-        }
+        headers = self._headers(anthropic=True)
         model = self.config.model
         usage: dict[str, Any] = {}
         finish_reason = "stop"
@@ -472,6 +484,8 @@ class ConfiguredLLMClient(LLMClient):
                 if not isinstance(delta, dict) or not isinstance(delta.get("text", ""), str):
                     yield self.config.error("invalid_response", "Invalid streaming delta")
                     return
+                if delta.get("type") not in (None, "text_delta"):
+                    continue
                 text = delta.get("text") or ""
                 if text:
                     yield {"delta": text, "model": model, "usage": usage}
@@ -513,21 +527,17 @@ class ConfiguredLLMClient(LLMClient):
                 message,
             )
             return self.config.error("invalid_base_url", message)
-        safe_url = redact_sensitive(url)
         logger.info(
-            "Sending LLM request: provider=%s format=%s model=%s url=%s timeout=%s headers=%s message_count=%s",
+            "Sending LLM request: provider=%s format=%s model=%s timeout=%s message_count=%s",
             self.config.provider,
             self.config.api_format,
             self.config.model,
-            safe_url,
             timeout,
-            sanitized_headers(headers),
             len(payload.get("messages") or payload.get("input") or []),
         )
         try:
             data = json.dumps(payload).encode("utf-8")
-            req = urllib.request.Request(url, data=data, headers=headers, method="POST")
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with self._open(url, data, headers, timeout) as resp:
                 raw_bytes = self._read_limited_response(resp)
                 if raw_bytes is None:
                     return self.config.error(
@@ -552,16 +562,15 @@ class ConfiguredLLMClient(LLMClient):
                 logger.info(
                     "LLM request completed: provider=%s model=%s",
                     self.config.provider,
-                    parsed.get("model", self.config.model),
+                    self.config.model,
                 )
                 return parsed
         except urllib.error.HTTPError as exc:
             return self._http_error(exc)
         except socket.timeout as exc:
             logger.error(
-                "LLM request timed out: provider=%s url=%s timeout=%s",
+                "LLM request timed out: provider=%s timeout=%s",
                 self.config.provider,
-                safe_url,
                 timeout,
             )
             return self.config.error(
@@ -573,20 +582,18 @@ class ConfiguredLLMClient(LLMClient):
                 str(getattr(exc, "reason", exc)), [self.config.api_key]
             )
             logger.error(
-                "LLM network failure: provider=%s url=%s error=%s",
+                "LLM network failure: provider=%s error=%s",
                 self.config.provider,
-                safe_url,
-                reason,
+                type(exc).__name__,
             )
             return self.config.error(
                 "network_error", f"LLM provider network failure: {reason}"
             )
         except json.JSONDecodeError as exc:
             logger.error(
-                "LLM provider returned invalid JSON: provider=%s url=%s error=%s",
+                "LLM provider returned invalid JSON: provider=%s error=%s",
                 self.config.provider,
-                safe_url,
-                exc,
+                type(exc).__name__,
             )
             return self.config.error(
                 "invalid_response", f"LLM provider returned invalid JSON: {exc}"
@@ -594,10 +601,9 @@ class ConfiguredLLMClient(LLMClient):
         except Exception as exc:
             message = sanitize_error_message(str(exc), [self.config.api_key])
             logger.error(
-                "LLM request failed: provider=%s url=%s error=%s",
+                "LLM request failed: provider=%s error=%s",
                 self.config.provider,
-                safe_url,
-                message,
+                type(exc).__name__,
             )
             return self.config.error("request_error", message)
 
@@ -652,20 +658,16 @@ class ConfiguredLLMClient(LLMClient):
             yield self.config.error("invalid_base_url", message)
             return
 
-        safe_url = redact_sensitive(url)
         logger.info(
-            "Sending streaming LLM request: provider=%s format=%s model=%s url=%s timeout=%s headers=%s",
+            "Sending streaming LLM request: provider=%s format=%s model=%s timeout=%s",
             self.config.provider,
             self.config.api_format,
             self.config.model,
-            safe_url,
             timeout,
-            sanitized_headers(headers),
         )
         try:
             data = json.dumps(payload).encode("utf-8")
-            req = urllib.request.Request(url, data=data, headers=headers, method="POST")
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with self._open(url, data, headers, timeout) as resp:
                 for event in self._stream_events(resp):
                     if event == "[DONE]":
                         return
@@ -683,9 +685,8 @@ class ConfiguredLLMClient(LLMClient):
             yield self._http_error(exc)
         except socket.timeout as exc:
             logger.error(
-                "Streaming LLM request timed out: provider=%s url=%s timeout=%s",
+                "Streaming LLM request timed out: provider=%s timeout=%s",
                 self.config.provider,
-                safe_url,
                 timeout,
             )
             yield self.config.error(
@@ -697,20 +698,18 @@ class ConfiguredLLMClient(LLMClient):
                 str(getattr(exc, "reason", exc)), [self.config.api_key]
             )
             logger.error(
-                "Streaming LLM network failure: provider=%s url=%s error=%s",
+                "Streaming LLM network failure: provider=%s error=%s",
                 self.config.provider,
-                safe_url,
-                reason,
+                type(exc).__name__,
             )
             yield self.config.error(
                 "network_error", f"LLM provider network failure: {reason}"
             )
         except (ValueError, UnicodeError) as exc:
             logger.error(
-                "Streaming LLM provider returned invalid JSON: provider=%s url=%s error=%s",
+                "Streaming LLM provider returned invalid JSON: provider=%s error=%s",
                 self.config.provider,
-                safe_url,
-                exc,
+                type(exc).__name__,
             )
             yield self.config.error(
                 "invalid_response", "Invalid or oversized provider stream"
@@ -718,10 +717,9 @@ class ConfiguredLLMClient(LLMClient):
         except Exception as exc:
             message = sanitize_error_message(str(exc), [self.config.api_key])
             logger.error(
-                "Streaming LLM request failed: provider=%s url=%s error=%s",
+                "Streaming LLM request failed: provider=%s error=%s",
                 self.config.provider,
-                safe_url,
-                message,
+                type(exc).__name__,
             )
             yield self.config.error("request_error", message)
 
@@ -741,10 +739,9 @@ class ConfiguredLLMClient(LLMClient):
         )
         code = "authentication_failed" if exc.code in (401, 403) else "http_error"
         logger.error(
-            "LLM HTTP failure: provider=%s status=%s error=%s",
+            "LLM HTTP failure: provider=%s status=%s",
             self.config.provider,
             exc.code,
-            message,
         )
         result = self.config.error(code, message)
         if native_error:
@@ -752,29 +749,13 @@ class ConfiguredLLMClient(LLMClient):
         return result
 
     def _provider_url(self, path: str) -> str:
-        if not path.startswith("/") or any(ord(character) < 32 for character in path):
+        if path not in (OPENAI_CHAT_COMPLETIONS_PATH, OPENAI_RESPONSES_PATH, ANTHROPIC_MESSAGES_PATH):
             raise UnsafeProviderURL("LLM provider request path is invalid")
-        base_url = self.config.base_url.strip()
-        if any(ord(character) < 32 for character in base_url):
-            raise UnsafeProviderURL("LLM provider base_url contains unsafe characters")
         try:
-            parsed = urllib.parse.urlsplit(base_url)
-            port = parsed.port
+            base = validate_base_url(self.config.base_url, self.config.api_format)
         except ValueError as exc:
-            raise UnsafeProviderURL("LLM provider base_url is invalid") from exc
-        if port == 0:
-            raise UnsafeProviderURL("LLM provider base_url has an invalid port")
-        if parsed.scheme not in {"http", "https"}:
-            raise UnsafeProviderURL("LLM provider base_url must use http or https")
-        if not parsed.hostname:
-            raise UnsafeProviderURL("LLM provider base_url must include a host")
-        if parsed.username or parsed.password:
-            raise UnsafeProviderURL(
-                "LLM provider base_url must not include credentials"
-            )
-        if parsed.fragment:
-            raise UnsafeProviderURL("LLM provider base_url must not include a fragment")
-        return urllib.parse.urljoin(base_url.rstrip("/") + "/", path.lstrip("/"))
+            raise UnsafeProviderURL(str(exc)) from exc
+        return base + path
 
     def _read_limited_response(self, response: Any) -> bytes | None:
         try:
@@ -794,11 +775,10 @@ class ConfiguredLLMClient(LLMClient):
         self, message: str, response: dict[str, Any]
     ) -> dict[str, Any]:
         logger.error(
-            "LLM response parsing failed: provider=%s model=%s reason=%s keys=%s",
+            "LLM response parsing failed: provider=%s model=%s reason=%s",
             self.config.provider,
             self.config.model,
             message,
-            sorted(str(key) for key in response.keys()),
         )
         return self.config.error("invalid_response", message)
 
@@ -842,7 +822,7 @@ class ConfiguredLLMClient(LLMClient):
             for block in content:
                 if isinstance(block, str):
                     parts.append(block)
-                elif isinstance(block, dict):
+                elif isinstance(block, dict) and block.get("type") in (None, "text", "output_text"):
                     text = block.get("text") or block.get("content")
                     if isinstance(text, str):
                         parts.append(text)

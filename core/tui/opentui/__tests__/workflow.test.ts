@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { createTestRenderer } from "@opentui/core/testing"
 import { mountShell } from "../main.ts"
+import { normalizeTheme, themeCommand, themeFor } from "../theme.ts"
 import { createUiWorkflow, importNotice } from "../workflow.ts"
 
 test("command palette, help, navigation and maximize preserve focus and restore the saved view", async () => {
@@ -433,5 +434,429 @@ test("research titles survive redaction but auth strings and display controls do
     expect(render("Basic dXNlcjpwYXNz")).not.toContain("dXNlcjpwYXNz")
     expect(render("Authorization: Basic password")).not.toContain("password")
     expect(render("A\u202eB\u009bC")).not.toMatch(/[\u202e\u009b]/)
+  }
+})
+
+
+test("usage, model consent and local summary commands never expose or replay a transcript", async () => {
+  const { renderer, renderOnce, captureCharFrame, mockInput } = await createTestRenderer({ width: 112, height: 28 })
+  const requests = []
+  const workflow = createUiWorkflow(async (payload, _signal, _chunk, progress) => {
+    if (payload.operation === "catalog") return { ok: true, data: {
+      pages: {}, runtime_state: { last_workspace_id: "study" }, workspace_instance: "generation-one",
+      model_revision: "revision-one", chat_model: "Provider / Model", model_origin: "https://model.example",
+    } }
+    requests.push(payload)
+    if (payload.value === "/new") return { ok: true, data: { message: "已开始新对话。" } }
+    const isCompact = payload.value === "/compact"
+    if (isCompact) progress?.()
+    return { ok: true, data: { message: "accepted answer", context: {
+      cursor: isCompact ? "second-private-cursor" : "first-private-cursor",
+      used: 1024, budget: 4096, turns: 1, retained: isCompact ? 0 : 1,
+      compacted: isCompact ? 1 : 0, method: isCompact ? "local" : "none",
+      summary: isCompact ? "summary token=secret-value" : "",
+    } } }
+  })
+  try {
+    await workflow.refreshCatalog()
+    mountShell(renderer, workflow)
+    await renderOnce()
+    const input = renderer.root.findDescendantById("prompt-input")
+    async function submit(value) {
+      input.value = value
+      input.submit()
+      await Bun.sleep(0)
+      await renderOnce()
+    }
+    await submit("first question")
+    expect(requests).toHaveLength(0)
+    expect(captureCharFrame()).toContain("再按 Enter 确认发送")
+    expect(captureCharFrame()).toContain("https://model.example")
+    await mockInput.pressKeys(["ESCAPE"], 75)
+    await submit("first question")
+    expect(requests).toHaveLength(0)
+    input.submit()
+    await Bun.sleep(0)
+    await renderOnce()
+    expect(requests[0].allow_remote).toBe(true)
+    expect(requests[0].model_revision).toBe("revision-one")
+    expect(requests[0].workspace_instance).toBe("generation-one")
+    expect(captureCharFrame()).toContain("上下文 25%")
+    await submit("/context")
+    expect(requests).toHaveLength(1)
+    expect(captureCharFrame()).toContain("保留原文 1 轮")
+    expect(captureCharFrame()).toContain("accepted answer")
+    await submit("/compact")
+    expect(requests).toHaveLength(1)
+    input.submit()
+    await Bun.sleep(0)
+    await renderOnce()
+    expect(requests[1].conversation).toEqual({ cursor: "first-private-cursor", budget: 4096, auto: true })
+    expect(JSON.stringify(requests[1])).not.toContain("first question")
+    const summaryFrame = captureCharFrame()
+    expect(summaryFrame).toContain("本地摘要")
+    expect(summaryFrame).toContain("summary")
+    expect(summaryFrame).not.toContain("private-cursor")
+    expect(summaryFrame).not.toContain("secret-value")
+    await submit("/new")
+    expect(requests[2].conversation.cursor).toBe("second-private-cursor")
+    expect(requests[2].allow_remote).toBe(false)
+    expect(captureCharFrame()).toContain("上下文 0%")
+    expect(captureCharFrame()).not.toContain("accepted answer")
+  } finally {
+    renderer.destroy()
+  }
+})
+
+test("late and cancelled context receipts never cross an instance or a model change", async () => {
+  let generation = "original"
+  let revision = "first"
+  const requests = []
+  let finish
+  const workflow = createUiWorkflow(async payload => {
+    if (payload.operation === "catalog") return { ok: true, data: {
+      pages: {}, runtime_state: { last_workspace_id: "same" }, workspace_instance: generation,
+      model_revision: revision,
+    } }
+    requests.push(payload)
+    if (payload.value === "delayed") await new Promise(resolve => { finish = resolve })
+    return { ok: true, data: { message: "answer", context: {
+      cursor: "cursor-" + requests.length, used: 12, budget: 4096, turns: 1, retained: 1,
+      compacted: 0, method: "none", summary: "",
+    } } }
+  })
+  await workflow.refreshCatalog()
+  await workflow.onSubmit("chat", "first")
+  const controller = new AbortController()
+  const cancelled = workflow.onSubmit("chat", "delayed", controller.signal)
+  controller.abort()
+  finish()
+  await expect(cancelled).rejects.toThrow()
+  await workflow.onSubmit("chat", "retry")
+  expect(requests.at(-1).conversation.cursor).toBe("cursor-1")
+  const late = workflow.onSubmit("chat", "delayed")
+  generation = "recreated"
+  await workflow.refreshCatalog()
+  finish()
+  await late
+  expect(workflow.context.usage).toBeNull()
+  await workflow.onSubmit("chat", "next")
+  expect(requests.at(-1).conversation.cursor).toBeUndefined()
+  revision = "replacement"
+  await workflow.refreshCatalog()
+  expect(workflow.context.usage).toBeNull()
+  await workflow.onSubmit("chat", "new model")
+  expect(requests.at(-1).conversation.cursor).toBeUndefined()
+})
+
+test("runtime diagnostics use one fixed code while service feedback remains plain", async () => {
+  const { runtimeFailure, userFacingError } = await import("../ui_safety.ts")
+  const failure = runtimeFailure("连接断开。\ntoken=secret-value")
+  expect(failure).toBe("[ERROR]TUI_RUNTIME_FAILED: 连接断开。 token=[已隐藏]\n")
+  expect(userFacingError({ code: "context_expired" })).toBe("上下文已失效，输入 /new 开始新对话。")
+})
+
+test("keyless local chat, history search and recall never resend prior turns", async () => {
+  const { renderer, renderOnce, captureCharFrame, mockInput } = await createTestRenderer({ width: 100, height: 28 })
+  const requests = []
+  const workflow = createUiWorkflow(async payload => {
+    if (payload.operation === "catalog") return { ok: true, data: {
+      pages: {}, model_revision: "loopback", model_remote: false, chat_model: "local / demo",
+    } }
+    requests.push(payload)
+    return { ok: true, data: { message: "reply " + payload.value, context: {
+      cursor: "checkpoint-" + requests.length, used: 24, budget: 4096, turns: requests.length,
+      retained: requests.length, compacted: 0, method: "none", summary: "",
+    } } }
+  })
+  try {
+    await workflow.refreshCatalog()
+    mountShell(renderer, workflow)
+    await renderOnce()
+    const input = renderer.root.findDescendantById("prompt-input")
+    async function submit(text) {
+      input.value = text
+      input.submit()
+      await Bun.sleep(0)
+      await renderOnce()
+    }
+    await submit("first topic")
+    await submit("second topic")
+    expect(requests[0].allow_remote).toBe(false)
+    expect(requests[1].conversation.cursor).toBe("checkpoint-1")
+    await submit("/find FIRST")
+    expect(captureCharFrame()).toContain("reply first topic")
+    expect(captureCharFrame()).not.toContain("reply second topic")
+    await submit("/history")
+    expect(captureCharFrame()).toContain("reply second topic")
+    mockInput.pressKey("r", { ctrl: true })
+    await renderOnce()
+    expect(input.value).toBe("second topic")
+    input.value = "keep draft"
+    mockInput.pressKey("r", { ctrl: true })
+    await renderOnce()
+    expect(input.value).toBe("keep draft")
+    expect(requests).toHaveLength(2)
+    await submit("/new")
+    mockInput.pressKey("r", { ctrl: true })
+    await renderOnce()
+    expect(input.value).toBe("")
+    expect(captureCharFrame()).not.toContain("reply first topic")
+  } finally {
+    renderer.destroy()
+  }
+})
+
+test("theme settings update live editors, survive restart and propagate no model requests", async () => {
+  const { renderer, renderOnce, captureCharFrame, mockInput, mockMouse, resize } =
+    await createTestRenderer({ width: 108, height: 28, useMouse: true })
+  const saved = []
+  let persisted = { mode: "light", accent: "#006655", background: "#fffefe", opacity: 100 }
+  const workflow = createUiWorkflow(async payload => {
+    if (payload.operation === "catalog") return { ok: true, data: {
+      pages: {}, theme: persisted, chat_model: "remote", model_remote: true,
+    } }
+    saved.push(payload.operation)
+    if (payload.operation !== "theme") throw new Error("unexpected request")
+    persisted = payload.value
+    return { ok: true, data: payload.value }
+  })
+  try {
+    await workflow.refreshCatalog()
+    const shell = mountShell(renderer, workflow)
+    await renderOnce()
+    const find = id => renderer.root.findDescendantById(id)
+    const prompt = find("prompt-input")
+    prompt.value = "保留草稿"
+    expect(find("supermedicine-root").backgroundColor.toInts()).toEqual([255, 254, 254, 255])
+    const toggle = () => mockInput.pressKey("t", { ctrl: true })
+    const enter = value => {
+      const field = renderer.currentFocusedRenderable
+      field.value = value
+      field.submit()
+    }
+    toggle()
+    await renderOnce()
+    expect(renderer.currentFocusedRenderable.id).toBe("theme-input")
+    expect(captureCharFrame()).toContain("主题色 #006655")
+    const dark = find("theme-dark")
+    await mockMouse.click(dark.x + 1, dark.y)
+    enter("accent #AbCDef")
+    enter("background #001122")
+    enter("opacity 50")
+    await shell.savePending()
+    await renderOnce()
+    expect(persisted).toEqual({ mode: "dark", accent: "#abcdef", background: "#001122", opacity: 50 })
+    expect(find("body").backgroundColor.toInts()).toEqual([8, 22, 32, 255])
+    expect(captureCharFrame()).toContain("主题已保存")
+    expect(find("theme-input").backgroundColor.equals(prompt.backgroundColor)).toBe(true)
+    resize(34, 14)
+    await renderOnce()
+    for (const word of ["深色", "浅色", "终端", "重置", "opacity", "Enter 应用"]) {
+      expect(captureCharFrame()).toContain(word)
+    }
+    mockInput.pressTab()
+    mockInput.pressTab()
+    expect(renderer.currentFocusedRenderable.id).toBe("theme-light")
+    mockInput.pressEnter()
+    await renderOnce()
+    expect(renderer.currentFocusedRenderable.id).toBe("theme-input")
+    enter("system")
+    await renderOnce()
+    for (const id of ["top-bar", "body", "sidebar", "main-area", "page-chat", "prompt-input"]) {
+      expect(find(id).backgroundColor.intent).toBe("default")
+    }
+    enter("dark")
+    enter("opacity 0")
+    await shell.savePending()
+    expect(find("body").backgroundColor.intent).toBe("default")
+    toggle()
+    await renderOnce()
+    expect(renderer.currentFocusedRenderable).toBe(prompt)
+    expect(prompt.value).toBe("保留草稿")
+    resize(108, 28)
+    await renderOnce()
+    enter("/theme reset")
+    await shell.savePending()
+    expect(persisted).toEqual(normalizeTheme())
+    expect(find("body").backgroundColor.intent).toBe("rgb")
+    const before = saved.length
+    enter("/theme opacity 101")
+    await renderOnce()
+    expect(captureCharFrame()).toContain("无效设置")
+    enter("/theme")
+    await renderOnce()
+    expect(renderer.currentFocusedRenderable.id).toBe("theme-input")
+    toggle()
+    enter("/help")
+    await renderOnce()
+    expect(captureCharFrame()).toContain("/compact")
+    mockInput.pressKey("\x1bOP")
+    expect(renderer.currentFocusedRenderable).toBe(prompt)
+    expect(saved.length).toBe(before)
+    expect(saved.every(operation => operation === "theme")).toBe(true)
+  } finally {
+    renderer.destroy()
+  }
+})
+
+test("theme changes are serialized and never interrupt streaming, focus or a later error", async () => {
+  const { renderer, renderOnce, captureCharFrame, mockInput } = await createTestRenderer({ width: 100, height: 28 })
+  let finishChat, firstSave
+  const saved = []
+  try {
+    const shell = mountShell(renderer, {
+      onSubmit(_route, _value, _signal, chunk) {
+        chunk("still receiving")
+        return new Promise(resolve => { finishChat = resolve })
+      },
+      async saveTheme(value) {
+        saved.push(value)
+        if (saved.length === 1) await new Promise(resolve => { firstSave = resolve })
+        else throw new Error("raw token=private")
+      },
+    })
+    await renderOnce()
+    const prompt = renderer.currentFocusedRenderable
+    prompt.value = "question"
+    prompt.submit()
+    mockInput.pressKey("t", { ctrl: true })
+    const field = renderer.currentFocusedRenderable
+    field.value = "light"
+    field.submit()
+    field.value = "accent #bb0055"
+    field.submit()
+    await Bun.sleep(0)
+    expect(saved).toHaveLength(1)
+    firstSave()
+    await shell.savePending()
+    await renderOnce()
+    expect(saved).toHaveLength(2)
+    expect(captureCharFrame()).toContain("已应用，未能保存")
+    expect(captureCharFrame()).not.toContain("private")
+    mockInput.pressKey("t", { ctrl: true })
+    await renderOnce()
+    expect(captureCharFrame()).toContain("still receiving")
+    expect(renderer.currentFocusedRenderable).toBe(prompt)
+    finishChat("final reply")
+    await Bun.sleep(0)
+    await renderOnce()
+    expect(prompt.value).toBe("")
+    expect(captureCharFrame()).toContain("final reply")
+    expect(captureCharFrame()).not.toContain("still receiving")
+  } finally {
+    renderer.destroy()
+  }
+})
+
+test("theme and contextual help are discoverable and isolated per renderer", async () => {
+  const testUi = await createTestRenderer({ width: 105, height: 30 })
+  const other = await createTestRenderer({ width: 90, height: 26 })
+  const { renderer, mockInput, renderOnce, captureCharFrame, resize } = testUi
+  try {
+    const shell = mountShell(renderer)
+    mountShell(other.renderer, { context: { theme: { ...normalizeTheme(), mode: "system" } } })
+    const before = renderer.listenerCount("destroy")
+    await renderOnce()
+    const search = () => mockInput.pressKey("k", { ctrl: true })
+    const toggle = () => mockInput.pressKey("t", { ctrl: true })
+    search()
+    await mockInput.typeText("theme")
+    mockInput.pressEnter()
+    await renderOnce()
+    expect(renderer.currentFocusedRenderable.id).toBe("theme-input")
+    toggle()
+    shell.activateRoute("settings")
+    renderer.root.findDescendantById("page-theme").focus()
+    mockInput.pressEnter()
+    await renderOnce()
+    expect(renderer.currentFocusedRenderable.id).toBe("theme-input")
+    toggle()
+    shell.activateRoute("llm")
+    const form = renderer.currentFocusedRenderable
+    form.value = "new provider"
+    const help = () => mockInput.pressKey("\x1bOP")
+    help()
+    await renderOnce()
+    expect(captureCharFrame()).toContain("http://127.0.0.1:11434/v1")
+    expect(captureCharFrame()).toContain("密钥环境变量")
+    resize(35, 12)
+    await renderOnce()
+    mockInput.pressKey("\x1b[6~")
+    await renderOnce()
+    expect(renderer.root.findDescendantById("help-content").scrollTop).toBeGreaterThan(0)
+    help()
+    expect(renderer.currentFocusedRenderable).toBe(form)
+    expect(form.value).toBe("new provider")
+    shell.activateRoute("paper")
+    resize(100, 28)
+    help()
+    await renderOnce()
+    expect(captureCharFrame()).toContain("search:crossref:")
+    help()
+    shell.activateRoute("chat")
+    for (let i = 0; i < 15; i++) {
+      toggle()
+      const editor = renderer.currentFocusedRenderable
+      editor.value = i % 2 ? "light" : "dark"
+      editor.submit()
+      toggle()
+    }
+    expect(renderer.listenerCount("destroy")).toBe(before)
+    expect(themeFor(other.renderer).background.intent).toBe("default")
+    expect(themeFor(renderer).background).toBe("#0f1b1e")
+  } finally {
+    renderer.destroy()
+    other.renderer.destroy()
+  }
+})
+
+test("theme commands validate and reset individual color overrides", () => {
+  const theme = normalizeTheme()
+  for (const command of ["light extra", "opacity 2.5", "opacity 200", "opacity -1", "background #zzz",
+    "accent #aabbcc plus", "accent #123", "accent", "background file.txt", "constructor", ""]) {
+    expect(themeCommand(theme, command)).toBeNull()
+  }
+  const accent = themeCommand(theme, "accent #AaBB33")
+  expect(accent.accent).toBe("#aabb33")
+  expect(themeCommand(accent, "accent default")).toEqual(theme)
+  expect(normalizeTheme({ ...theme, mode: "unknown" })).toEqual(theme)
+  expect(normalizeTheme({ ...theme, accent: "invalid" })).toEqual(theme)
+})
+
+test("a delayed appearance save cannot mask a newer validation or chat result", async () => {
+  const { renderer, mockInput, renderOnce, captureCharFrame } = await createTestRenderer({ width: 100, height: 28 })
+  let release
+  try {
+    const shell = mountShell(renderer, {
+      saveTheme: () => new Promise(resolve => { release = resolve }),
+      onSubmit: () => "new answer",
+    })
+    await renderOnce()
+    function enter(value) {
+      const input = renderer.currentFocusedRenderable
+      input.value = value
+      input.submit()
+    }
+    enter("/theme light")
+    await Bun.sleep(0)
+    enter("new question")
+    await Bun.sleep(0)
+    release()
+    await shell.savePending()
+    await renderOnce()
+    expect(captureCharFrame()).toContain("new answer")
+    expect(captureCharFrame()).not.toContain("主题已保存")
+    mockInput.pressKey("t", { ctrl: true })
+    enter("dark")
+    await Bun.sleep(0)
+    enter("accent #zzzzzz")
+    release()
+    await shell.savePending()
+    await renderOnce()
+    expect(captureCharFrame()).toContain("无效设置")
+    expect(captureCharFrame()).not.toContain("主题已保存")
+  } finally {
+    renderer.destroy()
   }
 })

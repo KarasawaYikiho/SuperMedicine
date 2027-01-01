@@ -11,8 +11,11 @@ from threading import Lock
 from typing import Any, Callable, Iterable
 
 from core.config_center import ConfigCenter
+from core.conversation import ContextStore
 from core.paper_import.reader import PaperPage, PaperQuestion
 from core.services import ServiceResult
+from core.web.conversation import ChatContext, output_credentials, protect_answer, protect_progress
+from core.web.errors import APIError
 from permission.redaction import redact_sensitive
 
 logger = logging.getLogger(__name__)
@@ -69,12 +72,14 @@ def service_data(result: ServiceResult[Any]) -> Any:
         "workspace_exists": 409,
         "stale_workspace": 409,
         "config_conflict": 409,
+        "credential_change_required": 409,
         "workspace_not_found": 404,
         "permission_denied": 403,
         "required_file_missing": 500,
         "missing_provider": 400,
         "provider_not_found": 404,
         "missing_base_url": 422,
+        "invalid_base_url": 422,
         "missing_api_key": 422,
         "missing_model": 422,
         "invalid_provider_options": 422,
@@ -185,6 +190,7 @@ class WebRuntime:
     ) -> None:
         self._instances: dict[str, Any] = {}
         self._kernel_lock = Lock()
+        self.context_store = ContextStore()
         self._reader_lock = Lock()
         self._reader_turns: OrderedDict[bytes, None] = OrderedDict()
         self._service_factories = service_factories
@@ -234,6 +240,7 @@ class WebRuntime:
 
     def close(self) -> None:
         """Release lazily created process resources during server shutdown."""
+        self.context_store.clear()
         with self._kernel_lock:
             kernel = self._instances.pop("kernel", None)
             if kernel is not None:
@@ -243,16 +250,61 @@ class WebRuntime:
         if not workspace_id:
             return None
         service = self.service("workspace")
-        workspace = service.require_data(service.show(workspace_id))
+        result = service.show(workspace_id)
+        if not result.ok and result.error is not None:
+            if result.error.code == "invalid_workspace_id":
+                raise APIError(400, "invalid_workspace_id", "无效的工作区标识。")
+            if result.error.code == "workspace_not_found":
+                raise APIError(404, "workspace_not_found", "工作区不存在，请重新选择。")
+        workspace = service.require_data(result)
         return {
             "id": workspace["id"],
             "path": workspace["path"],
             "metadata": workspace["metadata"],
         }
 
-    def execute_reader(self, page: PaperPage, question: PaperQuestion) -> dict[str, Any]:
+    def chat_config(self) -> ConfigCenter:
+        config = ConfigCenter(
+            self.application.paths.config_path if self.application is not None
+            else self.data_root / "config.yaml"
+        )
+        if config.load_error:
+            raise APIError(409, "config_conflict", "无法读取模型配置，请检查设置。")
+        return config
+
+    def update_context(
+        self, *, workspace_id: str | None, conversation: dict[str, Any], action: str,
+        paper_id: str | None = None, allow_remote: bool = False,
+        expected_revision: str | None = None, instance: str | None = None,
+        agent_mode: str | None = None,
+        cancelled: Callable[[], bool] | None = None,
+    ) -> dict[str, Any]:
+        if (
+            action not in ("compact", "clear") or agent_mode not in (None, "single", "multi")
+            or (workspace_id is not None and not isinstance(workspace_id, str))
+        ):
+            raise APIError(400, "invalid_context", "请检查对话上下文参数。")
+        ctx = ChatContext.open(
+            self, conversation, self.workspace_context(workspace_id), paper_id=paper_id,
+            allow_remote=allow_remote, expected_revision=expected_revision, instance=instance,
+            action=action,
+        )
+        if action == "clear":
+            self.context_store.clear(ctx.state.lineage)
+            return {"status": "success"}
+        ctx.cancelled = cancelled
+        ctx.compress()
+        return {"status": "success", "context": ctx.save()}
+
+    def execute_reader(
+        self, page: PaperPage, question: PaperQuestion, *,
+        conversation: dict[str, Any] | None = None, allow_remote: bool = False,
+        expected_revision: str | None = None, instance: str | None = None,
+        agent_mode: str | None = None,
+        progress_callback: Callable[[dict[str, Any]], None] | None = None,
+        cancelled: Callable[[], bool] | None = None,
+    ) -> dict[str, Any]:
         """Accept follow-ups only from answered turns of this same paper."""
-        from core.web.errors import APIError
         from core.web.presentation import public_chat_result
 
         def digest(user: str, answer: str) -> bytes:
@@ -266,11 +318,29 @@ class WebRuntime:
         workspace = self.workspace_context(page.workspace_id)
         if workspace is None or workspace["metadata"].get("instance_id") != page.instance_id:
             raise APIError(409, "stale_workspace", "工作区已更换，请重新打开论文。")
+        params: dict[str, Any] = {"_workspace": workspace, "_reader": (page, question)}
+        ctx = None
+        if conversation is not None:
+            if question.history:
+                raise APIError(400, "invalid_context", "请通过对话标识继续提问。")
+            ctx = ChatContext.open(
+                self, conversation, workspace, paper_id=page.paper_id, instance=instance,
+                allow_remote=allow_remote, expected_revision=expected_revision,
+            )
+            ctx.cancelled = cancelled
+            params["_conversation"] = ctx.prompt()
+        secrets = output_credentials(ctx, self.chat_config())
         result = self.get_kernel().execute_task(
             question.message,
-            params={"_workspace": workspace, "_reader": (page, question)},
+            params=params,
             agent_id="delta",
+            progress_callback=progress_callback,
+            use_agent_chain=None if agent_mode is None else agent_mode == "multi",
         )
+        protect_answer(result, secrets)
+        if ctx is not None:
+            ctx.complete(question.message, result, progress_callback)
+            return public_chat_result(result)
         public = public_chat_result(result)
         if public["status"] == "success":
             key = digest(question.message, public["output"])
@@ -288,6 +358,11 @@ class WebRuntime:
         workspace_id: str | None = None,
         agent_mode: str | None = None,
         progress_callback: Any = None,
+        conversation: dict[str, Any] | None = None,
+        allow_remote: bool = False,
+        expected_revision: str | None = None,
+        instance: str | None = None,
+        cancelled: Callable[[], bool] | None = None,
     ) -> dict[str, Any]:
         project_dir = self.project_root or Path.cwd()
         kernel = self.get_kernel()
@@ -298,13 +373,18 @@ class WebRuntime:
             params = {"_workspace": workspace_context}
         # The cached Kernel reloads *inside* execute_task. Writing its old
         # snapshot here would undo provider and permission edits from other routes.
-        config_path = (
-            self.application.paths.config_path if self.application is not None
-            else self.data_root / "config.yaml"
-        )
-        config = ConfigCenter(config_path)
-        if config.load_error:
-            raise RuntimeError("Cannot read chat configuration")
+        ctx = None
+        if conversation is not None:
+            ctx = ChatContext.open(
+                self, conversation, workspace_context, instance=instance,
+                allow_remote=allow_remote, expected_revision=expected_revision,
+            )
+            ctx.cancelled = cancelled
+            params = {**(params or {}), "_conversation": ctx.prompt()}
+        config = self.chat_config()
+        secrets = output_credentials(ctx, config)
+        if progress_callback is not None:
+            progress_callback = protect_progress(progress_callback, secrets, ctx)
         if config.get_runtime_state()["last_workspace_id"] != (workspace_id or ""):
             config.set_runtime_state_value("last_workspace_id", workspace_id or "", save=True)
         result = kernel.execute_task(
@@ -313,6 +393,11 @@ class WebRuntime:
             progress_callback=progress_callback,
             use_agent_chain=None if agent_mode is None else agent_mode == "multi",
         )
+        if cancelled and cancelled():
+            raise APIError(499, "cancelled", "请求已取消。")
+        protect_answer(result, secrets)
+        if ctx is not None:
+            ctx.complete(message, result, progress_callback)
         if workspace_context is not None:
             history = self.service("agent_harness")
             history_metadata = {

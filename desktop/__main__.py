@@ -12,10 +12,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
-def _error(message: str) -> None:
+def _error(message: str, event: str = "DESKTOP_STARTUP_FAILED") -> None:
     # PyInstaller --windowed deliberately leaves both standard streams unset.
     if sys.stderr is not None:
-        sys.stderr.write(message + "\n")
+        from core.logs.formatting import event_lines
+        sys.stderr.write(event_lines(message, "ERROR", event) + "\n")
 
 
 def _startup_error() -> None:
@@ -43,7 +44,7 @@ def main(argv: list[str] | None = None) -> int:
         elif len(args) == 3 and args[:2] == ["--self-test", "--self-test-report"]:
             report_path = Path(args[2]).expanduser()
         else:
-            _error("usage: python -m desktop [--self-test [--self-test-report PATH]]")
+            _error("用法：python -m desktop [--self-test [--self-test-report PATH]]", "DESKTOP_INVALID_ARGUMENTS")
             return 2
         try:
             report = desktop_self_test()
@@ -53,8 +54,8 @@ def main(argv: list[str] | None = None) -> int:
                 report_path.write_text(serialized + "\n", encoding="utf-8")
             elif sys.stdout is not None:
                 sys.stdout.write(serialized)
-        except Exception as exc:
-            _error(f"Desktop self-test failed: {exc}")
+        except Exception:
+            _error("桌面自检失败，请检查安装文件和报告目录。", "DESKTOP_SELF_TEST_FAILED")
             return 1
         return 0 if report["ok"] else 1
     try:

@@ -14,6 +14,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from core.logs.formatting import clean_log_text, event_code, event_lines, record_event, text_level
 from permission.redaction import redact_path_for_display, redact_sensitive
 
 
@@ -25,6 +26,12 @@ _SAFE_LOG_FILE = re.compile(
 )
 _SAFE_SUFFIX = re.compile(r"[^a-z0-9]+")
 _LOG_LINE = re.compile(
+    r"^\[(?P<severity>DEBUG|INFO|WARN|ERROR|CRITICAL|SUCCESS)\]"
+    r"(?P<event>[A-Z][A-Z0-9_]*): (?P<message>.*)"
+    r"\t\[(?P<created_at>[^\]]+)\] \[(?P<surface>[A-Z0-9_-]+)\] "
+    r"\[(?P<module>[A-Za-z0-9_.-]+)\]$"
+)
+_LEGACY_LINE = re.compile(
     r"^\[(?P<created_at>[^\]]+)\] "
     r"\[(?P<severity>DEBUG|INFO|WARNING|ERROR|CRITICAL)\] "
     r"\[(?P<surface>[A-Z0-9_-]+)\] "
@@ -58,25 +65,8 @@ def readable_log_timestamp(now: datetime | None = None) -> str:
 
 
 def _severity_name(value: str | int | None) -> str:
-    if isinstance(value, int):
-        normalized = str(logging.getLevelName(value)).upper()
-        return normalized if normalized in {
-            "DEBUG",
-            "INFO",
-            "WARNING",
-            "ERROR",
-            "CRITICAL",
-        } else "INFO"
-    normalized = str(value or "INFO").strip().upper()
-    if normalized == "WARN":
-        normalized = "WARNING"
-    return normalized if normalized in {
-        "DEBUG",
-        "INFO",
-        "WARNING",
-        "ERROR",
-        "CRITICAL",
-    } else "INFO"
+    level = text_level(value or "INFO")
+    return "WARNING" if level == "WARN" else level
 
 
 def format_readable_log_line(
@@ -86,18 +76,24 @@ def format_readable_log_line(
     surface: str = "SERVICE",
     module: str = "application",
     now: datetime | None = None,
+    event: str | None = None,
 ) -> str:
-    """Format every physical line with readable level and surface markers."""
+    """Format a display line. Structured metadata stays outside the message."""
+    return event_lines(message, severity, event or event_code(module))
 
-    safe_message = str(redact_sensitive(str(message or ""))).replace("\r\n", "\n")
-    safe_message = safe_message.replace("\r", "\n")
-    lines = safe_message.splitlines() or [""]
-    timestamp = readable_log_timestamp(now)
-    prefix = (
-        f"[{timestamp}] [{_severity_name(severity)}] "
-        f"[{normalize_surface(surface)}] [{str(module or 'application')[:96]}] "
-    )
-    return "\n".join(prefix + line for line in lines)
+
+def _match_line(raw: str) -> re.Match[str] | None:
+    return _LOG_LINE.match(raw) or _LEGACY_LINE.match(raw)
+
+
+def _entry_data(index: int, match: re.Match[str]) -> dict[str, Any]:
+    data: dict[str, Any] = match.groupdict()
+    data["event"] = data.get("event") or event_code(data["module"])
+    data["severity"] = _severity_name(data["severity"])
+    data["line"] = index
+    data["message"] = clean_log_text(data["message"])
+    data["display"] = event_lines(data["message"], data["severity"], data["event"])
+    return data
 
 
 @dataclass(slots=True)
@@ -115,17 +111,23 @@ class ApplicationLogSession:
         message: Any,
         *,
         surface: str | None = None,
+        event: str | None = None,
     ) -> None:
-        line = format_readable_log_line(
-            message,
-            severity=severity,
-            surface=surface or self.surface,
-            module=module,
+        module = str(redact_sensitive(module))
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,96}", module):
+            module = "application"
+        body = format_readable_log_line(message, severity=severity, module=module, event=event)
+        # Parse the last tab-delimited suffix only. Names remain case-sensitive
+        # so two sessions with the same normalized event code stay distinct.
+        suffix = (
+            f"\t[{readable_log_timestamp()}] [{normalize_surface(surface or self.surface)}] "
+            f"[{module}]\n"
         )
+        lines = "".join(line + suffix for line in body.split("\n"))
         with _WRITE_LOCK:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             with self.path.open("a", encoding="utf-8", newline="\n") as stream:
-                stream.write(line + "\n")
+                stream.write(lines)
 
     def stop(self, *, reason: str = "normal") -> None:
         if self.stopped:
@@ -138,6 +140,7 @@ class ApplicationLogSession:
                 if self.owner
                 else f"Interface detached reason={reason}"
             ),
+            event="APPLICATION_STOPPED" if self.owner else "INTERFACE_DETACHED",
         )
         self.stopped = True
         if self.owner and os.environ.get(ACTIVE_LOG_ENV) == str(self.path):
@@ -195,6 +198,7 @@ class ApplicationLogManager:
                 "INFO",
                 "application",
                 "Interface attached to active service log",
+                event="INTERFACE_ATTACHED",
             )
             return session
 
@@ -227,6 +231,7 @@ class ApplicationLogManager:
                 f"mode={'continuous' if continuous else 'one-shot'}"
                 + (f" command={normalize_suffix(command)}" if command else "")
             ),
+            event="APPLICATION_STARTED",
         )
         self.prune(exclude=path)
         return session
@@ -303,6 +308,8 @@ class ApplicationLogManager:
                         stat.st_mtime
                     ).astimezone().isoformat(timespec="seconds"),
                     "message": latest.get("message", ""),
+                    "display": latest.get("display", ""),
+                    "event": latest.get("event", ""),
                     "severity": latest.get("severity", "INFO"),
                     "surface": latest.get("surface", ""),
                     "entry_count": count,
@@ -317,11 +324,20 @@ class ApplicationLogManager:
         if not path.is_file():
             raise ApplicationLogError(f"log not found: {file_name}")
         content = str(redact_sensitive(path.read_text(encoding="utf-8", errors="replace")))
-        entries = list(self._parse_entries(content.splitlines()))
+        entries = []
+        display = []
+        for index, line in enumerate(content.splitlines(), 1):
+            match = _match_line(line)
+            if match is None:
+                display.append(event_lines(line, "INFO", "LOG_LEGACY_ENTRY"))
+            else:
+                entry = _entry_data(index, match)
+                display.append(entry["display"])
+                entries.append(entry)
         return {
             "file": path.name,
             "path": redact_path_for_display(str(path)),
-            "content": content,
+            "content": "\n".join(display),
             "entries": entries,
             "entry_count": len(entries),
             "size_bytes": path.stat().st_size,
@@ -505,7 +521,7 @@ class ApplicationLogManager:
     ) -> int:
         """Keep exact counts and physical line numbers without building every entry."""
         count = 0
-        needle = f"[{module}] " if module else None
+        needle = f"[{module}]" if module else None
         try:
             stream = path.open(encoding="utf-8", errors="replace")
         except FileNotFoundError:
@@ -514,7 +530,7 @@ class ApplicationLogManager:
             for index, raw in enumerate(stream, 1):
                 if needle and needle not in raw:
                     continue
-                match = _LOG_LINE.match(raw)
+                match = _match_line(raw)
                 if match and (not module or match["module"] == module):
                     count += 1
                     recent.append((index, raw))
@@ -523,10 +539,10 @@ class ApplicationLogManager:
     @staticmethod
     def _entry(index: int, raw: str) -> dict[str, Any]:
         line = str(redact_sensitive(raw.rstrip("\r\n")))
-        match = _LOG_LINE.fullmatch(line)
+        match = _match_line(line)
         if match is None:
             raise ApplicationLogError("Invalid log line")
-        return {**match.groupdict(), "line": index, "display": line}
+        return _entry_data(index, match)
 
     def _iter_entries(self, path: Path, module: str | None = None) -> Iterator[dict[str, Any]]:
         if path.is_file():
@@ -537,13 +553,10 @@ class ApplicationLogManager:
     def _parse_entries(lines: Iterable[str], module: str | None = None) -> Iterator[dict[str, Any]]:
         for index, raw in enumerate(lines, start=1):
             line = raw.rstrip("\r\n")
-            match = _LOG_LINE.fullmatch(line)
+            match = _match_line(line)
             if match is None or (module and match["module"] != module):
                 continue
-            entry: dict[str, Any] = match.groupdict()
-            entry["line"] = index
-            entry["display"] = line
-            yield entry
+            yield _entry_data(index, match)
 
     @staticmethod
     def _positive_int(value: Any, name: str) -> int:
@@ -571,6 +584,7 @@ class ReadableApplicationLogHandler(logging.Handler):
                 record.name,
                 message,
                 surface=getattr(record, "surface", None),
+                event=record_event(record),
             )
         except Exception:
             self.handleError(record)

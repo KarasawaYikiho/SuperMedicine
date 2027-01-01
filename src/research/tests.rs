@@ -151,6 +151,23 @@ fn endpoint_locality_and_confirmation_cannot_be_coerced() {
         "http://127.0.0.1@evil.invalid",
         "https://example.org/v1?key=abc",
         "http://127.0.0.1:0/v1",
+        "http://127.0.0.1:8080/proxy/../v1",
+        "http://127.0.0.1:8080/proxy/%2e%2E/v1",
+        "http://127.0.0.1:8080/proxy%2fv1",
+        "http://127.0.0.1:8080/proxy%zz/v1",
+        "http://127.0.0.1:8080/proxy%01/v1",
+        "http://127.0.0.1:8080/proxy%ff/v1",
+        "http://127.1:8080/v1",
+        "http://2130706433:8080/v1",
+        "http://127.0.0.1:8080/proxy%255cv1",
+        "http://127.0.0.1:8080//proxy/v1",
+        "http://127.0.0.1:8080/v1/chat/completions/chat/completions",
+        "http://127.0.0.1:8080/v1/messages",
+        "http://127.0.0.1:8080/v1/responses",
+        "http://127.0.0.1:8080/v1#fragment",
+        "http://@127.0.0.1:8080/v1",
+        "http://192.168.12.34:8080/v1",
+        "http://0.0.0.0:8080/v1",
         "file:///tmp/data",
     ] {
         assert!(
@@ -164,9 +181,185 @@ fn endpoint_locality_and_confirmation_cannot_be_coerced() {
             .remote
     );
     assert_eq!(app.status().base_url, "http://127.0.0.1:8080/v1");
+    for url in [
+        "http://127.45.2.18:3210/local/model",
+        "http://[::1]:1234/v1",
+        "http://127.0.0.1:9999",
+    ] {
+        let full = format!("{url}/chat/completions/");
+        let info = app.save_provider(edit(&full)).unwrap();
+        assert_eq!(info.base_url, url);
+        assert!(!info.remote && !info.has_api_key);
+        assert!(app.status().configured);
+    }
+    let remote = app
+        .save_provider(edit("https://proxy.invalid/gateway/v1/chat/completions"))
+        .unwrap();
+    assert!(remote.remote && !app.status().configured);
+    assert_eq!(remote.base_url, "https://proxy.invalid/gateway/v1");
     for invalid in [json!(1), json!("true"), json!(null)] {
         assert!(serde_json::from_value::<AskOptions>(json!({"allow_remote":invalid})).is_err());
     }
+}
+
+#[test]
+fn local_yaml_providers_never_infer_a_cloud_key_variable() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut external = External::default();
+    let config = json!({"llm":{"provider":"local-proxy","providers":[{
+        "name":"local-proxy","baseURL":"http://localhost:1234/reverse/v1/chat/completions",
+        "model":"local-m"
+    }] }});
+    external.read_legacy(config).unwrap();
+    let app = Research::open(dir.path(), external).unwrap();
+    let status = app.status();
+    assert!(status.configured && !status.remote);
+    assert_eq!(status.base_url, "http://127.0.0.1:1234/reverse/v1");
+    assert!(!app.providers().unwrap()[0].has_api_key);
+}
+
+#[tokio::test]
+async fn missing_explicit_proxy_key_blocks_answers_and_summaries() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut external = External::default();
+    let missing = format!("SM_TEST_{}", uuid::Uuid::new_v4().simple());
+    external
+        .read_legacy(json!({"llm":{"provider":"local-proxy","providers":[{
+            "name":"local-proxy","baseURL":"http://localhost:1234/reverse/v1",
+            "model":"local-m","api_key_env":missing
+        }]}}))
+        .unwrap();
+    let app = Research::open(dir.path(), external).unwrap();
+    let status = app.status();
+    assert!(!status.configured && !status.remote);
+    let options = AskOptions::default();
+    assert!(matches!(
+        app.ask("w", "q", &sample(), options.clone()).await,
+        Err(E::Unconfigured)
+    ));
+    let data = json!({"summary":"","turns":[{"user":"q","assistant":"a"}]});
+    assert_eq!(
+        app.summarize_conversation("w", &data, 256, &options, &|| true)
+            .await,
+        Err(E::Unconfigured)
+    );
+    assert_eq!(app.monitor("w").unwrap()["permission_audit"]["allowed"], 0);
+}
+
+#[tokio::test]
+async fn mapped_model_routes_preserve_prefix_and_send_only_the_selected_authentication() {
+    use axum::{
+        http::{HeaderMap, Uri},
+        response::{IntoResponse, Redirect},
+    };
+    let root = tempfile::tempdir().unwrap();
+    let app = service(root.path());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let router = Router::new().fallback(move |uri: Uri, headers: HeaderMap, Json(body): Json<Value>| {
+        tx.send((uri.path().to_string(), headers, body)).unwrap();
+        async move {
+            if uri.path().starts_with("/redirect/") {
+                return Redirect::temporary("/never").into_response();
+            }
+            let output = if uri.path().ends_with("/responses") {
+                json!({"status":"completed","output_text":"Answer [1]"})
+            } else if uri.path().ends_with("/messages") {
+                json!({"stop_reason":"end_turn","content":[{"type":"text","text":"Answer [1]"}]})
+            } else {
+                json!({"choices":[{"finish_reason":"stop","message":{"content":"Answer [1]"}}]})
+            };
+            Json(output).into_response()
+        }
+    });
+    let worker = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    for (format, base, expected, keyed) in [
+        ("openai", "", "/chat/completions", false),
+        (
+            "openai",
+            "/local/proxy/v1/chat/completions/",
+            "/local/proxy/v1/chat/completions",
+            true,
+        ),
+        ("openrouter", "/api/v1", "/api/v1/chat/completions", false),
+        (
+            "responses",
+            "/gateway/responses",
+            "/gateway/responses",
+            true,
+        ),
+        (
+            "anthropic",
+            "/prefix/v1/messages",
+            "/prefix/v1/messages",
+            false,
+        ),
+        ("anthropic", "/prefix/v1", "/prefix/v1/messages", true),
+    ] {
+        let mut provider = edit(&format!("http://localhost:{port}{base}"));
+        provider.api_format = format.into();
+        provider.api_key = keyed.then(|| "proxy-test-credential".into());
+        provider.clear_api_key = !keyed;
+        let saved = app.save_provider(provider).unwrap();
+        assert_eq!(saved.has_api_key, keyed);
+        assert!(!saved.remote);
+        let answer = app
+            .ask("w", "q", &sample(), AskOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(answer.text, "Answer [1]");
+        let (path, headers, body) = rx.try_recv().unwrap();
+        assert_eq!(path, expected);
+        assert_eq!(
+            headers.get("authorization").map(|v| v.to_str().unwrap()),
+            (keyed && format != "anthropic").then_some("Bearer proxy-test-credential")
+        );
+        assert_eq!(
+            headers.get("x-api-key").map(|v| v.to_str().unwrap()),
+            (keyed && format == "anthropic").then_some("proxy-test-credential")
+        );
+        assert!(!body.to_string().contains("proxy-test-credential"));
+    }
+    let mut provider = edit(&format!("http://localhost:{port}/redirect"));
+    provider.api_key = Some("proxy-test-credential".into());
+    app.save_provider(provider).unwrap();
+    assert!(matches!(
+        app.ask("w", "q", &sample(), AskOptions::default()).await,
+        Err(E::Transport)
+    ));
+    assert_eq!(rx.try_recv().unwrap().0, "/redirect/chat/completions");
+    assert!(rx.try_recv().is_err());
+    worker.abort();
+}
+
+#[tokio::test]
+async fn summary_requests_require_the_pinned_remote_grant_and_revision() {
+    let root = tempfile::tempdir().unwrap();
+    let app = service(root.path());
+    let mut provider = edit("https://example.invalid/v1");
+    provider.api_key = Some("synthetic-test-credential".into());
+    app.save_provider(provider).unwrap();
+    let data = json!({"summary":"","turns":[{"user":"q","assistant":"answer [1]"}]});
+    let mut options = AskOptions {
+        expected_revision: Some(app.status().revision),
+        ..Default::default()
+    };
+    assert_eq!(
+        app.summarize_conversation("w", &data, 256, &options, &|| true)
+            .await
+            .unwrap(),
+        None
+    );
+    assert!(app.runs("w", 10).unwrap().is_empty());
+    options.allow_remote = true;
+    options.expected_revision = Some("outdated".into());
+    assert_eq!(
+        app.summarize_conversation("w", &data, 256, &options, &|| true)
+            .await,
+        Err(E::ModelChanged)
+    );
+    assert_eq!(app.monitor("w").unwrap()["permission_audit"]["allowed"], 0);
 }
 
 #[test]
@@ -221,6 +414,19 @@ fn all_protocols_reject_incomplete_output_or_private_reasoning() {
         (
             "openai",
             json!({"choices":[{"finish_reason":"stop","message":{"content":"<think>private</think>answer"}}]}),
+        ),
+        (
+            "openai",
+            json!({"choices":[{"finish_reason":"stop","message":{"content":"<reasoning>private</reasoning>answer"}}]}),
+        ),
+        (
+            "anthropic",
+            json!({"stop_reason":"end_turn","content":[{"type":"text","text":"<THI"},
+                {"type":"text","text":"NK class='internal'>private"}]}),
+        ),
+        (
+            "responses",
+            json!({"status":"completed","output_text":"<|channel|> analysis private"}),
         ),
         (
             "responses",

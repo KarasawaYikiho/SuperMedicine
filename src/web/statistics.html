@@ -6,7 +6,8 @@
 <title>统计分析 · SuperMedicine</title>
 <link rel="stylesheet" href="/static/style.css">
 <link rel="stylesheet" href="/static/statistics.css">
-<script defer src="/static/statistics.js"></script>
+<script defer src="/static/appearance.js"></script>
+<script type="module" src="/static/statistics.js"></script>
 </head>
 <body>
 <div class="stats-bar"><a href="/">← 返回研究工作台</a><strong>SuperMedicine</strong><span>本地计算</span></div>
@@ -22,7 +23,7 @@
         <option value="stats.anova">单因素方差分析</option>
         <option value="stats.regression">一元线性回归</option></optgroup>
         <optgroup label="生存分析"><option value="r.survival.km">Kaplan–Meier 生存曲线</option>
-        <option value="r.survival.logrank">两组 log-rank 检验</option>
+        <option value="r.survival.logrank">两组对数秩检验（LogRank）</option>
         <option value="r.survival.cox">Cox 回归 · Breslow 法</option></optgroup>
         <optgroup label="绘图与质量检查">
           <option value="line">折线图</option><option value="scatter">散点图</option>

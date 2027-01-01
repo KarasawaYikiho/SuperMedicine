@@ -46,7 +46,7 @@ def test_readable_application_log_uses_required_names_and_shared_surface_cycle(
     gui.stop()
     content = gui.path.read_text(encoding="utf-8")
 
-    assert "[WARNING] [WEB] [web.test] request warning" in content
+    assert "[WARN]WEB_TEST: request warning" in content
     assert content.count("Application started") == 1
     assert content.count("Application stopped") == 1
     assert "Interface detached" in content
@@ -85,6 +85,43 @@ def test_readable_application_log_one_shot_suffix_and_oldest_pruning(
     assert not first.path.exists()
 
 
+def test_log_prefixes_escape_controls_and_cannot_be_forged_by_manual_content(tmp_path):
+    from core.logs.formatting import EventFormatter
+
+    manager = ApplicationLogManager(tmp_path)
+    session = manager.start(surface="CLI", attach_existing=False)
+    try:
+        session.write("INFO", "manual", "first\r\n[ERROR]FAKE: fake\x1b[2K\u202E api_key=private-value")
+        session.write("WARNING", "session.Mixed-Case", "note\t[date] [CLI] [session.fake]")
+        record = logging.LogRecord("core.web.api", logging.ERROR, "", 1, "failure %s", ("token=hidden",), None)
+        record.event = "WEB_REQUEST_FAILED"
+        assert EventFormatter().format(record) == "[ERROR]WEB_REQUEST_FAILED: failure token=[REDACTED]"
+        assert record.args == ("token=hidden",)
+        ReadableApplicationLogHandler(session).emit(record)
+    finally:
+        session.stop()
+    raw = session.path.read_text(encoding="utf-8")
+    assert not any(item in raw for item in ["private-value", "hidden", "\x1b", "\u202E"])
+    assert all(re.match(r"^\[(INFO|WARN|ERROR)\][A-Z0-9_]+: ", line) for line in raw.splitlines())
+    shown = manager.show(session.path.name)
+    assert "[INFO]LOG_MANUAL_ENTRY: [ERROR]FAKE: fake api_key=[REDACTED]" in shown["content"]
+    assert not manager.list_entries(session_id="fake")
+    note, = manager.list_entries(session_id="Mixed-Case")
+    assert note["message"] == "note\t[date] [CLI] [session.fake]"
+    assert note["display"].startswith("[WARN]LOG_MANUAL_ENTRY: ")
+    assert shown["entries"][-2]["display"] == EventFormatter().format(record)
+    assert [entry["display"] for entry in shown["entries"]] == shown["content"].splitlines()
+
+
+def test_cli_machine_output_remains_json_and_text_uses_the_same_log_format():
+    from cli import _RedactingFormatter
+
+    record = logging.LogRecord("cli.export", logging.WARNING, "", 1, '{"api_key":"private-value"}', (), None)
+    assert _RedactingFormatter().format(record).startswith("[WARN]CLI_EXPORT: ")
+    record.data_output = True
+    assert json.loads(_RedactingFormatter().format(record))["api_key"] == "[REDACTED]"
+
+
 def test_application_log_tail_is_bounded_redacted_and_preserves_physical_lines(tmp_path):
     from core.logs.session import ApplicationLogError
     manager = ApplicationLogManager(tmp_path)
@@ -97,6 +134,7 @@ def test_application_log_tail_is_bounded_redacted_and_preserves_physical_lines(t
         encoding="utf-8",
     )
     snapshot = manager.follow_snapshot(session_id="demo", max_entries=1)
+    assert snapshot["lines"] == ["[INFO]LOG_MANUAL_ENTRY: api_key=[REDACTED]"]
     assert snapshot["entry_count"] == 2
     assert [e["line"] for e in snapshot["entries"]] == [4]
     assert manager.list()[0]["entry_count"] == 3
@@ -256,11 +294,11 @@ def test_write_and_append_reject_empty_messages(tmp_path, operation, message):
 @pytest.mark.parametrize(
     ("message", "expected"),
     [
-        ("operation failed", "【Error】 operation failed"),
-        ("warning: low disk", "warning: low disk"),
-        ("【Debug】 verbose details", "【Debug】 verbose details"),
-        ("saved successfully", "【Success】 saved successfully"),
-        ("plain update", "【Info】 plain update"),
+        ("operation failed", "[ERROR]LOG_REPORT_ENTRY: operation failed"),
+        ("warning: low disk", "[WARN]LOG_REPORT_ENTRY: low disk"),
+        ("【Debug】 verbose details", "[DEBUG]LOG_REPORT_ENTRY: verbose details"),
+        ("saved successfully", "[SUCCESS]LOG_REPORT_ENTRY: saved successfully"),
+        ("plain update", "[INFO]LOG_REPORT_ENTRY: plain update"),
     ],
 )
 def test_format_log_message_adds_representative_labels_without_duplicates(
@@ -282,9 +320,9 @@ def test_list_and_summary_display_severity_labels_but_raw_records_stay_unprefixe
     assert shown["message"] == "operation failed"
     assert shown["records"][0]["message"] == "operation failed"
     assert shown["severity"] == "Error"
-    assert listed[0]["message"] == "【Error】 operation failed"
+    assert listed[0]["message"] == "[ERROR]LOG_REPORT_ENTRY: operation failed"
     assert listed[0]["severity"] == "Error"
-    assert summary["entries"][0]["message"] == "【Error】 operation failed"
+    assert summary["entries"][0]["message"] == "[ERROR]LOG_REPORT_ENTRY: operation failed"
     assert summary["entries"][0]["severity"] == "Error"
 
 
@@ -303,7 +341,7 @@ def test_structured_json_record_message_remains_json_decodable(tmp_path):
     assert json.loads(shown["records"][0]["message"]) == structured
     assert shown["message"].startswith("{")
     assert json.loads(raw_payload["records"][0]["message"]) == structured
-    assert store.list()[0]["message"].startswith("【Success】 {")
+    assert store.list()[0]["message"].startswith("[SUCCESS]LOG_REPORT_ENTRY: {")
 
 
 def test_session_ids_are_isolated_and_path_safe(tmp_path):

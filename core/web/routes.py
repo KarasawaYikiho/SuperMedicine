@@ -3,19 +3,24 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from datetime import datetime
 import json
 import logging
 import os
 from pathlib import Path
 import sys
+from threading import Event
 from typing import Any
 
-from fastapi import Header, WebSocket
+from fastapi import Header, Request, WebSocket
 
 from core.paper_import.reader import PaperQuestion
+from core.llm_output import visible_text
+from core.web.conversation import current_model
 from core.web.errors import APIError
-from core.web.presentation import AssistantLines, clean_text, public_chat_result
+from core.web.presentation import ChatProgress, clean_text, public_chat_result
+from core.web.reader_stream import NDJSON, Progress, stream_reader
 from core.web.runtime import (
     WebRuntime,
     experiment_session_path,
@@ -31,6 +36,38 @@ def _request_flag(request: dict[str, Any], key: str, *, default: bool = False) -
     if not isinstance(value, bool):
         raise APIError(400, "invalid_boolean", f"{key} must be a boolean")
     return value
+
+
+def _conversation_options(request: dict[str, Any], instance: str | None) -> dict[str, Any]:
+    if "conversation" not in request:
+        return {}
+    if not isinstance(request["conversation"], dict) or "history" in request:
+        raise APIError(400, "invalid_context", "请通过对话标识继续提问。")
+    return {
+        "conversation": request["conversation"],
+        "allow_remote": _request_flag(request, "allow_remote"),
+        "expected_revision": request.get("expected_revision"),
+        "instance": instance,
+    }
+
+
+async def _http_chat(connection: Request, work: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    """Forward client disconnects to a synchronous conversation worker."""
+    stopped = Event()
+
+    async def watch() -> None:
+        # FastAPI has already parsed the body. No other task reads this channel.
+        while (await connection.receive())["type"] != "http.disconnect":
+            continue
+        stopped.set()
+
+    watcher = asyncio.create_task(watch())
+    try:
+        return await asyncio.to_thread(work, *args, cancelled=stopped.is_set, **kwargs)
+    finally:
+        stopped.set()
+        watcher.cancel()
+        await asyncio.gather(watcher, return_exceptions=True)
 
 
 def application_data(result: Any) -> Any:
@@ -56,7 +93,7 @@ def _chat_response(result: Any) -> dict[str, Any]:
     # Preserve the legacy plain-output API shape for custom kernels. The UI
     # still requires an explicit success status before clearing user input.
     if isinstance(result, dict) and result.keys() == {"output"} and isinstance(result["output"], str):
-        return {"output": clean_text(result["output"])}
+        return {"output": clean_text(visible_text(result["output"]))}
     return public_chat_result(result)
 
 
@@ -78,7 +115,10 @@ def register_status_routes(app: Any, runtime: WebRuntime) -> None:
         )
 
     @app.post("/api/v1/chat")
-    async def chat(request: dict[str, Any]) -> dict[str, Any]:
+    async def chat(
+        request: dict[str, Any], connection: Request,
+        instance: str | None = Header(default=None, alias="X-Workspace-Instance"),
+    ) -> dict[str, Any]:
         """Send a message to the Kernel and return the response."""
         message = request.get("message", "")
         workspace_id = request.get("workspace_id")
@@ -92,11 +132,14 @@ def register_status_routes(app: Any, runtime: WebRuntime) -> None:
             return web_error("agent_mode must be 'single' or 'multi'", 400)
 
         try:
-            result = await asyncio.to_thread(
-                runtime.execute_chat_message,
-                message, workspace_id=workspace_id, agent_mode=agent_mode
+            result = await _http_chat(
+                connection, runtime.execute_chat_message,
+                message, workspace_id=workspace_id, agent_mode=agent_mode,
+                **_conversation_options(request, instance),
             )
             return _chat_response(result)
+        except APIError:
+            raise
         except Exception:
             logger.warning("Chat service failed")
             return web_error(
@@ -104,6 +147,20 @@ def register_status_routes(app: Any, runtime: WebRuntime) -> None:
                 500,
                 code="chat_unavailable",
             )
+
+    @app.post("/api/v1/chat/context")
+    async def chat_context(
+        request: dict[str, Any], connection: Request,
+        instance: str | None = Header(default=None, alias="X-Workspace-Instance"),
+    ) -> dict[str, Any]:
+        options = _conversation_options(request, instance)
+        if not options:
+            raise APIError(400, "invalid_context", "请提供对话标识。")
+        return await _http_chat(
+            connection, runtime.update_context,
+            workspace_id=request.get("workspace_id"), paper_id=request.get("paper_id"),
+            action=request.get("action", ""), agent_mode=request.get("agent_mode"), **options,
+        )
 
 
 def register_workspace_paper_routes(app: Any, runtime: WebRuntime) -> None:
@@ -212,24 +269,48 @@ def register_workspace_paper_routes(app: Any, runtime: WebRuntime) -> None:
         return {"paper_id": paper_id, "page": page, "pages": source.pages, "text": source.text}
 
     @app.post("/api/v1/workspaces/{workspace_id}/papers/{paper_id}/ask")
-    def ask_paper(
-        workspace_id: str, paper_id: str, request: dict[str, Any],
+    async def ask_paper(
+        workspace_id: str, paper_id: str, request: dict[str, Any], connection: Request,
         instance: str | None = Header(default=None, alias="X-Workspace-Instance"),
+        accept: str = Header(default="", alias="Accept"),
     ) -> Any:
+        if "conversation" in request and accept.strip().lower() == NDJSON:
+            return stream_reader(lambda progress, cancelled: _answer_paper(
+                workspace_id, paper_id, request, instance, progress, cancelled,
+            ))
+        return await _http_chat(connection, _answer_paper, workspace_id, paper_id, request, instance)
+
+    def _answer_paper(
+        workspace_id: str, paper_id: str, request: dict[str, Any], instance: str | None,
+        progress: Progress | None = None, cancelled: Callable[[], bool] | None = None,
+    ) -> Any:
+        options = _conversation_options(request, instance)
+        if options:
+            if request.get("agent_mode") not in (None, "single", "multi"):
+                raise APIError(400, "invalid_agent_mode", "无效的 Agent 模式。")
+            options["agent_mode"] = request.get("agent_mode")
+            request = {k: v for k, v in request.items() if k not in options or k == "instance"}
+            options["cancelled"] = cancelled
         try:
             question = PaperQuestion.parse(request)
         except ValueError as exc:
             raise APIError(400, "invalid_paper_request", str(exc)) from exc
+        if progress is not None:
+            progress({"kind": "status", "stage": "retrieving"})
+            options["progress_callback"] = progress
         result = runtime.service("paper_rag").read_page(
             workspace_id, paper_id, question.page, instance=instance
         )
         if not result.ok:
+            if progress is not None:
+                code = result.error.code if result.error else "paper_unavailable"
+                raise APIError(422, code, "无法读取本页，请重新打开论文。")
             return service_data(result)
         if question.selection not in result.data.text:
             raise APIError(400, "invalid_selection", "选文与当前页不符，请重新选择。")
         if not result.data.text.strip():
             raise APIError(422, "empty_page", "本页没有可提取的文字，请换页或导入可搜索的文件。")
-        return runtime.execute_reader(result.data, question)
+        return runtime.execute_reader(result.data, question, **options)
 
     @app.patch("/api/v1/workspaces/{workspace_id}/papers/{paper_id}")
     def paper_update(
@@ -483,6 +564,10 @@ def register_llm_permission_routes(app: Any, runtime: WebRuntime) -> None:
             ).set_application_log_limit(value)
         )
 
+    @app.get("/api/v1/llm/current")
+    def llm_current() -> dict[str, Any]:
+        return current_model(runtime.chat_config())
+
     @app.get("/api/v1/llm/providers")
     def llm_providers() -> Any:
         """List configured LLM providers."""
@@ -501,6 +586,7 @@ def register_llm_permission_routes(app: Any, runtime: WebRuntime) -> None:
             for key in (
                 "api_format",
                 "base_url",
+                "baseURL",
                 "api_key",
                 "api_key_env",
                 "model",
@@ -513,17 +599,18 @@ def register_llm_permission_routes(app: Any, runtime: WebRuntime) -> None:
             if request.get(key) is not None
         }
         return service_data(
-            runtime.service("llm").add_provider(
+            runtime.service("llm").save_provider(
                 provider,
                 values,
                 set_current=_request_flag(request, "set_current"),
+                clear_api_key=_request_flag(request, "clear_api_key"),
             )
         )
 
     @app.get("/api/v1/llm/providers/{name}")
     def llm_provider_get(name: str) -> dict[str, Any]:
         """Show one LLM provider."""
-        return service_data(runtime.service("llm").show_provider(name))
+        return service_data(runtime.service("llm").show_provider(name, include_status=True))
 
     @app.delete("/api/v1/llm/providers/{name}")
     def llm_provider_delete(name: str) -> dict[str, Any]:
@@ -906,7 +993,7 @@ def register_websocket_routes(app: Any, runtime: WebRuntime) -> None:
 
     @app.websocket("/ws/chat")
     async def websocket_chat(websocket: WebSocket) -> None:
-        """Streaming chat via WebSocket with thinking/reasoning support."""
+        """Send public progress and the final answer in order."""
         await websocket.accept()
         if runtime.auth_token is not None:
             auth_frame = await websocket.receive()
@@ -945,11 +1032,15 @@ def register_websocket_routes(app: Any, runtime: WebRuntime) -> None:
             await websocket.send_json({"type": "auth_ok"})
         logger.info("WebSocket client connected")
 
+        incoming = asyncio.create_task(websocket.receive())
         try:
             while True:
-                frame = await websocket.receive()
+                frame = await incoming
                 if frame["type"] == "websocket.disconnect":
                     return
+                # Observe Stop while the provider is blocked. A pipelined question
+                # stays in this single slot until the current reply is complete.
+                incoming = asyncio.create_task(websocket.receive())
                 raw = frame.get("text")
                 if not isinstance(raw, str):
                     await websocket.send_json({"type": "error", "content": "仅支持文本消息。"})
@@ -981,23 +1072,19 @@ def register_websocket_routes(app: Any, runtime: WebRuntime) -> None:
                     )
                     continue
 
-                # Stream progress updates via progress_callback
+                stopped = Event()
+
                 async def _stream_result() -> None:
                     loop = asyncio.get_running_loop()
 
-                    lines = AssistantLines()
+                    stream = ChatProgress()
 
                     def progress_callback(info: dict[str, Any]) -> None:
-                        kind = info.get("kind")
-                        if kind == "assistant_delta":
-                            text = lines.take(info)
-                            if not text:
-                                return
-                        elif kind == "status":
-                            text = clean_text(info.get("message"))
-                        else:
+                        if stopped.is_set():
+                            raise APIError(499, "cancelled", "请求已取消。")
+                        progress = stream.take(info)
+                        if progress is None:
                             return
-                        progress = {"kind": kind, "message": text, "agent": clean_text(info.get("agent"))}
                         # Keep progress and terminal frames in order.
                         asyncio.run_coroutine_threadsafe(
                             websocket.send_json({"type": "progress", "data": progress}),
@@ -1011,8 +1098,12 @@ def register_websocket_routes(app: Any, runtime: WebRuntime) -> None:
                             workspace_id=workspace_id,
                             agent_mode=agent_mode,
                             progress_callback=progress_callback,
+                            cancelled=stopped.is_set,
+                            **_conversation_options(data, data.get("workspace_instance")),
                         )
                         await websocket.send_json({"type": "result", "data": _chat_response(result)})
+                    except APIError as exc:
+                        await websocket.send_json({"type": "error", "code": exc.code, "content": exc.message})
                     except Exception:
                         logger.warning("WebSocket chat service failed")
                         await websocket.send_json(
@@ -1022,10 +1113,22 @@ def register_websocket_routes(app: Any, runtime: WebRuntime) -> None:
                             }
                         )
 
-                await _stream_result()
+                reply = asyncio.create_task(_stream_result())
+                try:
+                    done, _ = await asyncio.wait((incoming, reply), return_when=asyncio.FIRST_COMPLETED)
+                    if incoming in done and incoming.result()["type"] == "websocket.disconnect":
+                        return
+                    await reply
+                finally:
+                    stopped.set()
+                    reply.cancel()
+                    await asyncio.gather(reply, return_exceptions=True)
 
         except Exception as exc:
             logger.info("WebSocket disconnected: %s", exc)
+        finally:
+            incoming.cancel()
+            await asyncio.gather(incoming, return_exceptions=True)
 
 
 def register_static_routes(app: Any, runtime: WebRuntime) -> None:
@@ -1044,5 +1147,8 @@ def register_static_routes(app: Any, runtime: WebRuntime) -> None:
             """Serve the frontend index page."""
             index_file = frontend_dir / "index.html"
             if index_file.exists():
-                return index_file.read_text(encoding="utf-8")
+                html = index_file.read_text(encoding="utf-8")
+                if getattr(app.state, "desktop_appearance", False):
+                    html = html.replace("<html ", '<html data-desktop="true" ', 1)
+                return html
             return "<h1>SuperMedicine Web</h1><p>Frontend not found.</p>"

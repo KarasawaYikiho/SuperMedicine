@@ -64,6 +64,10 @@ jobs:
           node --check core/web/frontend/app.js
           node --check core/web/frontend/records.js
           node --check core/web/frontend/reader.js
+          node --check core/web/frontend/appearance.js
+          node tests/test_web_appearance.mjs
+          node --check core/web/frontend/context.js
+          node tests/test_web_context.mjs
           node tests/test_web_reader.mjs
           node tests/test_web_workspace_views.mjs
           python -m unittest discover -s tests -p test_native_contract.py

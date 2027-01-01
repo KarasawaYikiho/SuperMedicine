@@ -3,7 +3,7 @@
 [English](README.md) · [安装指南](docs/guides/INSTALL.md) · [版本记录](CHANGELOG.md)
 
 <!-- BEGIN GENERATED: release-metadata -->
-源码版本 **Beta0.6.0** · [下载发布包](https://github.com/KarasawaYikiho/SuperMedicine/releases)
+源码版本 **Beta0.6.1** · [下载发布包](https://github.com/KarasawaYikiho/SuperMedicine/releases)
 <!-- END GENERATED: release-metadata -->
 
 <a id="product"></a>
@@ -18,10 +18,12 @@ SuperMedicine 按项目管理论文、笔记和分析工具。在[双栏阅读�
 
 两版分别保存数据。要把已有文献库[迁入原生版](docs/guides/INSTALL.md#native)，请先备份项目。迁入后两份数据各自独立，后续改动不会同步。
 
+在[设置 → 外观](docs/guides/WEB.md#外观与操作)调整主题色、背景图和不透明度。终端界面按 Ctrl+T 调色。
+
 <a id="safety"></a>
 ## 数据发送范围
 
-提问前请核对模型和服务地址。远程模型会收到问题和相关文献片段。在阅读器中追问时，还会发送最近几轮对话，最多三轮。联网检索会把检索词发送给所选文献服务。
+提问前请核对模型和服务地址。模型会收到问题、相关文献片段和对话上下文。历史用量达到预算的 80% 时，自动压缩可能额外调用一次模型。用 `/context` 查看摘要或关闭自动压缩。本地模型和反向代理可在模型设置中填写 `BaseURL`。联网检索会把检索词发送给所选文献服务。
 
 <a id="install"></a>
 ## 安装

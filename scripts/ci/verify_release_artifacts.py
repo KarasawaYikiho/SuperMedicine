@@ -36,6 +36,10 @@ REQUIRED_MEMBERS = {
     "core/web/frontend/index.html", "core/web/frontend/app.js", "core/web/frontend/style.css",
     "core/web/frontend/records.js", "core/web/frontend/records.css",
     "core/web/frontend/reader.js", "core/web/frontend/reader.css",
+    "core/conversation.py", "core/llm_output.py", "core/logs/formatting.py",
+    "core/web/appearance.py", "core/web/conversation.py", "core/web/reader_stream.py",
+    "core/tui/opentui/activity.ts", "core/web/frontend/appearance.js",
+    "core/web/frontend/context.js", "core/web/frontend/context.css",
     "core/web/frontend/record-templates.json", "core/tui/opentui_runtime.mjs",
 }
 

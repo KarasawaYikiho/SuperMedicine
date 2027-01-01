@@ -2,6 +2,7 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import vm from "node:vm"
+import { contextState, loadChat } from "./web_chat_dom.mjs"
 
 class Element extends EventTarget {
   children = []
@@ -11,7 +12,7 @@ class Element extends EventTarget {
   querySelector(selector) { return this.children.find(node => "." + node.className === selector) }
   appendChild(node) { node.parent = this; this.children.push(node) }
   remove() { if (this.parent) this.parent.children = this.parent.children.filter(node => node !== this) }
-  replaceChildren(...nodes) { this.children = nodes }
+  replaceChildren(...nodes) { this.text = ""; this.children = nodes }
   set textContent(value) { this.text = value }
   get textContent() { return (this.text || "") + this.children.map(c => c.textContent).join("") }
   get innerHTML() { return this.html || this.textContent }
@@ -41,6 +42,7 @@ let submitted
 let permissions
 let confirmPermission
 async function fetch(url, options) {
+  if (url === "/api/v1/llm/current") return response({remote: false, revision: "local-v1"})
   if (url === "/api/v1/permissions") return permissions || response({ mode: "sandbox" })
   if (url === "/api/v1/permissions/mode") {
     confirmPermission = JSON.parse(options.body)
@@ -56,10 +58,10 @@ async function fetch(url, options) {
   }
   return response({})
 }
-vm.runInNewContext(readFileSync(new URL("../core/web/frontend/app.js", import.meta.url), "utf8"), {
+vm.runInNewContext(readFileSync(new URL("../core/web/frontend/app.js", import.meta.url), "utf8"), loadChat({
   document, Event, WebSocket: Socket, fetch, setTimeout() {}, clearTimeout() {}, sessionStorage: { getItem() {} },
   location: { protocol: "http:", host: "localhost" },
-})
+}, Element))
 await tick()
 // The compatibility service can finish a previously requested status read
 // after the user has begun choosing a new access mode.
@@ -75,7 +77,7 @@ assert.equal(confirmFull.checked, false)
 readPermission(response({ mode: "sandbox", status: "ready" }))
 await tick()
 assert.equal(permissionMode.value, "conservative")
-assert.match(element("permission-mode-info").innerHTML, /sandbox/)
+assert.match(element("permission-mode-info").innerHTML, /Sandbox/)
 permissions = response({ mode: "conservative" })
 element("btn-set-permission").emit("click")
 permissionMode.value = "sandbox"
@@ -83,7 +85,7 @@ permissionMode.emit("change")
 await tick()
 assert.deepEqual(confirmPermission, { mode: "conservative", confirm_full: false })
 assert.equal(permissionMode.value, "sandbox")
-assert.match(element("permission-mode-info").innerHTML, /conservative/)
+assert.match(element("permission-mode-info").innerHTML, /Conservative/)
 element("btn-refresh-permissions").emit("click")
 await tick()
 assert.equal(permissionMode.value, "conservative")
@@ -92,7 +94,7 @@ const input = element("chat-input")
 const messages = element("messages")
 const select = element("paper-ws-select")
 function choose(id) { select.value = id; select.emit("change") }
-function submit() { element("chat-form").emit("submit") }
+async function submit() { element("chat-form").emit("submit"); await tick() }
 choose("b")
 assert.equal(element("hero-label").textContent, "导入论文")
 assert.equal(element("hero-library").hidden, true)
@@ -106,7 +108,7 @@ assert.equal(input.value, "")
 input.value = "A question"
 input.emit("keydown", {key: "Enter", isComposing: true})
 assert.equal(submitted, undefined)
-submit()
+await submit()
 assert.equal(submitted.workspace_id, "a")
 assert.equal(input.disabled, true)
 element("paper-source").value = "A source"
@@ -114,7 +116,7 @@ element("paper-enrich").checked = true
 choose("b")
 assert.equal(element("paper-source").value, "")
 assert.equal(element("paper-enrich").checked, false)
-complete(response({ status: "success", output: "ok", display: "A answer · 第 5 页" }))
+complete(response({ context: contextState("http-first"), status: "success", output: "ok", display: "A answer · 第 5 页" }))
 await tick()
 assert.equal(input.disabled, false)
 assert.equal(input.value, "B draft")
@@ -124,7 +126,7 @@ assert.equal(element("paper-source").value, "A source")
 assert.equal(input.value, "")
 assert.match(messages.textContent, /A question.*A answer · 第 5 页/)
 input.value = "HTTP failure"
-submit()
+await submit()
 complete({ ok: false, status: 503, json: async () => ({}) })
 await tick()
 assert.equal(input.disabled, false)
@@ -132,37 +134,43 @@ assert.equal(input.value, "HTTP failure")
 socket.readyState = Socket.OPEN
 socket.onopen()
 input.value = "WS question"
-submit()
+await submit()
 assert.equal(socket.sent.workspace_id, "a")
+assert.equal(socket.sent.conversation.cursor, "http-first")
+assert.equal(socket.sent.expected_revision, "local-v1")
+socket.receive({type: "progress", data: { kind: "status", stage: "compacting", message: "正在压缩对话上下文…" }})
+assert.match(element("chat-context").textContent, /正在压缩/)
+assert.doesNotMatch(messages.textContent, /正在压缩/)
 choose("b")
-socket.receive({ type: "result", data: { status: "success", output: "WS answer" } })
+assert.doesNotMatch(element("chat-context").textContent, /正在压缩/)
+socket.receive({ type: "result", data: { context: contextState("ws-second"), status: "success", output: "WS answer" } })
 assert.equal(messages.textContent, "")
 assert.equal(input.value, "B draft")
 choose("a")
 assert.match(messages.textContent, /WS answer/)
 for (const heading of ["检索来源", "检索来源（旧版标题）"]) {
   input.value = "sources"
-  submit()
+  await submit()
   const text = "正文\n\n检索来源\n[1] 原始段落"
   socket.receive({ type: "result", data: {
-    status: "success", output: " " + text + "\n",
+    context: contextState("ws-sources"), status: "success", output: " " + text + "\n",
     display: text + "\n\n服务降级\n\n" + heading + "\n[2] 旧列表\n\n缺少引用",
     metadata: { sources: [{}, {title: "文献标题", page: 3}] },
   } })
   const answer = messages.children[0].children.at(-1)
-  assert.equal(answer.querySelector(".message-body").textContent, text + "\n\n服务降级\n\n缺少引用")
+  assert.equal(answer.querySelector(".message-body").textContent, "正文检索来源[1] 原始段落服务降级缺少引用")
   assert.match(answer.textContent, /检索来源\[2\] 文献标题 · 第 3 页/)
 }
 input.value = "empty sources"
-submit()
+await submit()
 socket.receive({ type: "result", data: {
-  status: "success", output: "回答", display: "回答\n\n未检索到可用来源。", metadata: {sources: [{}]},
+  context: contextState("ws-empty"), status: "success", output: "回答", display: "回答\n\n未检索到可用来源。", metadata: {sources: [{}]},
 } })
-assert.equal(messages.children[0].children.at(-1).children.length, 2)
-assert.match(messages.textContent, /未检索到可用来源。$/)
+assert.equal(messages.children[0].children.at(-1).querySelector(".source-list"), undefined)
+assert.match(messages.textContent, /未检索到可用来源。/)
 for (const fail of [() => socket.receive({type: "error"}), () => socket.onerror()]) {
   input.value = "WS retry"
-  submit()
+  await submit()
   assert.equal(input.disabled, true)
   fail()
   assert.equal(input.disabled, false)
@@ -242,7 +250,7 @@ assert.match(element("tool-scan-list").innerHTML, /value="r\/plot"/)
     if (url.includes("/papers/upload?")) return response({ index_status: "imported" })
     return response({})
   }
-  vm.runInNewContext(readFileSync(new URL("../core/web/frontend/app.js", import.meta.url), "utf8"), {
+  vm.runInNewContext(readFileSync(new URL("../core/web/frontend/app.js", import.meta.url), "utf8"), loadChat({
     document: dom, Event, fetch: nativeFetch, File: TestFile, AbortController, URLSearchParams, URL,
     setTimeout(fn) { timers.add(fn); return fn }, clearTimeout(fn) { timers.delete(fn) },
     matchMedia: () => sizes, location: { assign(url) { destination = url } },
@@ -250,7 +258,7 @@ assert.match(element("tool-scan-list").innerHTML, /value="r\/plot"/)
       notify = context.notify
       return { hasDraft: () => dirtyRecord, bind() {}, retire() {} }
     },
-  })
+  }, NativeElement))
   await tick()
   function action(dataset) {
     const event = new Event("click")
@@ -394,6 +402,7 @@ assert.match(element("tool-scan-list").innerHTML, /value="r\/plot"/)
   assert.equal(prompt.value, "declined")
   await ask("first", true)
   assert.deepEqual(JSON.parse(sent[0].body), {
+    conversation: {budget: 4096, auto: true},
     workspace_id: "same", message: "first", allow_remote: true, expected_revision: "model-v1",
   })
   get("cancel-chat").emit("click")
@@ -405,12 +414,17 @@ assert.match(element("tool-scan-list").innerHTML, /value="r\/plot"/)
   assert.equal(prompt.disabled, true)
   assert.doesNotMatch(log.textContent, /stale/)
   sent[1].resolve(response({
-    status: "success", output: "review [2]", citations: [2],
+    context: contextState("native-cursor"), status: "success", output: "review [2]", citations: [2],
     sources: [{}, { paper_id: "paper", title: "article", page: 12, text: "evidence" }],
   }))
   await tick()
   assert.match(log.textContent, /\[2\] article · 第 12 页 · 已引用/)
   assert.equal(prompt.disabled, false)
+  assert.equal(followStats(), false)
+  assert.match(modal.textContent, /问答和收藏/)
+  modal.emit("cancel")
+  await tick()
+  assert.match(log.textContent, /article/)
   for (const {url, headers} of requests) {
     assert.equal(headers["X-SuperMedicine"], "1")
     if (url.includes("/workspaces/same") || url.endsWith("/chat")) {

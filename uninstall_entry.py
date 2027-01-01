@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from core.logs.formatting import configure_console
 from installer.component_installer import load_install_manifest
 from permission.redaction import redact_sensitive
 
@@ -840,12 +841,12 @@ def uninstall(
         "repair_suggestions": [residual.suggestion for residual in residuals],
         "skipped": skipped,
     }
-    logger.info(json.dumps(_redact_data(result), ensure_ascii=False, indent=2))
+    logger.info(json.dumps(_redact_data(result), ensure_ascii=False, indent=2), extra={"data_output": True})
     return result
 
 
 def main() -> int:
-    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    configure_console()
     parser = argparse.ArgumentParser(
         description="Safely remove SuperMedicine-owned local install artifacts",
         allow_abbrev=False,

@@ -173,29 +173,31 @@ pub(super) fn index(db: &Connection, ws: &str, paper: &str, pages: &[String]) ->
 fn rank(
     db: &Connection,
     ws: &str,
-    paper: Option<&str>,
+    papers: Option<&str>,
     terms: &BTreeSet<String>,
     limit: usize,
 ) -> Result<Vec<(i64, f64)>> {
     let (total, average): (f64, f64) = db.query_row(
         "SELECT count(*),COALESCE(avg(words),1.0) FROM chunks
-         WHERE workspace=?1 AND (?2 IS NULL OR paper=?2)",
-        params![ws, paper],
+         WHERE workspace=?1 AND (?2 IS NULL OR paper IN (SELECT value FROM json_each(?2)))",
+        params![ws, papers],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     let mut count = db.prepare(
         "SELECT count(*) FROM postings p WHERE p.workspace=?1 AND p.term=?2
          AND (?3 IS NULL OR EXISTS (SELECT 1 FROM chunks c
-          WHERE c.workspace=p.workspace AND c.id=p.chunk AND c.paper=?3))",
+          WHERE c.workspace=p.workspace AND c.id=p.chunk
+          AND c.paper IN (SELECT value FROM json_each(?3))))",
     )?;
     let mut postings = db.prepare(
         "SELECT p.chunk,p.frequency,c.words FROM postings p
          JOIN chunks c ON c.workspace=p.workspace AND c.id=p.chunk
-         WHERE p.workspace=?1 AND p.term=?2 AND (?3 IS NULL OR c.paper=?3)",
+         WHERE p.workspace=?1 AND p.term=?2
+         AND (?3 IS NULL OR c.paper IN (SELECT value FROM json_each(?3)))",
     )?;
     let mut scores = HashMap::<i64, f64>::new();
     for term in terms {
-        let df: f64 = count.query_row(params![ws, term, paper], |row| row.get(0))?;
+        let df: f64 = count.query_row(params![ws, term, papers], |row| row.get(0))?;
         if df == 0.0 {
             continue;
         }
@@ -203,7 +205,7 @@ fn rank(
             return Err(LibraryError::Integrity);
         }
         let weight = ((total - df + 0.5) / (df + 0.5)).ln_1p();
-        let mut rows = postings.query(params![ws, term, paper])?;
+        let mut rows = postings.query(params![ws, term, papers])?;
         let mut seen = 0;
         while let Some(row) = rows.next()? {
             let id = row.get(0)?;
@@ -329,12 +331,28 @@ impl Library {
     }
 
     pub fn search(&self, ws: &str, query: &str, limit: usize) -> Result<Vec<Evidence>> {
+        self.search_within(ws, query, limit, None)
+    }
+
+    /// Restrict score statistics and top-K selection together. Filtering a
+    /// workspace-wide top K afterwards can lose the original topic entirely.
+    pub(crate) fn search_within(
+        &self,
+        ws: &str,
+        query: &str,
+        limit: usize,
+        papers: Option<&BTreeSet<String>>,
+    ) -> Result<Vec<Evidence>> {
         if !(1..=100).contains(&limit) || query.trim().is_empty() || query.len() > 64 * 1024 {
             return Err(LibraryError::InvalidQuery);
         }
         let terms = query_terms(query);
+        let papers = papers
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|_| LibraryError::InvalidQuery)?;
         self.transaction(Some(ws), false, |db| {
-            Archives::default().retrieve(db, ws, None, &terms, limit)
+            Archives::default().retrieve(db, ws, papers.as_deref(), &terms, limit)
         })
     }
 
@@ -382,7 +400,9 @@ impl Library {
                 let terms = reader_terms(question);
                 // Restrict ranking itself, so unrelated high scores cannot
                 // crowd the selected paper out of a workspace-wide top K.
-                let hits = archives.retrieve(db, ws, Some(id), &terms, 10)?;
+                let papers =
+                    serde_json::to_string(&[id]).map_err(|_| LibraryError::InvalidQuery)?;
+                let hits = archives.retrieve(db, ws, Some(&papers), &terms, 10)?;
                 for hit in hits {
                     if hit.page != page || !sources[0].text.contains(&hit.text) {
                         sources.push(hit);
@@ -402,23 +422,23 @@ impl Archives {
         &mut self,
         db: &Connection,
         ws: &str,
-        paper: Option<&str>,
+        papers: Option<&str>,
         terms: &BTreeSet<String>,
         limit: usize,
     ) -> Result<Vec<Evidence>> {
-        let ranked = rank(db, ws, paper, terms, limit)?;
+        let ranked = rank(db, ws, papers, terms, limit)?;
         let mut source = db.prepare(
             "SELECT p.id,p.title,c.page,p.doi,p.pmid,c.start,c.end_offset FROM chunks c
                  JOIN papers p ON c.workspace=p.workspace AND c.paper=p.id
                  WHERE c.workspace=?1 AND c.id=?2 AND p.status='imported'
-                       AND (?3 IS NULL OR c.paper=?3)",
+                       AND (?3 IS NULL OR c.paper IN (SELECT value FROM json_each(?3)))",
         )?;
         let mut hits = Vec::with_capacity(ranked.len());
         // Read each selected page just once, even if several overlapping
         // chunks from a long UTF-8 note hit. Restore rank order afterwards.
         let mut pages = BTreeMap::<(String, u32), Vec<(usize, usize, usize)>>::new();
         for (chunk, score) in ranked {
-            let (hit, start, end) = source.query_row(params![ws, chunk, paper], |row| {
+            let (hit, start, end) = source.query_row(params![ws, chunk, papers], |row| {
                 Ok((
                     Evidence {
                         paper_id: row.get(0)?,

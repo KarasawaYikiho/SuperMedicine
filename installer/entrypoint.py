@@ -24,15 +24,17 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, cast
-from urllib.parse import urlparse
 
 import yaml
 
 from core import PUBLIC_VERSION
+from core.logs.formatting import configure_console
 from core.llm_providers.config import (
     LLMProviderConfig,
     _PROVIDER_ENV_MAP,
     _infer_api_format,
+    is_local_endpoint,
+    validate_base_url,
 )
 from permission.redaction import redact_sensitive
 from core.secure_files import secure_config_permissions
@@ -211,7 +213,7 @@ def _require_complete_llm_config(
         missing.append("provider")
     if not base_url or not base_url.strip():
         missing.append("base_url")
-    if not api_key or not api_key.strip():
+    if (not api_key or not api_key.strip()) and not is_local_endpoint(base_url or ""):
         missing.append("api_key")
     if not model or not model.strip():
         missing.append("model")
@@ -247,11 +249,7 @@ def _validate_install_llm_config(
     missing = config.missing_fields()
     if missing:
         raise ValueError("LLM Provider 配置不完整，缺少: " + ", ".join(missing))
-    parsed = urlparse(config.base_url)
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-        raise ValueError(
-            "LLM Provider base_url 必须是有效的 http(s) URL。"
-        )
+    validate_base_url(config.base_url, config.api_format)
 
 
 def _redact(value: str | None) -> str:
@@ -454,8 +452,10 @@ def _resolve_install_value(name: str, explicit: str | None) -> str | None:
     return os.environ.get(INSTALL_ENV_NAMES[name])
 
 
-def _resolve_api_key(provider: str | None, explicit: str | None) -> str | None:
-    if explicit:
+def _resolve_api_key(
+    provider: str | None, explicit: str | None, *, base_url: str | None = None,
+) -> str | None:
+    if explicit or is_local_endpoint(base_url or ""):
         return explicit
     generic = os.environ.get(INSTALL_ENV_NAMES["api_key"])
     if generic:
@@ -494,12 +494,10 @@ def _prompt_required_value(
 def _prompt_base_url(default: str | None = None) -> str:
     while True:
         value = _prompt_required_value("Base URL", default)
-        parsed = urlparse(value)
-        if parsed.scheme in {"http", "https"} and parsed.netloc:
-            return value
-        logger.info(
-            "提示: Base URL 需为 http(s) 地址，例如 https://api.openai.com/v1。"
-        )
+        try:
+            return validate_base_url(value)
+        except ValueError:
+            logger.info("请使用 HTTPS 或本机回环地址，例如 http://127.0.0.1:11434/v1。")
 
 
 def _prompt_path(prompt: str, default: Path) -> Path:
@@ -526,9 +524,15 @@ def _collect_interactive_llm_config(
     if normalized_provider is None:
         raise ValueError("provider is required")
     defaults = _provider_defaults(normalized_provider)
-    base_url = _prompt_base_url(base_url or defaults.get("base_url"))
+    previous_url = base_url or defaults.get("base_url")
+    base_url = _prompt_base_url(previous_url)
+    if previous_url != base_url:
+        api_key = None
     model = _prompt_required_value("Model", model or defaults.get("model"))
-    api_key = _prompt_required_value("API key", api_key, secret=True)
+    if is_local_endpoint(base_url):
+        api_key = _prompt_value("API key（本机可留空）", api_key, secret=True)
+    else:
+        api_key = _prompt_required_value("API key", api_key, secret=True)
     return {
         "provider": normalized_provider,
         "base_url": base_url,
@@ -618,20 +622,26 @@ def _apply_llm_config(
         providers = {}
         llm["providers"] = providers
     provider_config = providers.setdefault(provider, {})
-    if not isinstance(provider_config, dict):
+    if not isinstance(provider_config, dict) or (
+        base_url and provider_config.get("base_url") and provider_config["base_url"] != base_url
+    ):
         provider_config = {}
         providers[provider] = provider_config
 
     provider_config.setdefault("api_format", _provider_api_format(provider))
-    provider_config.setdefault("api_key_env", _provider_api_key_env(provider))
+    if not is_local_endpoint(base_url or ""):
+        provider_config.setdefault("api_key_env", _provider_api_key_env(provider))
+    else:
+        provider_config.pop("api_key_env", None)
+        provider_config.pop("api_key", None)
     if base_url:
-        provider_config["base_url"] = base_url
+        provider_config["base_url"] = validate_base_url(base_url, provider_config["api_format"])
     if model:
         provider_config["model"] = model
     if api_key:
         provider_config["api_key"] = api_key
-        provider_config["api_key_env"] = _provider_api_key_env(provider)
     llm["provider"] = provider
+    llm.pop("last_provider", None)
 
 
 def _load_llm_config_file(config_path: Path) -> dict[str, str | None]:
@@ -1325,9 +1335,9 @@ def _run_scripted_installer(
             str | None, imported_config.get("model")
         )
         normalized_provider = _normalize_provider(provider)
-        api_key = _resolve_api_key(normalized_provider, args.api_key) or cast(
-            str | None, imported_config.get("api_key")
-        )
+        api_key = _resolve_api_key(normalized_provider, args.api_key, base_url=base_url)
+        if not api_key and base_url == imported_config.get("base_url"):
+            api_key = cast(str | None, imported_config.get("api_key"))
         if args.interactive:
             prompted_config = _collect_interactive_llm_config(
                 provider=normalized_provider,
@@ -1424,7 +1434,7 @@ def _run_scripted_installer(
 
 def main(argv: list[str] | None = None) -> None:
     _configure_stdio_errors()
-    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    configure_console()
     parser = _build_parser()
     args = parser.parse_args(argv)
     _run_scripted_installer(args, parser, argv)

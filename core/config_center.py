@@ -13,7 +13,7 @@ from typing import Any
 import yaml
 
 from permission.redaction import redact_sensitive
-from core.llm_providers.config import LLMProviderConfig, sanitized_headers
+from core.llm_providers.config import LLMProviderConfig, safe_base_url, sanitized_headers, validate_base_url
 from core.secure_files import atomic_write, exclusive_writer, read_snapshot, secure_config_permissions
 from permission.access_mode import AccessMode, AccessModePolicy, normalize_access_mode
 
@@ -260,7 +260,15 @@ class ConfigCenter:
 
     def safe_all(self) -> dict[str, Any]:
         """获取可用于日志、错误、快照和能力输出的脱敏配置。"""
-        return redact_sensitive(self.all())
+        safe = redact_sensitive(self.all())
+        llm = safe.get("llm")
+        if isinstance(llm, dict) and "providers" in llm:
+            providers = llm["providers"]
+            if isinstance(providers, dict):
+                llm["providers"] = _redact_llm_providers(providers)
+            elif isinstance(providers, list):
+                llm["providers"] = [_redact_llm_provider(item) for item in providers]
+        return safe
 
     def diagnostics(self) -> dict[str, Any]:
         """Return a user-shareable diagnostic snapshot for config loading."""
@@ -296,6 +304,11 @@ class ConfigCenter:
             parsed = LLMProviderConfig.from_mapping(current, selected)
             missing.extend(parsed.missing_fields())
             option_error = parsed.option_error
+            if parsed.base_url:
+                try:
+                    validate_base_url(parsed.base_url, parsed.api_format)
+                except ValueError as exc:
+                    option_error = str(exc)
         return {
             "ok": not self._load_error and not missing and not option_error,
             "option_error": option_error,
@@ -790,6 +803,9 @@ def _redact_llm_provider(config: Any) -> Any:
     if not isinstance(config, dict):
         return redact_sensitive(config)
     safe = redact_sensitive(dict(config))
+    for key in ("base_url", "baseURL"):
+        if key in config:
+            safe[key] = safe_base_url(config[key])
     # "token" is generally sensitive. Only a validated integer limit is public.
     if type(config.get("max_tokens")) is int and config["max_tokens"] > 0:
         safe["max_tokens"] = config["max_tokens"]

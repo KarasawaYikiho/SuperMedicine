@@ -4,15 +4,19 @@ import {
   SyntaxStyle,
   createCliRenderer,
 } from "@opentui/core"
-import { createCommandOverlay, createNavigationItem, createPanel, createText } from "./components.ts"
-import { createPage } from "./pages.ts"
+import { createCommandOverlay, createNavigationItem, createPanel, createText, createThemeOverlay } from "./components.ts"
+import { createPage, helpFor } from "./pages.ts"
 import { ROUTES, createShellState, findRoute } from "./state.ts"
-import { EDITOR_COLORS, THEME } from "./theme.ts"
+import { applyTheme, bindEditor, bindTheme, normalizeTheme, themeCommand, themeFor } from "./theme.ts"
+import { createActivity, previewTail } from "./activity.ts"
 import { BridgeClient, BridgeError } from "./bridge.ts"
-import { createUiWorkflow } from "./workflow.ts"
-import { safeAnswer, safeUiText, userFacingError } from "./ui_safety.ts"
+import { contextLabel, createUiWorkflow } from "./workflow.ts"
+import { runtimeFailure, safeAnswer, safeUiText, userFacingError } from "./ui_safety.ts"
 
 export function mountShell(renderer, options = {}) {
+  let theme = normalizeTheme(options.context?.theme)
+  const THEME = themeFor(renderer)
+  applyTheme(renderer, theme)
   const state = createShellState()
   const rootName = String(options.projectRoot || "").split(/[\\/]/).filter(Boolean).at(-1)
   state.workspaceName = options.context ? options.context.workspace || "未选择"
@@ -39,13 +43,13 @@ export function mountShell(renderer, options = {}) {
     flexDirection: "row",
     paddingX: 1,
   })
-  const brand = createText(renderer, { content: "SuperMedicine", width: 17, fg: THEME.accent })
+  const brand = createText(renderer, { content: "SuperMedicine", width: 17, tone: "emphasis" })
   header.add(brand)
-  const workspaceLabel = createText(renderer, { content: `工作区: ${state.workspaceName}`, width: "30%", fg: THEME.text, truncate: true })
-  const providerLabel = createText(renderer, { content: `LLM: ${state.llmStatus}`, width: "20%", fg: THEME.muted, truncate: true })
+  const workspaceLabel = createText(renderer, { content: `工作区: ${state.workspaceName}`, width: "30%", tone: "text", truncate: true })
+  const providerLabel = createText(renderer, { content: `LLM: ${state.llmStatus}`, width: "20%", tone: "muted", truncate: true })
   header.add(workspaceLabel)
   header.add(providerLabel)
-  const serviceStatus = createText(renderer, { content: `服务: ${state.connectionStatus}`, width: "25%", fg: THEME.muted, truncate: true })
+  const serviceStatus = createText(renderer, { content: `服务: ${state.connectionStatus}`, width: "25%", tone: "muted", truncate: true })
   header.add(serviceStatus)
   root.add(header)
 
@@ -78,6 +82,9 @@ export function mountShell(renderer, options = {}) {
     backgroundColor: THEME.background,
   })
   body.add(pageColumn)
+  for (const panel of [root, body, pageColumn]) {
+    bindTheme(renderer, panel, (node, colors) => { node.backgroundColor = colors.background })
+  }
 
   const footer = createPanel(renderer, {
     id: "status-bar",
@@ -85,7 +92,7 @@ export function mountShell(renderer, options = {}) {
     height: 3,
     paddingX: 1,
   })
-  const shortcuts = createText(renderer, { content: "", fg: THEME.muted, truncate: true })
+  const shortcuts = createText(renderer, { content: "", tone: "muted", truncate: true })
   footer.add(shortcuts)
   root.add(footer)
 
@@ -96,26 +103,73 @@ export function mountShell(renderer, options = {}) {
   let previousFocus = null
   let routeSerial = 0
   let saved = Promise.resolve()
+  let themeSaved = Promise.resolve()
+  let themeSerial = 0
 
   const drafts = new Map()
   let activeChat = null
+  let activity = null
+  let consent = null
+  let generation = options.context?.generation
+  let instance = options.context?.instance
+  const transcript = []
+  let visibleTurns = []
+  let expanded = false
+  let detail = ""
+  let lastQuestion = ""
+  const separator = "\n\n────────────\n\n"
+  const composerTitle = () => " " + contextLabel(options.context?.usage, true) + " "
   let answer = ""
   let preview = ""
   let draft = ""
   let feedback = ""
+  function showTurns(turns, heading = "", steps = false) {
+    visibleTurns = turns
+    detail = heading
+    expanded = steps
+    answer = [detail, ...turns.map(turn => {
+      const trace = expanded && turn.steps.length ? "\n" + turn.steps.join(" → ") : ""
+      return turn.question + trace + "\n\n" + turn.text
+    })].filter(Boolean).join(separator)
+  }
+  function refreshSteps() {
+    const header = renderer.root.findDescendantById("chat-steps")
+    if (!header) return
+    header.visible = !activeChat && !consent && visibleTurns.some(turn => turn.steps.length)
+    header.content = (expanded ? "▾ 收起" : "▸ 展开") + "处理步骤   F2"
+  }
+  function toggleSteps() {
+    if (!renderer.root.findDescendantById("chat-steps")?.visible) return
+    showTurns(visibleTurns, detail, !expanded)
+    showChatResult(null)
+    renderer.requestRender()
+  }
+  function refreshPreview() {
+    const partial = renderer.root.findDescendantById("chat-preview")
+    if (!partial || consent) return
+    const width = currentPage.viewport.width || renderer.terminalWidth
+    const height = currentPage.viewport.height || renderer.terminalHeight - 10
+    partial.visible = Boolean(preview)
+    partial.content = preview ? previewTail(preview, width, height) : ""
+    renderer.root.findDescendantById("page-markdown-chat").visible = !answer && !activeChat
+  }
   function clearChatProgress() {
+    activity?.attach(null)
+    activity = null
     preview = ""
     if (renderer.isDestroyed) return
-    const partial = renderer.root.findDescendantById("chat-preview")
-    if (partial) {
-      partial.visible = false
-      partial.content = ""
-    }
+    refreshPreview()
+    refreshSteps()
     const notice = renderer.root.findDescendantById("chat-feedback")
-    if (notice) notice.content = feedback
+    if (notice) {
+      notice.content = feedback || "Enter 发送"
+      notice.fg = feedback ? THEME.warning : THEME.muted
+    }
+    if (composer) composer.title = composerTitle()
     renderer.requestRender()
   }
   function cancelChat(message) {
+    consent = null
     const controller = activeChat
     activeChat = null
     controller?.abort()
@@ -125,11 +179,17 @@ export function mountShell(renderer, options = {}) {
   function syncContext(origin = null) {
     if (renderer.isDestroyed || !options.context) return
     const workspace = options.context.workspace || "未选择"
-    const changed = workspace !== state.workspaceName
+    const workspaceChanged = workspace !== state.workspaceName || instance !== options.context.instance
+    const changed = workspaceChanged || generation !== options.context.generation
+    instance = options.context.instance
+    generation = options.context.generation
     if (changed) {
       cancelChat("")
-      answer = draft = ""
-      drafts.clear()
+      draft = ""
+      transcript.length = 0
+      showTurns([])
+      lastQuestion = ""
+      if (workspaceChanged) drafts.clear()
     }
     state.workspaceName = workspace
     state.llmStatus = options.context.provider || "未配置"
@@ -137,8 +197,8 @@ export function mountShell(renderer, options = {}) {
     providerLabel.content = `LLM: ${state.llmStatus}`
     // A selection may finish after navigation. Retire the old workspace's
     // controls as well as the cached strings before accepting another input.
-    if (changed && origin !== currentPage &&
-        ["chat", "paper", "experience", "tool", "dialog"].includes(state.currentRoute)) {
+    if (changed && origin !== currentPage && (state.currentRoute === "chat" ||
+        (workspaceChanged && ["paper", "experience", "tool", "dialog"].includes(state.currentRoute)))) {
       const prompt = renderer.root.findDescendantById("prompt-input")
       if (prompt) prompt.value = ""
       renderPage(findRoute(state.currentRoute))
@@ -147,7 +207,23 @@ export function mountShell(renderer, options = {}) {
     return changed
   }
 
+  function showChatResult(question) {
+    if (draft === question) draft = ""
+    // Navigation can replace the composer while a request is in flight.
+    const current = renderer.root.findDescendantById("prompt-input")
+    if (!current) return
+    if (current.value === question) current.value = ""
+    const result = renderer.root.findDescendantById("chat-answer")
+    renderer.root.findDescendantById("page-markdown-chat").visible = !answer
+    result.content = answer
+    result.visible = Boolean(answer)
+    refreshSteps()
+    currentPage.scrollTo(0)
+  }
+
   function renderPage(route, view = {}) {
+    if (consent) cancelChat("")
+    activity?.attach(null)
     if (currentPage) {
       pageColumn.remove(currentPage)
       currentPage.destroyRecursively()
@@ -160,8 +236,9 @@ export function mountShell(renderer, options = {}) {
     }
     currentPage = createPage(renderer, route, {
       fieldValue: drafts.get(route.id),
-      ...view, answer, preview, markdownSyntaxStyle,
+      ...view, answer, toggleSteps, markdownSyntaxStyle,
       onContextChange: syncContext,
+      openTheme: showTheme,
       redraw(nextView) {
         drafts.delete(route.id)
         renderPage(route, nextView)
@@ -184,30 +261,93 @@ export function mountShell(renderer, options = {}) {
         flexDirection: "column",
         paddingX: 1,
         focusedBorderColor: THEME.accent,
-        title: " 问题 ", titleColor: THEME.accent,
+        title: composerTitle(), titleColor: THEME.accent,
       })
-      let prompt
+      let submitSerial = 0
       const submitFeedback = createText(renderer, {
         id: "chat-feedback",
-        content: feedback || "Enter 发送   Esc 返回导航",
-        fg: feedback ? THEME.warning : THEME.muted, truncate: true,
+        content: feedback || "Enter 发送",
+        tone: feedback ? "warning" : "muted", truncate: true,
       })
-      prompt = new InputRenderable(renderer, {
+      const prompt = bindEditor(renderer, new InputRenderable(renderer, {
         id: "prompt-input",
         width: "100%",
         placeholder: "输入问题",
-        ...EDITOR_COLORS,
-      })
+      }))
       if (draft) prompt.value = draft
+      prompt.on("input", () => {
+        if (consent && consent.question !== prompt.value) cancelChat("")
+      })
       prompt.on("enter", () => {
         if (activeChat || !prompt.value.trim()) return
+        const serial = ++submitSerial
         const controller = new AbortController()
         const question = prompt.value
         const workspace = state.workspaceName
+        const command = question.trim()
+        if (/^\/(?:theme(?:\s|$)|help$)/i.test(command)) {
+          consent = null
+          prompt.value = ""
+          if (draft === question) draft = ""
+          feedback = ""
+          clearChatProgress()
+          if (command.toLowerCase() === "/help") showOverlay(true)
+          else if (command.length === 6) showTheme()
+          else changeTheme(command.slice(6), message => {
+            if (serial !== submitSerial || prompt.isDestroyed || prompt.value || activeChat || consent) return
+            feedback = message
+            clearChatProgress()
+          })
+          return
+        }
+        if (command === "/history" || command === "/find" || command.startsWith("/find ")) {
+          const keyword = command.slice(5).trim().toLowerCase()
+          if (command === "/history") {
+            showTurns(transcript, "", true)
+            feedback = "最近 " + transcript.length + " 轮   /find 关键词   Ctrl+R 调回问题"
+          } else if (!keyword) {
+            feedback = "输入 /find 关键词，在最近八轮中查找。"
+          } else {
+            const matches = transcript.filter(turn =>
+              [turn.question, turn.text].some(text => text.toLowerCase().includes(keyword)))
+            showTurns(matches, "匹配 " + matches.length + " 轮")
+            feedback = "/history 返回最近问答"
+          }
+          consent = null
+          showChatResult(question)
+          clearChatProgress()
+          return
+        }
+        const model = options.context?.model
+        const sends = model && options.context?.remote !== false && command !== "/context" && command !== "/new" &&
+          (command !== "/compact" || options.context?.usage?.retained)
+        if (sends && (consent?.question !== question || consent.generation !== generation)) {
+          consent = { question, generation }
+          const note = renderer.root.findDescendantById("chat-preview")
+          const destination = [model, options.context?.origin].filter(Boolean).join("  ·  ")
+          note.content = destination + "\n" + (command === "/compact"
+            ? "将发送较早的对话生成摘要。"
+            : "将发送问题、文献和对话上下文。自动摘要会额外调用模型。")
+          note.visible = true
+          refreshSteps()
+          currentPage.scrollTo(0)
+          feedback = "再按 Enter 确认发送   Esc 取消"
+          submitFeedback.content = feedback
+          submitFeedback.fg = THEME.warning
+          renderer.requestRender()
+          return
+        }
+        consent = null
+        clearChatProgress()
         activeChat = controller
-        feedback = "处理中… Esc 取消"
-        submitFeedback.content = feedback
-        submitFeedback.fg = THEME.warning
+        feedback = ""
+        activity = createActivity(renderer, options.animate)
+        if (command === "/compact") activity.progress("compacting")
+        activity.attach(submitFeedback)
+        submitFeedback.fg = THEME.muted
+        currentPage.scrollTo(0)
+        refreshSteps()
+        refreshPreview()
         renderer.requestRender()
         void (async () => {
           try {
@@ -217,32 +357,35 @@ export function mountShell(renderer, options = {}) {
                   workspace !== state.workspaceName || typeof chunk !== "string") return
               // The complete response and citations arrive in the final frame.
               // Keep the transient display bounded during long generations.
-              preview = safeAnswer(preview + "\n" + chunk).slice(-2000)
-              const partial = renderer.root.findDescendantById("chat-preview")
-              if (partial && preview) {
-                partial.content = "接收中（尚未完成）\n" + preview
-                partial.visible = true
-                renderer.requestRender()
-              }
+              const text = safeAnswer(chunk)
+              if (!text) return
+              if (!preview) activity.progress("generating")
+              preview = Array.from(preview + (preview ? "\n" : "") + text.slice(-4000)).slice(-2000).join("")
+              refreshPreview()
+              renderer.requestRender()
+            }, Boolean(sends), stage => {
+              if (controller.signal.aborted || activeChat !== controller || renderer.isDestroyed) return
+              activity.progress(stage)
+              renderer.requestRender()
             })
             if (controller.signal.aborted) throw new BridgeError("cancelled", "已取消")
             const text = safeAnswer(typeof outcome === "string" ? outcome : outcome?.message)
             if (!text) throw new BridgeError("empty_response", "回答为空")
             syncContext()
             if (renderer.isDestroyed || activeChat !== controller || workspace !== state.workspaceName) return
-            answer = text
-            feedback = "已收到回答，PgUp / PgDn 滚动查看。"
-            if (draft === question) draft = ""
-            // Navigation replaces the composer while a request is in flight.
-            // A returned user may already have typed a different question.
-            const current = renderer.root.findDescendantById("prompt-input")
-            if (!current) return
-            if (current.value === question) current.value = ""
-            const result = renderer.root.findDescendantById("chat-answer")
-            renderer.root.findDescendantById("page-markdown-chat").visible = false
-            result.content = text
-            result.visible = true
-            currentPage.scrollTo(0)
+            if (outcome?.clear) {
+              transcript.length = 0
+              lastQuestion = ""
+            } else if (!outcome?.detail) {
+              lastQuestion = question
+              transcript.unshift({
+                question: "你 · " + (safeAnswer(question) || "提问"), text, steps: [...activity.steps],
+              })
+              if (transcript.length > 8) transcript.pop()
+            }
+            showTurns(transcript, outcome?.detail ? text : "")
+            feedback = outcome?.clear ? text : ""
+            showChatResult(question)
           } catch (error) {
             if (activeChat === controller && workspace === state.workspaceName) feedback = userFacingError(error)
           } finally {
@@ -256,6 +399,9 @@ export function mountShell(renderer, options = {}) {
       composer.add(prompt)
       composer.add(submitFeedback)
       pageColumn.add(composer)
+      activity?.attach(submitFeedback)
+      refreshSteps()
+      refreshPreview()
     }
   }
 
@@ -320,13 +466,11 @@ export function mountShell(renderer, options = {}) {
     serviceStatus.visible = !tiny
     providerLabel.width = width < 80 ? "19%" : "23%"
     serviceStatus.width = width < 76 ? 16 : "21%"
-    serviceStatus.fg = state.connectionStatus === "已连接" ? THEME.accent : THEME.warning
-    const short = width < 82
+    serviceStatus.fg = state.connectionStatus === "已连接" ? THEME.emphasis : THEME.warning
     shortcuts.content = state.menuOpen
       ? "↑↓ 选择   Enter 打开   Esc 返回"
-      : tiny ? "Ctrl+K 命令   Esc 返回   ? 帮助"
-      : short ? "Ctrl+K 命令  ? 帮助  M 菜单  F 最大化  Esc 返回"
-      : "Ctrl+K 命令   Tab 焦点   ? 帮助   M 菜单   F 最大化   Esc 返回   Q 退出"
+      : tiny ? "Ctrl+K 命令   F1 帮助"
+      : "Ctrl+K 命令   Ctrl+T 主题   F1 帮助   Esc 返回"
   }
 
   // A short terminal cannot show all fourteen entries. Window the menu and
@@ -366,6 +510,7 @@ export function mountShell(renderer, options = {}) {
     const active = navigation.find(nav => nav.item.id === `nav-${state.currentRoute}`)?.item
     revealRoute(state.menuOpen ? renderer.currentFocusedRenderable : active, height)
     overlay?.redraw?.()
+    if (preview) currentPage.afterLayout(refreshPreview)
     renderer.requestRender()
   }
 
@@ -393,17 +538,58 @@ export function mountShell(renderer, options = {}) {
     renderer.requestRender()
   }
 
+  function repaint() {
+    applyTheme(renderer, theme)
+    updateChrome()
+    const notice = renderer.root.findDescendantById("chat-feedback")
+    if (notice) notice.fg = feedback ? THEME.warning : THEME.muted
+    overlay?.redraw?.()
+  }
+
+  function changeTheme(command, notify) {
+    const serial = ++themeSerial
+    const next = themeCommand(theme, command)
+    if (!next) {
+      notify("无效设置，请按 Ctrl+T 查看格式。")
+      return false
+    }
+    theme = next
+    repaint()
+    if (!options.saveTheme) {
+      notify("已应用于本次会话。")
+      return true
+    }
+    notify("正在保存…")
+    const finish = message => {
+      if (serial === themeSerial && !renderer.isDestroyed) notify(message)
+    }
+    themeSaved = themeSaved.then(() => options.saveTheme(next))
+      .then(() => finish("主题已保存。"), () => finish("已应用，未能保存。"))
+    return true
+  }
+
+  function showTheme() {
+    if (overlay) closeOverlay()
+    if (state.menuOpen) closeMenu()
+    previousFocus = renderer.currentFocusedRenderable
+    overlay = createThemeOverlay(renderer, () => theme, closeOverlay, changeTheme)
+    root.add(overlay.panel)
+    overlay.focus()
+    renderer.requestRender()
+  }
+
   function showOverlay(help = false) {
     if (overlay) closeOverlay()
     if (state.menuOpen) closeMenu()
     previousFocus = renderer.currentFocusedRenderable
     const commands = [
       ...ROUTES.map(route => ({ ...route, run: () => activateRoute(route.id) })),
+      { id: "theme", label: "主题设置", run: showTheme },
       { id: "open_menu", label: "打开菜单", run: openMenu },
       { id: "toggle_maximize", label: state.maximized ? "还原页面" : "最大化页面", run: toggleMaximize },
       { id: "show_help", label: "快捷键帮助", run: () => showOverlay(true) },
     ]
-    overlay = createCommandOverlay(renderer, commands, help, closeOverlay)
+    overlay = createCommandOverlay(renderer, commands, help, closeOverlay, helpFor(findRoute(state.currentRoute)))
     root.add(overlay.panel)
     overlay.focus()
     renderer.requestRender()
@@ -418,6 +604,18 @@ export function mountShell(renderer, options = {}) {
 
   function handleShellKey(event) {
     const name = String(event.name || "").toLowerCase()
+    if (name === "t" && event.ctrl) {
+      event.preventDefault()
+      if (overlay?.theme) closeOverlay()
+      else showTheme()
+      return
+    }
+    if (name === "f1") {
+      event.preventDefault()
+      if (renderer.root.findDescendantById("shortcut-help")) closeOverlay()
+      else showOverlay(true)
+      return
+    }
     if (name === "k" && event.ctrl) {
       event.preventDefault()
       if (overlay) closeOverlay()
@@ -431,12 +629,30 @@ export function mountShell(renderer, options = {}) {
       } else overlay.handleKey(event)
       return
     }
+    if (name === "f2" && state.currentRoute === "chat" && !state.menuOpen) {
+      event.preventDefault()
+      toggleSteps()
+      return
+    }
+    if (event.ctrl && name === "r" && !activeChat && !consent &&
+        renderer.currentFocusedRenderable?.id === "prompt-input") {
+      event.preventDefault()
+      const prompt = renderer.currentFocusedRenderable
+      if (prompt.value) feedback = "已保留当前草稿。请清空后再调回问题。"
+      else if (!lastQuestion) feedback = "暂无可调回的问题。"
+      else {
+        prompt.value = lastQuestion
+        feedback = "已调回问题，可编辑后发送。"
+      }
+      clearChatProgress()
+      return
+    }
     if (name === "escape" && state.menuOpen) {
       event.preventDefault()
       closeMenu()
       return
     }
-    if (name === "escape" && activeChat) {
+    if (name === "escape" && (activeChat || consent)) {
       event.preventDefault()
       cancelChat("操作已取消。")
       return
@@ -496,10 +712,13 @@ export function mountShell(renderer, options = {}) {
 
   renderer.root.add(root)
   renderer.on("resize", applyLayout)
+  renderer.on("theme_mode", repaint)
   renderer.keyInput.on("keypress", handleShellKey)
   renderer.once("destroy", () => {
+    activity?.attach(null)
     activeChat?.abort()
     renderer.off("resize", applyLayout)
+    renderer.off("theme_mode", repaint)
     renderer.keyInput.off("keypress", handleShellKey)
   })
   applyLayout()
@@ -515,7 +734,7 @@ export function mountShell(renderer, options = {}) {
     setConnectionStatus(userFacingError(error))
   }
   return { root, state, activateRoute, openMenu, closeMenu, setConnectionStatus, reportError,
-    savePending: () => saved, overlayOpen: () => Boolean(overlay) }
+    savePending: () => Promise.all([saved, themeSaved]), overlayOpen: () => Boolean(overlay) }
 }
 
 function assertAutomation(condition, message) {
@@ -747,7 +966,7 @@ export async function runCli(argv = process.argv.slice(2)) {
       process.stdout.write(`SUPERMEDICINE_OPENTUI_${signal}_OK route=${result.route}\n`)
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
-      process.stderr.write(`${message}\n`)
+      process.stderr.write(runtimeFailure(message))
       process.exitCode = 1
     }
     return
@@ -758,7 +977,7 @@ export async function runCli(argv = process.argv.slice(2)) {
   let bridge
   try {
     let connectionStatus = "未连接"
-    const workflow = createUiWorkflow(async (request, signal, onChunk) => {
+    const workflow = createUiWorkflow(async (request, signal, onChunk, onProgress) => {
       if (!bridge) throw new BridgeError("disconnected", "服务连接已中断", true)
       await bridge.connect()
       if (shell && !renderer.isDestroyed) shell.setConnectionStatus("已连接")
@@ -766,6 +985,7 @@ export async function runCli(argv = process.argv.slice(2)) {
       if (!signal) return bridge.request("ui.request", request)
       const pending = bridge.startRequest("ui.request", { ...request, stream: true }, (event, data) => {
         if (event === "chunk" && typeof data === "string" && !signal.aborted) onChunk?.(data)
+        if (event === "progress" && typeof data?.kind === "string" && !signal.aborted) onProgress?.(data.kind)
       })
       const cancel = () => {
         try { pending.cancel() } catch { /* socket closure rejects pending requests */ }
@@ -803,7 +1023,7 @@ export async function runCli(argv = process.argv.slice(2)) {
     const onUnhandledRejection = (error) => shell.reportError(error)
     const onUncaughtException = () => {
       if (!renderer.isDestroyed) renderer.destroy()
-      process.stderr.write("SuperMedicine TUI 遇到错误，已安全退出。\n")
+      process.stderr.write(runtimeFailure("SuperMedicine TUI 遇到错误，已安全退出。"))
       process.exitCode = 1
     }
     process.on("unhandledRejection", onUnhandledRejection)
@@ -830,7 +1050,7 @@ export async function runCli(argv = process.argv.slice(2)) {
   } catch (error) {
     bridge?.close()
     if (renderer && !renderer.isDestroyed) renderer.destroy()
-    process.stderr.write(`SuperMedicine OpenTUI runtime failed: ${userFacingError(error)}\n`)
+    process.stderr.write(runtimeFailure(userFacingError(error)))
     process.exitCode = 1
   }
 }

@@ -12,6 +12,8 @@ from pathlib import Path
 
 import pytest
 
+from core.config_center import ConfigCenter
+from core.runtime_paths import RuntimePaths
 from core.tui.app import launch_tui
 from core.tui.opentui_runtime import (
     OpenTUIRuntimeError,
@@ -86,6 +88,47 @@ def test_opentui_multi_agent_bridge_views_and_toggles_shared_service(tmp_path):
     assert multi_agent_operation("enable", tmp_path)["data"] == {"enabled": True}
     assert multi_agent_operation("status", tmp_path)["data"] == {"enabled": True}
     assert multi_agent_operation("disable", tmp_path)["data"] == {"enabled": False}
+
+
+def test_opentui_theme_round_trip_preserves_unrelated_settings(tmp_path: Path) -> None:
+    paths = RuntimePaths.resolve(project_root=tmp_path, source_root=tmp_path, environ={})
+    config = ConfigCenter(paths.config_path)
+    config.set("other_setting", {"keep": [1, 2, 3]})
+    config.save()
+    theme = {"mode": "light", "accent": "#AABBCC", "background": "#123abc", "opacity": 45}
+    reply = bridge_request({"operation": "theme", "value": theme}, paths)
+    assert reply["ok"] and reply["data"] == theme
+    assert ConfigCenter(paths.config_path).get("other_setting") == {"keep": [1, 2, 3]}
+    catalog = catalog_snapshot(paths)["data"]
+    assert catalog["theme"] == theme
+    assert all(record["label"].split(" · ")[0] != "tui_theme" for record in catalog["pages"]["settings"])
+    for mode, opacity in (("system", 100), ("dark", 0)):
+        updated = {**theme, "mode": mode, "opacity": opacity}
+        assert bridge_request({"operation": "theme", "value": updated}, paths)["ok"]
+        assert ConfigCenter(paths.config_path).get("tui_theme") == updated
+
+
+def test_opentui_rejects_unsafe_theme_without_replacing_configuration(tmp_path: Path) -> None:
+    paths = RuntimePaths.resolve(project_root=tmp_path, source_root=tmp_path, environ={})
+    config = ConfigCenter(paths.config_path)
+    config.set("other_setting", "persist")
+    config.save()
+    before = paths.config_path.read_bytes()
+    theme = {"mode": "dark", "accent": "", "background": "", "opacity": 100}
+    for invalid in (
+        None, [], {}, {**theme, "mode": "manual"}, {**theme, "opacity": False},
+        {**theme, "opacity": -1}, {**theme, "opacity": 101}, {**theme, "opacity": 0.4},
+        {**theme, "accent": "#12ff35\n"}, {**theme, "background": "C:/temp/bad"},
+        {**theme, "accent": "#fff"}, {**theme, "extra": "hidden"},
+    ):
+        reply = bridge_request({"operation": "theme", "value": invalid}, paths)
+        assert reply["error"]["code"] == "invalid_theme"
+        assert paths.config_path.read_bytes() == before
+    paths.config_path.write_bytes(b"broken: [")
+    reply = bridge_request({"operation": "theme", "value": theme}, paths)
+    assert reply["error"]["code"] == "config_conflict"
+    assert paths.config_path.read_bytes() == b"broken: ["
+
 
 def test_opentui_catalog_uses_real_services_without_demo_records(tmp_path):
     WorkspaceService(tmp_path).create("real-study", name="Real Study")
@@ -478,3 +521,24 @@ def test_opentui_runtime_rejects_node_host_and_node_fallback(monkeypatch, mode) 
 
     with pytest.raises(OpenTUIRuntimeError, match=expected_message):
         _preferred_js_runtime()
+
+
+def test_tui_labels_and_launch_failure_use_distinct_display_and_log_formats(tmp_path, monkeypatch):
+    from core.tui.i18n import t
+    from core.tui.service_bridge import _presentation_entry
+
+    assert t("llm_base_url") == "BaseURL"
+    assert t("llm_api_key").startswith("APIKey")
+    assert _presentation_entry("permission", {"enabled": True})["label"] == "MultiAgent · 已启用"
+    assert _presentation_entry("paper", {"title": "Two Word Title"})["label"] == "Two Word Title"
+    events = []
+
+    def failed(**_):
+        raise OpenTUIRuntimeError("缺少运行环境。")
+
+    monkeypatch.setattr("core.tui.app.launch_opentui_runtime", failed)
+    monkeypatch.setattr("core.tui.app.logger.error", lambda *args, extra: events.append((args, extra)))
+    status = launch_tui(project_root=tmp_path)
+    assert status.message == "缺少运行环境。"
+    assert events[0][1] == {"event": "TUI_RUNTIME_FAILED"}
+    assert str(events[0][0][1]) == status.message

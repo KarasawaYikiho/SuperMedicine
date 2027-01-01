@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import argparse
+import os
+import sys
 from pathlib import Path
 
 from cli.helpers import (
@@ -18,10 +20,23 @@ from cli.logging_setup import (
 )
 
 
+def _quick_help(prog: str) -> None:
+    # Keep the terminal's palette and avoid escape codes on legacy Windows consoles.
+    if (
+        sys.stdout.isatty()
+        and "NO_COLOR" not in os.environ
+        and os.environ.get("TERM") != "dumb"
+        and (os.name != "nt" or os.environ.get("WT_SESSION") or os.environ.get("ANSICON"))
+    ):
+        prog = f"\x1b[1m{prog}\x1b[0m"
+    print(f"{prog} <命令> [选项]\n常用命令  status · web · tui · run\n全部命令  supermedicine --help")
+
+
 def _dispatch_subcommand(command, handlers, parser, error_types=(ValueError,)):
     handler = handlers.get(command)
     if handler is None:
-        parser.print_help()
+        parser.print_usage()
+        print(f"详细用法  {parser.prog} --help")
         return
     try:
         result = handler()
@@ -88,7 +103,8 @@ def _add_init_commands(subparsers):
 
 def _add_shell_commands(subparsers):
     # Status 命令
-    subparsers.add_parser("status", help="显示项目状态")
+    status_parser = subparsers.add_parser("status", help="显示项目状态")
+    status_parser.add_argument("-v", "--verbose", action="store_true", help="显示配置、权限和插件信息")
 
     subparsers.add_parser("diagnose", help="输出可安全分享的配置/LLM/审计诊断信息")
 
@@ -191,7 +207,9 @@ def _add_run_commands(subparsers):
     # Run 命令
     run_parser = subparsers.add_parser("run", help="执行任务")
     run_parser.add_argument("task", type=str, help="任务描述")
-    run_parser.add_argument("--verbose", action="store_true", help="详细输出")
+    output = run_parser.add_mutually_exclusive_group()
+    output.add_argument("-v", "--verbose", action="store_true", help="显示执行详情和完整结果")
+    output.add_argument("--json", dest="json_output", action="store_true", help="输出完整 JSON 结果")
     run_parser.add_argument("--plugin", type=str, default=None, help="指定插件名称")
     run_parser.add_argument("--action", type=str, default=None, help="指定插件动作")
     run_parser.add_argument(
@@ -211,7 +229,7 @@ def _add_run_commands(subparsers):
         "--agents",
         choices=("single", "multi"),
         default=None,
-        help="Agent execution mode; defaults to agents.mode from config",
+        help="执行模式，默认使用配置中的 agents.mode",
     )
 
     self_evolve_parser = subparsers.add_parser(
@@ -865,7 +883,7 @@ def _build_parser() -> tuple[
         prog="supermedicine",
         description="SuperMedicine - 医学科研 Agent 平台",
     )
-    subparsers = parser.add_subparsers(dest="command")
+    subparsers = parser.add_subparsers(dest="command", metavar="命令")
     command_parsers: dict[str, argparse.ArgumentParser] = {}
     for register in (
         _add_init_commands,
@@ -921,12 +939,13 @@ def _dispatch_setup_command(args, cli, parsers) -> bool:
 
         provider = _resolve_install_value("provider", args.provider)
         normalized_provider = _normalize_provider(provider)
+        base_url = _resolve_install_value("base_url", args.base_url)
         try:
             cli.init(
                 args.dir,
                 provider=normalized_provider,
-                base_url=_resolve_install_value("base_url", args.base_url),
-                api_key=_resolve_api_key(normalized_provider, args.api_key),
+                base_url=base_url,
+                api_key=_resolve_api_key(normalized_provider, args.api_key, base_url=base_url),
                 model=_resolve_install_value("model", args.model),
                 release_exe=args.release_exe,
                 desktop_dir=args.desktop_dir,
@@ -937,7 +956,7 @@ def _dispatch_setup_command(args, cli, parsers) -> bool:
         except (ValueError, FileNotFoundError, OSError) as exc:
             parsers["init"].error(str(exc))
     elif args.command == "status":
-        cli.status()
+        cli.status(verbose=args.verbose)
     elif args.command == "diagnose":
         cli.diagnose()
     elif args.command == "permission":
@@ -992,6 +1011,7 @@ def _dispatch_run_command(args, cli, parsers) -> bool:
             result = cli.run(
                 args.task,
                 verbose=getattr(args, "verbose", False),
+                json_output=args.json_output,
                 plugin=args.plugin,
                 action=args.action,
                 params=params,
@@ -1303,24 +1323,24 @@ def main(argv: list[str] | None = None) -> None:
     _configure_stdio_errors()
     parser, command_parsers = _build_parser()
     args = parser.parse_args(argv)
+    if args.command is None:
+        _quick_help(parser.prog)
+        return
     interactive_tui = args.command == "tui" and not bool(
         getattr(args, "dry_run", False)
     )
     # Browsing an existing log must not create a newer launch log, attach
     # to the file under inspection, or trigger retention pruning.
-    viewing_logs = args.command == "log" and args.log_command in {
-        "list", "show", "location", "follow"
-    }
+    viewing_logs = args.command == "log" and args.log_command != "write"
+    help_only = args.command == "sandbox" or any(
+        name.endswith("_command") and value is None for name, value in vars(args).items()
+    )
     log_session = None
-    if not interactive_tui and not viewing_logs:
+    if not interactive_tui and not viewing_logs and not help_only:
         surface = "WEB" if args.command == "web" else (
             "TUI" if args.command == "tui" else "CLI"
         )
-        command = (
-            "dry-run"
-            if args.command == "tui"
-            else str(args.command or "help")
-        )
+        command = "dry-run" if args.command == "tui" else args.command
         log_root = _command_root(args)
         if args.command == "init":
             args.dir = log_root
@@ -1329,6 +1349,7 @@ def main(argv: list[str] | None = None) -> None:
             command=command,
             continuous=args.command == "web",
             surface=surface,
+            verbose=getattr(args, "verbose", False),
         )
 
     from cli_entry import CLI
@@ -1336,6 +1357,11 @@ def main(argv: list[str] | None = None) -> None:
     reason = "normal"
     try:
         _dispatch_command(args, CLI(), parser, command_parsers)
+    except KeyboardInterrupt:
+        if args.command == "log" and args.log_command == "follow":
+            return
+        reason = "error"
+        raise
     except BaseException:
         reason = "error"
         raise

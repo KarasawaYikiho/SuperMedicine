@@ -11,13 +11,15 @@ Unified figure export to multiple formats at exact final size.
 from __future__ import annotations
 
 import io
-import sys
+import logging
 from typing import Any, Iterable
 
 from matplotlib import rc_context
 
 from plugins.figure._paths import ensure_parent as _ensure_parent
 
+
+logger = logging.getLogger(__name__)
 
 VECTOR_FORMATS = {"pdf", "svg", "eps"}
 RASTER_FORMATS = {"png", "tiff", "tif", "jpg", "jpeg"}
@@ -76,11 +78,7 @@ def export_figure(
         saved: list[str] = []
         for fmt in formats:
             if fmt in {"jpg", "jpeg"}:
-                print(
-                    f"[figure-export] WARNING: skipping {fmt} -- "
-                    "JPEG is lossy and unsuitable for line/text figures.",
-                    file=sys.stderr,
-                )
+                logger.warning("已跳过有损 JPEG 导出。", extra={"event": "FIGURE_EXPORT_SKIPPED"})
                 continue
             path = f"{basename}.{fmt}"
             _ensure_parent(path)
@@ -93,7 +91,7 @@ def export_figure(
                 kwargs["dpi"] = dpi
             fig.savefig(path, **kwargs)
             saved.append(path)
-            print(f"[figure-export] wrote {path}")
+            logger.info("已导出 %s 图件。", fmt.upper(), extra={"event": "FIGURE_EXPORT_SAVED"})
 
         if grayscale_preview:
             gray_path = _grayscale_from(fig, basename, dpi=dpi)
@@ -107,10 +105,7 @@ def _grayscale_from(fig, basename: str, dpi: int) -> str | None:
     try:
         from PIL import Image
     except ImportError:
-        print(
-            "[figure-export] Pillow not available; grayscale preview skipped.",
-            file=sys.stderr,
-        )
+        logger.warning("缺少 Pillow，已跳过灰度预览。", extra={"event": "FIGURE_PREVIEW_SKIPPED"})
         return None
 
     gray_path = f"{basename}_grayscale.png"
@@ -121,7 +116,7 @@ def _grayscale_from(fig, basename: str, dpi: int) -> str | None:
         buffer.seek(0)
         with Image.open(buffer) as image:
             image.convert("L").save(gray_path, dpi=(dpi, dpi))
-    print(f"[figure-export] wrote {gray_path} (grayscale preview)")
+    logger.info("已保存灰度预览。", extra={"event": "FIGURE_PREVIEW_SAVED"})
     return gray_path
 
 

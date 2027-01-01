@@ -28,25 +28,33 @@ def _configure_stdio_errors() -> None:
 
 def _log_json(value: object) -> None:
     """Log JSON output after recursively redacting secret-looking values."""
-    logger.info(json.dumps(redact_sensitive(value), ensure_ascii=False, indent=2))
+    logger.info(json.dumps(redact_sensitive(value), ensure_ascii=False, indent=2), extra={"data_output": True})
 
 
-class _RedactingFormatter(logging.Formatter):
-    """Formatter that redacts secrets before text reaches CLI streams."""
+try:
+    from core.logs.formatting import EventFormatter as _RedactingFormatter
+except ModuleNotFoundError as exc:
+    # Minimal extracted installers can run the bootstrap CLI without core.logs.
+    if exc.name not in {"core.logs", "core.logs.formatting"}:
+        raise
 
-    def format(self, record: logging.LogRecord) -> str:
-        original_msg = record.msg
-        original_args = record.args
-        try:
-            record.msg = redact_sensitive(record.getMessage())
-            record.args = ()
-            return str(redact_sensitive(super().format(record)))
-        finally:
-            record.msg = original_msg
-            record.args = original_args
+    class _RedactingFormatter(logging.Formatter):  # type: ignore[no-redef]
+        def format(self, record: logging.LogRecord) -> str:
+            body = str(redact_sensitive(record.getMessage()))
+            if getattr(record, "data_output", False):
+                return body
+            level = "WARN" if record.levelno == logging.WARNING else record.levelname
+            return "\n".join(f"[{level}]CLI_BOOTSTRAP: {line}" for line in body.splitlines())
 
-    def formatException(self, ei) -> str:  # noqa: N802 - logging API name
-        return str(redact_sensitive(super().formatException(ei)))
+
+def _console_message(record: logging.LogRecord) -> bool:
+    """Keep background diagnostics in the launch log unless requested."""
+    return (
+        record.levelno >= logging.WARNING
+        or record.name == "cli"
+        or record.name.startswith("cli.")
+        or bool(getattr(record, "data_output", False))
+    )
 
 
 def _configure_cli_logging(
@@ -55,11 +63,14 @@ def _configure_cli_logging(
     command: str = "command",
     continuous: bool = False,
     surface: str = "CLI",
+    verbose: bool = False,
 ) -> Any:
     """Configure readable launch logging while retaining CLI console output."""
 
     handler = logging.StreamHandler()
     handler.setFormatter(_RedactingFormatter("%(message)s"))
+    if surface == "CLI" and not verbose:
+        handler.addFilter(_console_message)
     handler._supermedicine_cli_console = True  # type: ignore[attr-defined]
     root = logging.getLogger()
     root.setLevel(logging.INFO)

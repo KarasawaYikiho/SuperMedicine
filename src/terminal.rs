@@ -1,6 +1,10 @@
 //! Native terminal client. Only the UI thread owns the terminal; cancellable
 //! work returns via a channel and never writes into the renderer directly.
+mod chat;
+mod theme;
 mod view;
+
+use chat::{Activity, ChatSession, Completion, Transcript};
 
 use crate::{
     app::{App, Error, Result},
@@ -33,8 +37,9 @@ use tokio::{runtime::Runtime, task::JoinHandle};
 const TOOLS: usize = 11;
 const MONITOR: usize = 12;
 const TEMPLATES: usize = 13;
+const THEME: usize = 14;
 const SCOPED_INPUTS: [usize; 6] = [2, 3, 4, 5, TOOLS, TEMPLATES];
-const PAGES: [&str; 14] = [
+const PAGES: [&str; 15] = [
     "研究概览",
     "工作区",
     "论文库",
@@ -49,35 +54,39 @@ const PAGES: [&str; 14] = [
     "内置工具",
     "运行监控",
     "复核模板",
+    "主题设置",
 ];
 const HELP: &str = concat!(
-    "Ctrl+K 打开页面搜索，输入关键词后按 Enter。\n",
-    "Tab 在导航和编辑框间移动，↑↓ 选择页面。数字 1–9 快速切换。\n",
-    "Enter 提交，Esc 取消或返回。PageUp / PageDown 滚动。\n",
-    "Ctrl+F 展开正文，Ctrl+C 退出。文献写入期间请等待完成。\n",
-    "粘贴会把换行与制表符转为空格。切换工作区时，草稿只在本次会话中保留。\n\n",
-    "按 2 返回工作区，在导航状态按 Delete，手动输入完整 ID 确认永久删除。\n",
-    "在内置工具页输入 +ID 启用工具，输入 ID 预检示例。\n",
-    "运行监控显示当前工作区的统计和状态。复核模板为只读。\n",
-    "在 Web 工作台的「实验」页填写和导出肿瘤研究记录。\n\n",
-    "文献在本机检索。问答需要可检索的文献和可用模型。\n",
-    "输入 YES 确认将本次问题和文献片段发送给远程服务。"
+    "导航\n↑↓ 或 1–9 切换页面，Ctrl+K 搜索页面，Ctrl+T 设置主题。\n",
+    "Tab 切换编辑，Enter 提交或刷新，Esc 返回，Ctrl+C 退出。\n",
+    "PageUp / PageDown 滚动，Ctrl+F 展开正文。粘贴时换行转为空格。\n\n",
+    "问答\n/context 用量与摘要    /compact 压缩历史    /new 新对话\n",
+    "/history 最近八轮     /find 关键词    Ctrl+R 调回问题\n",
+    "F2 展开或收起处理步骤。Esc 取消当前问答并保留草稿。\n",
+    "历史达到 80% 时自动生成摘要，模型不可用时在本机提取。\n\n",
+    "主题\n左右键切换模式，输入 accent 或 background 加 #RRGGBB 调色。\n",
+    "opacity 0 使用终端背景，1–100 设置混色强度。reset 恢复默认。\n",
+    "问答中可直接输入 /theme light、/theme dark 或 /theme system。\n\n",
+    "工作区与工具\n+ID 名称 新建，导航时按 Delete 并输入完整 ID 删除工作区。\n",
+    "论文库输入文件路径导入，或输入 #编号 页码 查看。\n",
+    "工具页输入 +ID 启用，输入 ID 预检。实验记录在 Web 工作台管理。"
 );
 const HINTS: [&str; PAGES.len()] = [
     "Enter 刷新概览",
-    "输入 ID 打开，+ID 名称 新建，导航时 Delete 删除当前工作区",
-    "输入文献路径导入，或 #编号 页码 查看原文",
-    "输入检索词，Enter 查看证据与页码",
-    "输入问题，Enter 提交，Esc 取消",
+    "工作区 ID 或 +ID 名称",
+    "文件路径 或 #编号 页码",
+    "检索词",
+    "输入问题",
     "标题 | 笔记内容",
     "Enter 刷新最近记录",
-    "输入提供商名称进行切换",
-    "写入一条日志。不要输入密钥",
+    "提供商名称",
+    "写入日志",
     "Enter 重新检查",
     "Esc 返回",
-    "+ID 启用，输入 ID 查看示例并预检",
+    "+ID 启用，ID 预检",
     "Enter 刷新运行监控",
-    "输入 #编号 查看本工作区模板",
+    "模板编号",
+    "Enter 自定义颜色",
 ];
 #[derive(PartialEq, Eq)]
 enum Focus {
@@ -87,8 +96,9 @@ enum Focus {
     Consent,
 }
 struct Task {
+    progress: Option<Activity>,
     handle: JoinHandle<()>,
-    result: mpsc::Receiver<Result<String>>,
+    result: mpsc::Receiver<Result<Completion>>,
     instance: Option<String>,
     page: usize,
 }
@@ -98,6 +108,7 @@ impl Drop for Task {
     }
 }
 struct Screen {
+    theme: theme::Theme,
     ws: Option<Workspace>,
     page: usize,
     focus: Focus,
@@ -105,6 +116,8 @@ struct Screen {
     // Some inputs belong to a specific workspace generation. Never persist
     // drafts or let a newly created project inherit an old project's text.
     parked: HashMap<String, [String; SCOPED_INPUTS.len()]>,
+    chats: HashMap<String, ChatSession>,
+    transcript: Transcript,
     paper_ids: Vec<String>,
     template_ids: Vec<String>,
     previous_page: usize,
@@ -120,6 +133,7 @@ struct Screen {
     pending: Option<AskOptions>,
     nav_width: u16,
     nav_first: usize,
+    nav_y: u16,
     nav_rows: usize,
     editor_y: u16,
     editor_width: u16,
@@ -127,11 +141,14 @@ struct Screen {
 impl Screen {
     fn new(ws: Option<Workspace>) -> Self {
         Self {
+            theme: theme::Theme::default(),
             ws,
             page: 0,
             focus: Focus::Nav,
             drafts: Default::default(),
             parked: HashMap::new(),
+            chats: HashMap::new(),
+            transcript: Transcript::default(),
             paper_ids: Vec::new(),
             template_ids: Vec::new(),
             previous_page: 0,
@@ -147,6 +164,7 @@ impl Screen {
             pending: None,
             nav_width: 0,
             nav_first: 0,
+            nav_y: 0,
             nav_rows: 0,
             editor_y: 0,
             editor_width: 0,
@@ -229,7 +247,8 @@ impl Screen {
     }
     fn select(&mut self, page: usize, app: &App) {
         self.cancel();
-        if self.page != 10 {
+        self.transcript = Transcript::default();
+        if !matches!(self.page, 10 | THEME) {
             self.previous_page = self.page;
         }
         self.page = page;
@@ -239,6 +258,7 @@ impl Screen {
     }
     fn switch_workspace(&mut self, workspace: Workspace) {
         self.cancel();
+        self.transcript = Transcript::default();
         self.drafts[1].clear();
         self.paper_ids.clear();
         self.template_ids.clear();
@@ -271,9 +291,16 @@ impl Screen {
         Ok((lib, current))
     }
     fn editable(&self) -> bool {
-        matches!(self.page, 1 | 7 | 8) || (SCOPED_INPUTS.contains(&self.page) && self.ws.is_some())
+        matches!(self.page, 1 | 7 | 8 | THEME)
+            || (SCOPED_INPUTS.contains(&self.page) && self.ws.is_some())
     }
     fn summary(&mut self, app: &App) -> Result<String> {
+        if self.page == THEME {
+            return Ok(self.theme.describe());
+        }
+        if self.page == 10 {
+            return Ok(HELP.into());
+        }
         let lib = &app.library;
         let model = app.research.status();
         let mut lines = Vec::new();
@@ -314,7 +341,7 @@ impl Screen {
                         }
                     }
                 };
-                lines.push(format!("{next}按 ? 查看快捷键。"));
+                lines.push(next.to_owned());
             }
             1 => {
                 let workspaces = lib.workspaces()?;
@@ -325,10 +352,7 @@ impl Screen {
                     {
                         return Err(crate::library::LibraryError::StaleWorkspace.into());
                     }
-                    lines.push(format!(
-                        "已选择 {}   ·   导航时按 Delete 删除当前工作区\n",
-                        current.id
-                    ));
+                    lines.push(format!("已选择 {}\n", current.id));
                 }
                 for w in workspaces {
                     lines.push(format!(
@@ -337,7 +361,7 @@ impl Screen {
                     ));
                 }
                 if lines.is_empty() {
-                    lines.push("按 Enter 进入编辑框，输入 +demo 文献回顾 创建工作区。".into());
+                    lines.push("新建示例    +demo 文献回顾".into());
                 }
             }
             2..=6 | TOOLS | MONITOR | TEMPLATES => {
@@ -361,7 +385,7 @@ impl Screen {
                         }
                     }
                     3 => lines.push(format!("当前工作区共 {} 篇文献。", w.paper_count)),
-                    4 => lines.push("问答使用当前工作区的文献。缺少证据时停止生成。".into()),
+                    4 => return Ok(self.chat_body()),
                     5 => {
                         for n in scoped.notes(&w.id, true)? {
                             lines.push(format!(
@@ -428,13 +452,15 @@ impl Screen {
                         }
                     ));
                 }
-                lines.push("\n可以在桌面设置或 llm add 命令中配置模型。".into());
+                if lines.is_empty() {
+                    lines.push("请在桌面设置或通过 llm add 配置模型。".into());
+                }
             }
             8 => lines.push(lib.logs()?),
             9 => {
                 app.diagnostics()?;
                 lines.push(format!(
-                    "文献库    正常\n运行记录    正常\n模型配置    {}\n\n此次检查未发送网络请求。",
+                    "文献库    正常\n运行记录    正常\n模型配置    {}",
                     if model.key_locked {
                         "密钥不可用，请在桌面设置中重新输入或清除"
                     } else if model.configured {
@@ -444,7 +470,7 @@ impl Screen {
                     }
                 ));
             }
-            _ => lines.push(HELP.into()),
+            _ => return Err(Error::Missing),
         }
         Ok(if lines.is_empty() {
             "暂无记录".into()
@@ -457,11 +483,20 @@ impl Screen {
         rt: &Runtime,
         work: impl std::future::Future<Output = Result<String>> + Send + 'static,
     ) {
+        self.start_task(rt, None, async move { work.await.map(Completion::Page) });
+    }
+    fn start_task(
+        &mut self,
+        rt: &Runtime,
+        progress: Option<Activity>,
+        work: impl std::future::Future<Output = Result<Completion>> + Send + 'static,
+    ) {
         let (tx, result) = mpsc::channel();
         let handle = rt.spawn(async move {
             let _ = tx.send(work.await);
         });
         self.task = Some(Task {
+            progress,
             handle,
             result,
             instance: self.ws.as_ref().map(|w| w.instance_id.clone()),
@@ -470,10 +505,18 @@ impl Screen {
         self.notice = "正在处理…".into();
     }
     fn poll(&mut self, app: &App) {
-        let Some(task) = &self.task else { return };
+        let Some(task) = &mut self.task else { return };
         let result = match task.result.try_recv() {
             Ok(value) => value,
-            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Empty) => {
+                if let Some(activity) = &mut task.progress
+                    && let Some(w) = &self.ws
+                    && task.instance.as_ref() == Some(&w.instance_id)
+                {
+                    self.notice = activity.status();
+                }
+                return;
+            }
             Err(_) => Err(Error::Internal),
         };
         let same_view = task.page == self.page
@@ -481,6 +524,11 @@ impl Screen {
                 .ws
                 .as_ref()
                 .is_some_and(|ws| task.instance.as_ref() == Some(&ws.instance_id));
+        let steps = task
+            .progress
+            .take()
+            .map(Activity::finish)
+            .unwrap_or_default();
         self.task = None;
         if !same_view {
             // A retired result has no authority to clear a newer draft or view.
@@ -492,8 +540,11 @@ impl Screen {
             return;
         }
         match result {
-            Ok(body) => {
-                self.body = body;
+            Ok(completed) => {
+                self.body = match completed {
+                    Completion::Page(body) => body,
+                    Completion::Chat { context, turn } => self.commit_chat(context, turn, steps),
+                };
                 self.scroll = 0;
                 self.drafts[self.page].clear();
                 self.cursor = 0;
@@ -501,8 +552,13 @@ impl Screen {
             }
             Err(error) => {
                 self.quit_after_import = false;
+                self.transcript = Transcript::default();
                 self.body = error.to_string();
-                self.notice = "操作未完成，输入已保留。".into();
+                self.notice = match error.code() {
+                    "context_expired" => "输入 /new 开始新对话。".into(),
+                    "context_full" => "输入 /compact 压缩上下文，或输入 /new 重置。".into(),
+                    _ => "操作未完成，输入已保留。".into(),
+                };
             }
         }
     }
@@ -516,8 +572,10 @@ impl Screen {
     fn retire_workspace(&mut self) {
         if let Some(workspace) = self.ws.take() {
             self.parked.remove(&workspace.instance_id);
+            self.chats.remove(&workspace.instance_id);
         }
         self.body.clear();
+        self.transcript = Transcript::default();
         self.paper_ids.clear();
         self.template_ids.clear();
         for i in SCOPED_INPUTS {
@@ -594,6 +652,23 @@ impl Screen {
         }
         if self.focus == Focus::Consent && self.page == 1 {
             return self.confirm_workspace_deletion(app);
+        }
+        if self.focus == Focus::Editor
+            && (self.page == THEME
+                || (self.page == 4 && (value == "/theme" || value.starts_with("/theme "))))
+        {
+            let command = value.strip_prefix("/theme ").unwrap_or(&value).trim();
+            if !matches!(command, "" | "/theme") {
+                self.update_theme(app, command)?;
+            }
+            self.drafts[self.page].clear();
+            self.cursor = 0;
+            if self.page == 4 && command == "/theme" {
+                self.select(THEME, app);
+            } else if self.page == THEME {
+                self.focus(Focus::Nav);
+            }
+            return Ok(());
         }
         if value.is_empty() {
             self.body = self.summary(app)?;
@@ -692,56 +767,7 @@ impl Screen {
                     }
                     4 => {
                         lib.workspace(&id)?;
-                        let options = if self.focus == Focus::Consent {
-                            if self.query != "YES" {
-                                return Err(Error::Invalid(
-                                    "请输入 YES 确认本次发送，或按 Esc 取消。",
-                                ));
-                            }
-                            self.pending.take().ok_or(Error::Forbidden)?
-                        } else {
-                            let model = app.research.status();
-                            if model.key_locked {
-                                return Err(Error::Invalid(
-                                    "密钥不可用，请在桌面设置中重新输入或清除。",
-                                ));
-                            }
-                            let options = AskOptions {
-                                allow_remote: model.remote,
-                                multi_agent: app.library.multi_agent()?,
-                                resume: false,
-                                expected_revision: Some(model.revision),
-                            };
-                            if model.remote {
-                                self.body = format!(
-                                    "本次将发送问题和检索片段\n\n{}  ·  {}\n{}\n\n请核实数据授权，输入 YES 同意，Esc 取消。",
-                                    model.provider, model.model, model.base_url
-                                );
-                                self.pending = Some(options);
-                                self.focus(Focus::Consent);
-                                return Ok(());
-                            }
-                            options
-                        };
-                        self.focus(Focus::Editor);
-                        self.body = "正在检索并核对证据。按 Esc 停止等待。".into();
-                        let app = app.clone();
-                        self.start(rt, async move {
-                            let answer = app.ask(&id, &w.instance_id, &value, options).await?;
-                            let mut text = answer.text;
-                            for n in answer.citations {
-                                let item = answer
-                                    .sources
-                                    .get(n.checked_sub(1).ok_or(Error::Internal)?)
-                                    .ok_or(Error::Internal)?;
-                                text.push_str(&format!(
-                                    "\n\n[{n}] {}   ·   第 {} 页\n{}",
-                                    item.title, item.page, item.text
-                                ));
-                            }
-                            Ok(text)
-                        });
-                        return Ok(());
+                        return self.submit_chat(app, rt, &id, &w.instance_id, value);
                     }
                     _ => {
                         let (title, summary) = value
@@ -802,9 +828,19 @@ impl Screen {
         Ok(())
     }
 
+    fn update_theme(&mut self, app: &App, command: &str) -> Result<()> {
+        self.theme = theme::Theme::apply(&app.library, command)?;
+        self.notice = format!("主题已保存 · {}", self.theme.label());
+        if self.page == THEME {
+            self.body = self.theme.describe();
+            self.scroll = 0;
+        }
+        Ok(())
+    }
+
     fn key(&mut self, k: KeyEvent, app: &App, rt: &Runtime) -> Result<bool> {
         if k.kind == KeyEventKind::Release
-            || (k.kind == KeyEventKind::Repeat && k.code == Key::Enter)
+            || (k.kind == KeyEventKind::Repeat && matches!(k.code, Key::Enter | Key::F(2)))
         {
             return Ok(false);
         }
@@ -824,7 +860,12 @@ impl Screen {
                     // A blocking search may still hold the library mutex. Do not
                     // immediately try to acquire it on the event-loop thread.
                     self.cancel();
-                    self.body = "已停止等待，输入内容仍在编辑框。".into();
+                    if self.page == 4 {
+                        self.body = self.chat_body();
+                        self.notice = "已取消，输入内容仍在编辑框。".into();
+                    } else {
+                        self.body = "已停止等待，输入内容仍在编辑框。".into();
+                    }
                     self.scroll = 0;
                 } else if self.focus == Focus::Palette {
                     self.cancel();
@@ -833,7 +874,7 @@ impl Screen {
                         self.body.clear();
                     }
                     self.cancel();
-                } else if self.page == 10 {
+                } else if self.page == 10 || (self.page == THEME && nav) {
                     self.select(self.previous_page, app);
                 } else {
                     self.cancel();
@@ -844,7 +885,40 @@ impl Screen {
             Key::PageDown => self.scroll = self.scroll.saturating_add(8).min(self.max_scroll),
             Key::PageUp => self.scroll = self.scroll.saturating_sub(8),
             Key::Char('f') if ctrl => self.wide = !self.wide,
+            Key::F(2) if self.stage_title().is_some() => {
+                if self.task.is_none() {
+                    self.scoped(app)?;
+                }
+                self.toggle_steps();
+            }
             _ if self.task.is_some() => (),
+            Key::F(1) if matches!(self.focus, Focus::Nav | Focus::Editor) => {
+                self.select(
+                    if self.page == 10 {
+                        self.previous_page
+                    } else {
+                        10
+                    },
+                    app,
+                );
+            }
+            Key::Char('t') if ctrl && matches!(self.focus, Focus::Nav | Focus::Editor) => {
+                self.select(
+                    if self.page == THEME {
+                        self.previous_page
+                    } else {
+                        THEME
+                    },
+                    app,
+                );
+            }
+            Key::Left | Key::Right if nav && self.page == THEME => {
+                self.update_theme(app, self.theme.step(k.code == Key::Right))?;
+            }
+            Key::Char('r') if ctrl && self.page == 4 && self.focus == Focus::Editor => {
+                self.scoped(app)?;
+                self.recall_question();
+            }
             Key::Char('k') if ctrl && self.focus != Focus::Consent => {
                 self.notice.clear();
                 self.focus(Focus::Palette);
@@ -890,10 +964,10 @@ impl Screen {
                     if self.task.is_none() && self.focus != Focus::Consent =>
                 {
                     if m.column < self.nav_width
-                        && m.row >= 3
-                        && usize::from(m.row - 3) < self.nav_rows
+                        && m.row >= self.nav_y
+                        && usize::from(m.row - self.nav_y) < self.nav_rows
                     {
-                        self.select(self.nav_first + usize::from(m.row - 3), app);
+                        self.select(self.nav_first + usize::from(m.row - self.nav_y), app);
                     } else if self.editable()
                         && m.row == self.editor_y
                         && (1..=self.editor_width).contains(&m.column)
@@ -920,10 +994,7 @@ fn tool_list(lib: &Library, ws: &str) -> Result<String> {
     let enabled = tools::list(lib, ws, Some("rust"))?;
     let current = enabled["rust"].as_array().ok_or(Error::Internal)?;
     let catalog = tools::scan(Some("rust"))?;
-    let mut lines = vec![format!(
-        "当前工作区已启用 {} 项。输入工具 ID 查看示例并预检。",
-        current.len()
-    )];
+    let mut lines = vec![format!("已启用 {} 项", current.len())];
     for item in current {
         lines.push(format!(
             "  {}   {}",
@@ -931,7 +1002,7 @@ fn tool_list(lib: &Library, ws: &str) -> Result<String> {
             field(item, "name")?
         ));
     }
-    lines.push("\n可用工具    输入 +ID 启用，例如 +stats.descriptive".into());
+    lines.push("\n可用工具".into());
     for item in catalog["rust"].as_array().ok_or(Error::Internal)? {
         if !current.iter().any(|selected| selected["id"] == item["id"]) {
             lines.push(format!(
@@ -1116,6 +1187,7 @@ pub fn run(app: App, workspace: Option<&str>, rt: &Runtime) -> Result<()> {
         return Err(Error::Invalid("请从交互终端启动。"));
     }
     let mut state = Screen::new(workspace.map(|w| app.library.workspace(w)).transpose()?);
+    state.theme = theme::Theme::load(&app.library)?;
     state.select(0, &app);
     let fail = |_: io::Error| Error::Invalid("终端不可用，请检查输入输出设备。");
     enable_raw_mode().map_err(fail)?;
@@ -1174,6 +1246,78 @@ mod tests {
             modifiers: Mod::NONE,
             kind: MouseEventKind::Down(MouseButton::Left),
         })
+    }
+
+    #[test]
+    fn theme_and_help_are_local_and_preserve_pending_questions_and_consent() {
+        let root = tempfile::tempdir().unwrap();
+        let app = App::isolated(root.path()).unwrap();
+        let rt = Runtime::new().unwrap();
+        let workspace = app.library.create_workspace("theme", None).unwrap();
+        let mut s = Screen::new(Some(workspace.clone()));
+        s.select(4, &app);
+        draw(&mut s, 80, 24);
+        s.focus(Focus::Editor);
+        s.insert("draft");
+        let settings = Event::Key(KeyEvent::new(Key::Char('t'), Mod::CONTROL));
+        s.event(settings.clone(), &app, &rt).unwrap();
+        assert_eq!(s.page, THEME);
+        s.event(key(Key::Right), &app, &rt).unwrap();
+        assert_eq!(s.theme.label(), "浅色");
+        s.event(key(Key::Left), &app, &rt).unwrap();
+        assert_eq!(s.theme.label(), "深色");
+        s.event(key(Key::Enter), &app, &rt).unwrap();
+        s.event(Event::Paste("accent #56A3FF".into()), &app, &rt)
+            .unwrap();
+        s.event(key(Key::Enter), &app, &rt).unwrap();
+        assert!(s.body.contains("#56A3FF") && s.focus == Focus::Nav);
+        s.event(key(Key::Esc), &app, &rt).unwrap();
+        assert_eq!(s.page, 4);
+        assert_eq!(s.text(), "draft");
+        assert!(!s.chat_body().contains("/compact"));
+        s.event(key(Key::F(1)), &app, &rt).unwrap();
+        assert!(s.body.contains("/compact") && s.body.contains("Ctrl+T"));
+        s.event(key(Key::Esc), &app, &rt).unwrap();
+        s.drafts[4].clear();
+        s.focus(Focus::Editor);
+        s.insert("/theme light");
+        s.event(key(Key::Enter), &app, &rt).unwrap();
+        assert_eq!(s.theme.label(), "浅色");
+        assert_eq!(s.text(), "");
+        s.insert("/theme typo");
+        assert!(s.event(key(Key::Enter), &app, &rt).is_err());
+        assert_eq!(s.text(), "/theme typo");
+        assert!(s.task.is_none());
+        assert!(
+            app.research
+                .runs(&workspace.instance_id, 10)
+                .unwrap()
+                .is_empty()
+        );
+        s.focus(Focus::Consent);
+        s.event(settings, &app, &rt).unwrap();
+        s.event(key(Key::F(1)), &app, &rt).unwrap();
+        assert!(s.focus == Focus::Consent && s.page == 4);
+    }
+
+    #[test]
+    fn compact_layout_tracks_mouse_rows_with_and_without_context_meter() {
+        let root = tempfile::tempdir().unwrap();
+        let app = App::isolated(root.path()).unwrap();
+        let rt = Runtime::new().unwrap();
+        let ws = app.library.create_workspace("a", None).unwrap();
+        let mut screen = Screen::new(Some(ws));
+        screen.select(0, &app);
+        draw(&mut screen, 90, 28);
+        screen.event(click(1, 5), &app, &rt).unwrap();
+        assert_eq!(screen.page, 4);
+        draw(&mut screen, 90, 28);
+        screen.event(click(1, 16), &app, &rt).unwrap();
+        assert_eq!(screen.page, THEME);
+        for (width, height) in [(38, 12), (74, 16), (120, 36)] {
+            draw(&mut screen, width, height);
+            assert!(screen.editor_y < height);
+        }
     }
 
     #[test]
@@ -1343,6 +1487,7 @@ mod tests {
 
         let (tx, result) = mpsc::channel();
         s.task = Some(Task {
+            progress: None,
             result,
             page: 4,
             instance: Some(a.instance_id),
@@ -1350,7 +1495,7 @@ mod tests {
         });
         app.library.delete_workspace("a", "a").unwrap();
         app.library.create_workspace("a", None).unwrap();
-        tx.send(Ok("old answer".into())).unwrap();
+        tx.send(Ok(Completion::Page("old answer".into()))).unwrap();
         s.poll(&app);
         assert!(s.ws.is_none() && s.body.is_empty() && s.text().is_empty());
     }

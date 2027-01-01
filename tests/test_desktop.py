@@ -244,3 +244,45 @@ def test_backend_shutdown_failure_is_not_a_successful_self_test(monkeypatch):
     result = desktop.desktop_self_test()
     assert result["ok"] is False
     assert "backend did not stop" in result["error"]
+
+
+def test_appearance_is_local_to_the_desktop_and_survives_port_changes(tmp_path):
+    from fastapi.testclient import TestClient
+    from core.runtime_paths import RuntimePaths
+    from core.web.desktop import DesktopServer
+    from core.web.server import create_app
+
+    paths = RuntimePaths.resolve(project_root=tmp_path, environ={})
+    path = "/api/v1/settings/appearance"
+    data = {"mode": "system", "accent": "#3f10EE", "background": "", "opacity": 0,
+            "image": "data:image/jpeg;base64,/9j/2Q==", "glass": True, "motion": False, "fold": True}
+    headers = {"X-SuperMedicine": "1"}
+    with TestClient(create_app(paths=paths)) as client:
+        assert "data-desktop=" not in client.get("/").text
+        assert client.get(path, headers=headers).status_code == 404
+    for first in (True, False):
+        server = DesktopServer(create_app(paths=paths))
+        try:
+            with TestClient(server.app, base_url=server.url) as client:
+                assert 'data-desktop="true"' in client.get("/").text
+                assert client.get(path).status_code == 403
+                client.headers.update(headers)
+                assert client.post(path, json=data, headers={"Origin": "https://example.invalid"}).status_code == 403
+                assert client.get(path, headers={"Host": "other.invalid"}).status_code == 403
+                if first:
+                    assert client.get(path).json() == {}
+                    assert client.post(path, json=data).status_code == 200
+                assert client.get(path).json() == data
+                for key, value in (("mode", "invalid"), ("image", "file:///test"), ("opacity", True),
+                                   ("opacity", -1), ("image", "data:image/jpeg;base64,ZmFrZQ=="),
+                                   ("unknown", "test"), ("glass", 1), ("motion", "true"), ("accent", "url(test)")):
+                    assert client.post(path, json={**data, key: value}).status_code == 422
+                assert client.post(path, json={**data, "image": "A" * 1_501_024}).status_code == 413
+                if not first:
+                    later = {**data, "opacity": 100}
+                    assert client.post(path, json={k: v for k, v in later.items() if k != "image"}).is_success
+                    assert client.get(path).json() == later
+                    assert client.post(path, json={**later, "image": ""}).is_success
+                    assert client.get(path).json()["image"] == ""
+        finally:
+            server.stop()

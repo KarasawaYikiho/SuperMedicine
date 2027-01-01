@@ -72,7 +72,7 @@ def launch_tui(
             raise OpenTUIRuntimeError(f"OpenTUI 异常退出（退出码 {return_code}），请检查运行环境。")
     except OpenTUIRuntimeError as exc:
         reason = "error"
-        logger.error("OpenTUI launch failed for %s: %s", root, exc)
+        logger.error("%s", exc, extra={"event": "TUI_RUNTIME_FAILED"})
         return TUIStatus(
             title=status.title,
             message=str(exc),

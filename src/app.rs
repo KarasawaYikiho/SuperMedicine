@@ -1,12 +1,15 @@
 //! The application owns retrieval and binds the user's consent to a model and
 //! workspace snapshot. UI clients never supply evidence or storage locations.
+mod conversation;
 mod reader;
 use crate::{
     library::{Library, LibraryError},
     research::{Answer, AskOptions, Evidence, Research, ResearchError},
 };
+pub use conversation::{Context, Conversation};
 pub(crate) use reader::{PaperQuestion, ReaderTurn};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 use thiserror::Error;
@@ -22,6 +25,12 @@ pub enum Error {
     Invalid(&'static str),
     #[error("本篇对话上下文已失效，请清空对话后重试。")]
     ReaderHistoryExpired,
+    #[error("对话上下文已过期或所属工作区、文献、模型已更改，请开启新对话。")]
+    ContextExpired,
+    #[error("对话上下文已满，请压缩历史、增加预算或开启新对话。")]
+    ContextFull,
+    #[error("尚无可压缩的问答。")]
+    ContextEmpty,
     #[error("该资源不存在，请刷新后重试。")]
     Missing,
     #[error("在线文献服务不可用或返回记录异常，请核对来源后重试。")]
@@ -40,6 +49,9 @@ impl Error {
             Self::Research(e) => e.code(),
             Self::Invalid(_) => "invalid_input",
             Self::ReaderHistoryExpired => "reader_history_expired",
+            Self::ContextExpired => "context_expired",
+            Self::ContextFull => "context_full",
+            Self::ContextEmpty => "context_empty",
             Self::Missing => "not_found",
             Self::Online => "literature_unavailable",
             Self::Forbidden => "forbidden",
@@ -105,6 +117,7 @@ pub struct App {
     pub research: Research,
     jobs: Arc<Semaphore>,
     reader_history: reader::History,
+    conversations: conversation::Store,
 }
 
 impl App {
@@ -128,6 +141,7 @@ impl App {
             research,
             jobs: Arc::new(Semaphore::new(4)),
             reader_history: reader::History::default(),
+            conversations: conversation::Store::default(),
         })
     }
     /// Share one limit across parsing, numerical work, rendering and retrieval.
@@ -199,16 +213,27 @@ impl App {
         question: &str,
         options: AskOptions,
     ) -> Result<Answer> {
+        let sources = self.workspace_sources(ws, instance, question, None).await?;
+        self.answer_from_sources(ws, instance, question.trim(), options, &sources, None)
+            .await
+    }
+
+    async fn workspace_sources(
+        &self,
+        ws: &str,
+        instance: &str,
+        question: &str,
+        topic: Option<(&str, &BTreeSet<String>)>,
+    ) -> Result<Vec<crate::library::Evidence>> {
         let library = self.library.for_workspace(ws, instance);
         let key = ws.to_owned();
-        let q = question.trim().to_owned();
-        if q.is_empty() || q.chars().count() > 4000 {
+        let question = question.trim();
+        if question.is_empty() || question.chars().count() > 4000 {
             return Err(Error::Invalid("请填写 1 到 4000 字的问题。"));
         }
-        let sources = self
-            .blocking(move || Ok(library.search(&key, &q, 6)?))
-            .await?;
-        self.answer_from_sources(ws, instance, question.trim(), options, &sources)
+        let query = topic.map_or(question, |(q, _)| q).to_owned();
+        let papers = topic.map(|(_, ids)| ids.clone());
+        self.blocking(move || Ok(library.search_within(&key, &query, 6, papers.as_ref())?))
             .await
     }
 
@@ -219,6 +244,7 @@ impl App {
         question: &str,
         options: AskOptions,
         sources: &[crate::library::Evidence],
+        conversation: Option<&conversation::Session>,
     ) -> Result<Answer> {
         let evidence: Vec<_> = sources
             .iter()
@@ -230,11 +256,31 @@ impl App {
             })
             .collect();
         let scoped = self.library.for_workspace(ws, instance);
-        let current = || scoped.sources_current(ws, sources);
+        let current = || {
+            scoped.sources_current(ws, sources)
+                && conversation.is_none_or(|session| session.current(self))
+        };
+        let prior = conversation.and_then(conversation::Session::prior);
+        let prompt = crate::research::Prompt {
+            question,
+            prior: prior.as_ref(),
+        };
         let answer = self
             .research
-            .ask_checked(instance, question, &evidence, options, &current)
+            .ask_contextual(instance, prompt, &evidence, options, &current)
             .await?;
+        if conversation.is_none() {
+            Self::record_answer(&scoped, ws, sources, &answer)?;
+        }
+        Ok(answer)
+    }
+
+    fn record_answer(
+        scoped: &Library,
+        ws: &str,
+        sources: &[crate::library::Evidence],
+        answer: &Answer,
+    ) -> Result<()> {
         // Record the outcome, not the question, excerpts, answer or credentials.
         let summary = format!(
             "{} 条引用 · {} 个步骤 · 需人工复核",
@@ -242,7 +288,7 @@ impl App {
             answer.roles.len()
         );
         scoped.record_answer(ws, &answer.run_id, sources, &summary)?;
-        Ok(answer)
+        Ok(())
     }
 }
 

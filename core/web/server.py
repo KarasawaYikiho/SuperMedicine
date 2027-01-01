@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import sys
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -67,7 +68,7 @@ def _install_web_security(app: Any, auth_token: str | None) -> None:
             request.method,
             request.url.path,
             response.status_code,
-            extra={"surface": "WEB"},
+            extra={"surface": "WEB", "event": "WEB_REQUEST_COMPLETED"},
         )
         response.headers.setdefault("X-Request-ID", request_id)
         return response
@@ -146,24 +147,35 @@ def create_app(*, auth_token: str | None = None, shutdown_callback: Any = None, 
 def start_server(host: str = "127.0.0.1", port: int = 8000, *, reload: bool = False, auth_token_file: str | Path | None = None) -> None:
     _ensure_fastapi()
     import uvicorn
-    from core.web.security import load_remote_auth_token
+    from core.web.security import is_loopback_host, load_remote_auth_token
     auth_token = load_remote_auth_token(host, auth_token_file)
     if auth_token is not None and reload:
         raise ValueError("--reload cannot be combined with authenticated Web startup")
-    logger.info("Starting SuperMedicine Web server on %s:%s", host, port)
+    if not logger.hasHandlers():
+        from core.logs.formatting import configure_console
+        configure_console()
+    # Keep the application formatter and avoid a second log containing query strings.
+    logger.info("Starting SuperMedicine Web server on %s:%s", host, port, extra={"event": "WEB_SERVER_STARTED"})
+    loop = "asyncio:SelectorEventLoop" if sys.platform == "win32" and is_loopback_host(host) else "auto"
     if reload:
-        uvicorn.run("core.web.server:create_app", host=host, port=port, reload=True, factory=True)
+        uvicorn.run(
+            "core.web.server:create_server_app", host=host, port=port, reload=True,
+            factory=True, log_config=None, access_log=False, loop=loop,
+        )
         return
     server_holder: dict[str, Any] = {}
     def request_shutdown() -> None:
         server_holder["server"].should_exit = True
     app = create_app(auth_token=auth_token, shutdown_callback=request_shutdown)
-    server = uvicorn.Server(uvicorn.Config(app, host=host, port=port))
+    server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_config=None, access_log=False, loop=loop))
     server_holder["server"] = server
     server.run()
 
 
 def create_server_app():
+    if not logger.hasHandlers():
+        from core.logs.formatting import configure_console
+        configure_console()
     return create_app()
 
 

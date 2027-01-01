@@ -114,6 +114,8 @@ def test_standalone_targets_include_web_and_only_declared_figure_references(monk
             "index.html", "app.js", "style.css",
             "records.js", "records.css", "record-templates.json",
             "reader.js", "reader.css",
+            "appearance.js",
+            "context.js", "context.css",
         )
     }
     targets = []
@@ -154,7 +156,10 @@ def test_missing_runtime_file_stops_before_dependency_install_or_build(tmp_path,
         "core/web/frontend/app.js",
         "core/web/frontend/records.js",
         "core/web/frontend/reader.js",
+        "core/web/frontend/appearance.js",
+        "core/web/frontend/context.js",
         "core/web/frontend/reader.css",
+        "core/web/frontend/context.css",
         "core/web/frontend/records.css",
         "core/web/frontend/record-templates.json",
     ):

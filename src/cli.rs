@@ -2,7 +2,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
-    io::{self, Read, Write},
+    io::{self, IsTerminal, Read, Write},
     path::PathBuf,
 };
 use supermedicine::{
@@ -12,21 +12,30 @@ use supermedicine::{
     journal::{self, NoteEdit, Scope},
     library::{Library, Metadata},
     online,
-    research::ProviderEdit,
+    research::{Answer, ProviderEdit},
     terminal, tools, web,
 };
+
+fn help_color() -> clap::ColorChoice {
+    if std::env::var_os("NO_COLOR").is_some() || std::env::var("TERM").as_deref() == Ok("dumb") {
+        clap::ColorChoice::Never
+    } else {
+        clap::ColorChoice::Auto
+    }
+}
 
 #[derive(Parser)]
 #[command(
     name = "supermedicine",
     version,
-    about = "SuperMedicine · 本地文献、证据复核与探索性统计"
+    color = help_color(),
+    about = "SuperMedicine · 文献、证据复核与统计"
 )]
 struct Cli {
-    /// 原生数据库目录。默认使用当前用户的 SuperMedicine 数据目录。
+    /// 原生数据库目录
     #[arg(long, global = true, env = "SM_DATA_DIR")]
     data_dir: Option<PathBuf>,
-    /// 操作目标。不会隐式复用其他窗口选择的工作区。
+    /// 目标工作区 ID
     #[arg(long, short = 'w', global = true)]
     workspace: Option<String>,
     #[command(subcommand)]
@@ -41,7 +50,11 @@ enum Command {
         third_party: bool,
     },
     /// 查看版本、工作区及模型状态
-    Status,
+    Status {
+        /// 输出完整 JSON。重定向或管道默认使用此格式
+        #[arg(short, long, visible_alias = "json")]
+        verbose: bool,
+    },
     /// 检查本地资源和配置，不调用模型
     Diagnose,
     /// 用独立临时数据检查内置文献库、工具和审计服务
@@ -78,6 +91,9 @@ enum Command {
     #[command(alias = "ask")]
     Run {
         task: String,
+        /// 输出完整回答、来源、用量和复核信息。重定向或管道默认使用此格式
+        #[arg(long)]
+        json: bool,
         /// 允许本次将问题和证据发送给当前远程模型
         #[arg(long)]
         allow_remote: bool,
@@ -410,6 +426,61 @@ fn print_data(data: impl Serialize) -> Result<()> {
     serde_json::to_writer_pretty(&mut out, &data).map_err(|_| Error::Internal)?;
     writeln!(out).map_err(|_| Error::Internal)
 }
+
+fn status_summary(status: &Value, terminal: bool, verbose: bool) -> Option<String> {
+    if !terminal || verbose {
+        return None;
+    }
+    let health = |name: &str| {
+        if status["required_runtime"][name]["healthy"] == true {
+            "OK"
+        } else {
+            "FAIL"
+        }
+    };
+    let model = if status["model"]["configured"] == true {
+        "已配置"
+    } else {
+        "未配置"
+    };
+    Some(format!(
+        "[INFO]CLI_RUNTIME_STATUS: SuperMedicine {} · 工作区 {} · 论文 {} · 模型 {model} · Harness {} · RAG {}",
+        env!("CARGO_PKG_VERSION"),
+        status["workspace_count"],
+        status["paper_count"],
+        health("harness"),
+        health("rag"),
+    ))
+}
+
+fn answer_summary(answer: &Answer) -> String {
+    let clean = |text: &str| -> String {
+        text.chars()
+            .filter(|&c| {
+                c == '\n'
+                    || c == '\t'
+                    || !c.is_control()
+                        && !matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            })
+            .collect()
+    };
+    let mut lines = vec![clean(&answer.text)];
+    for (i, source) in answer.sources.iter().enumerate() {
+        let n = i + 1;
+        if answer.citations.contains(&n) {
+            let title = clean(&source.title)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            lines.push(format!("[{n}] {title} · 第 {} 页", source.page));
+        }
+    }
+    if answer.requires_human_review || !answer.claim_support_checked {
+        lines.push("引用待核实。".into());
+    }
+    lines.join("\n")
+}
+
 fn print_outcome(result: Value) -> Result<()> {
     let rejected = matches!(
         result["status"].as_str(),
@@ -448,8 +519,29 @@ fn root(path: Option<PathBuf>) -> Result<PathBuf> {
     .ok_or(Error::Invalid("请设置 --data-dir。"))
 }
 
+fn argument_error(kind: clap::error::ErrorKind) -> String {
+    use clap::error::ErrorKind;
+    // Clap's full diagnostic can echo an entire private question or key.
+    let reason = match kind {
+        ErrorKind::InvalidSubcommand => "无法识别子命令",
+        ErrorKind::MissingRequiredArgument
+        | ErrorKind::MissingSubcommand
+        | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand => "缺少必填参数或子命令",
+        ErrorKind::ArgumentConflict => "指定的参数不能一起使用",
+        ErrorKind::UnknownArgument => "无法识别参数",
+        _ => "参数值或格式有误",
+    };
+    format!("[ERROR]CLI_ARGUMENT_PARSE_FAILED: {reason}，请使用 supermedicine --help 查看用法。")
+}
+
 pub fn run() -> Result<()> {
-    let cli = Cli::parse();
+    let cli = Cli::try_parse().unwrap_or_else(|error| {
+        if !error.use_stderr() {
+            error.exit();
+        }
+        eprintln!("{}", argument_error(error.kind()));
+        std::process::exit(error.exit_code());
+    });
     // Pure conversions, preview and removal must not initialize a database.
     let command = match cli.command.unwrap_or(Command::Desktop) {
         Command::License { third_party } => {
@@ -494,7 +586,14 @@ pub fn run() -> Result<()> {
     let ws = cli.workspace.as_deref();
     let library = &app.library;
     match command {
-        Command::Status => print_data(app.status()?),
+        Command::Status { verbose } => {
+            let status = app.status()?;
+            if let Some(line) = status_summary(&status, io::stdout().is_terminal(), verbose) {
+                writeln!(io::stdout().lock(), "{line}").map_err(|_| Error::Internal)
+            } else {
+                print_data(status)
+            }
+        }
         Command::Diagnose => print_data(app.diagnostics()?),
         Command::Init => {
             library.health()?;
@@ -518,7 +617,7 @@ pub fn run() -> Result<()> {
         } => rt.block_on(async move {
             let tcp = web::listen(port).await?;
             eprintln!(
-                "http://{}  ·  Ctrl+C 退出",
+                "[INFO]WEB_SERVER_STARTED: http://{}  ·  Ctrl+C 退出",
                 tcp.local_addr().map_err(|_| Error::Internal)?
             );
             web::serve_with_control(app, tcp, allow_shutdown, async {
@@ -547,6 +646,7 @@ pub fn run() -> Result<()> {
         Command::Paper(cmd) => rt.block_on(papers(&app, ws, cmd)),
         Command::Run {
             task,
+            json,
             allow_remote,
             agents,
             resume,
@@ -558,7 +658,13 @@ pub fn run() -> Result<()> {
                 None => library.multi_agent()?,
             };
             let options = source_options(&app.research, multi, resume, allow_remote);
-            print_data(rt.block_on(app.ask(&current.id, &current.instance_id, &task, options))?)
+            let answer = rt.block_on(app.ask(&current.id, &current.instance_id, &task, options))?;
+            if json || !io::stdout().is_terminal() {
+                print_data(answer)
+            } else {
+                writeln!(io::stdout().lock(), "{}", answer_summary(&answer))
+                    .map_err(|_| Error::Internal)
+            }
         }
         Command::History { runs, monitor } => {
             let w = library.workspace(required(ws)?)?;
@@ -856,10 +962,82 @@ async fn papers(app: &App, ws: Option<&str>, cmd: Papers) -> Result<()> {
     }
 }
 #[test]
+fn terminal_answers_preserve_citation_numbers_without_printing_excerpts() {
+    use supermedicine::research::Evidence;
+    assert!(matches!(
+        Cli::try_parse_from(["sm", "ask", "question", "--json"])
+            .unwrap()
+            .command,
+        Some(Command::Run { json: true, .. })
+    ));
+    let answer = Answer {
+        text: "结果 [2]\u{1b}[2J".into(),
+        citations: vec![2],
+        sources: ["未引用", "论文\n标题"]
+            .into_iter()
+            .map(|title| Evidence {
+                paper_id: "id".into(),
+                title: title.into(),
+                page: 4,
+                text: "原文".into(),
+            })
+            .collect(),
+        model: String::new(),
+        roles: Vec::new(),
+        run_id: String::new(),
+        usage: Default::default(),
+        requires_human_review: true,
+        claim_support_checked: false,
+    };
+    let visible = answer_summary(&answer);
+    assert!(visible.contains("[2] 论文 标题 · 第 4 页\n引用待核实。"));
+    assert!(!visible.contains(['\u{1b}', '\r']));
+    assert!(!visible.contains("未引用"));
+    assert!(!visible.contains("原文"));
+}
+
+#[test]
+fn status_keeps_pipes_and_explicit_json_machine_readable() {
+    for option in ["--json", "--verbose", "-v"] {
+        assert!(matches!(
+            Cli::try_parse_from(["sm", "status", option])
+                .unwrap()
+                .command,
+            Some(Command::Status { verbose: true })
+        ));
+    }
+    let status = json!({
+        "workspace_count": 2, "paper_count": 9,
+        "model": {"configured": false, "provider": "private-name"},
+        "required_runtime": {"harness": {"healthy": true}, "rag": {"healthy": false}},
+    });
+    assert!(status_summary(&status, false, false).is_none());
+    assert!(status_summary(&status, true, true).is_none());
+    let line = status_summary(&status, true, false).unwrap();
+    assert!(line.contains("工作区 2 · 论文 9 · 模型 未配置 · Harness OK · RAG FAIL"));
+    assert!(!line.contains("private-name"));
+    assert_eq!(line.lines().count(), 1);
+}
+
+#[test]
 fn check_command_contract() {
     use clap::CommandFactory;
     Cli::command().debug_assert();
     assert!(Cli::try_parse_from(["sm", "paper", "list", "--workspace", "a"]).is_ok());
     assert!(Cli::try_parse_from(["sm", "workspace", "delete", "-w", "a"]).is_err());
     assert!(Cli::try_parse_from(["sm", "run", "q", "--allow-remote=false"]).is_err());
+    let error = Cli::try_parse_from(["sm", "run", "q", "--unknown-private-value"])
+        .err()
+        .unwrap();
+    assert!(error.use_stderr());
+    assert_eq!(error.exit_code(), 2);
+    let line = argument_error(error.kind());
+    assert!(line.starts_with("[ERROR]CLI_ARGUMENT_PARSE_FAILED: "));
+    assert!(!line.contains("private-value"));
+    assert!(
+        !Cli::try_parse_from(["sm", "--help"])
+            .err()
+            .unwrap()
+            .use_stderr()
+    );
 }

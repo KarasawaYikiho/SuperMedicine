@@ -139,12 +139,11 @@ fn window(url: String, server: &tokio::task::JoinHandle<Result<()>>) -> Result<(
 }
 
 pub fn report_failure(message: &str) {
+    eprintln!("[ERROR]DESKTOP_START_FAILED: {message}");
     #[cfg(all(windows, feature = "desktop"))]
     rfd::MessageDialog::new()
         .set_level(rfd::MessageLevel::Error)
         .set_title("SuperMedicine 无法启动")
         .set_description(message)
         .show();
-    #[cfg(not(all(windows, feature = "desktop")))]
-    eprintln!("{message}");
 }

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
 import os
 import shutil
@@ -11,6 +12,7 @@ import sys
 from pathlib import Path
 from types import ModuleType
 from typing import Any
+from urllib.parse import urlsplit
 
 _entrypoint: ModuleType | None
 _FALLBACK_ENV_NAMES = {
@@ -31,6 +33,21 @@ else:
     _entrypoint = None
 
 
+def _fallback_local_url(value: str | None) -> bool:
+    """Recognize loopback even in bootstrap archives without the provider module."""
+    try:
+        url = urlsplit(value or "")
+        if (
+            not value or url.scheme not in {"http", "https"} or not url.hostname
+            or url.username is not None or url.port == 0 or url.query or url.fragment
+            or "\\" in value or any(ch.isspace() or ord(ch) < 32 for ch in value)
+        ):
+            return False
+        return url.hostname == "localhost" or ipaddress.ip_address(url.hostname).is_loopback
+    except ValueError:
+        return False
+
+
 def _fallback_init_config(
     project_dir: Path,
     *,
@@ -41,7 +58,7 @@ def _fallback_init_config(
 ) -> None:
     """Create a minimal, valid project config when installer extras are absent."""
     supplied = (provider, base_url, api_key, model)
-    if any(supplied) and not all(supplied):
+    if any(supplied) and not (provider and base_url and model and (api_key or _fallback_local_url(base_url))):
         raise ValueError(
             "provider, base URL, API key, and model must be provided together"
         )
@@ -59,7 +76,7 @@ def _fallback_init_config(
             "providers": {
                 provider: {
                     "base_url": base_url,
-                    "api_key": api_key,
+                    **({"api_key": api_key} if api_key else {}),
                     "model": model,
                 }
             },
@@ -227,9 +244,13 @@ def _normalize_provider(provider: str | None) -> str | None:
     return _fallback_normalize_provider(provider)
 
 
-def _resolve_api_key(provider: str | None, explicit: str | None) -> str | None:
+def _resolve_api_key(
+    provider: str | None, explicit: str | None, *, base_url: str | None = None,
+) -> str | None:
     if _entrypoint is not None:
-        return _entrypoint._resolve_api_key(provider, explicit)
+        return _entrypoint._resolve_api_key(provider, explicit, base_url=base_url)
+    if _fallback_local_url(base_url):
+        return explicit
     return _fallback_resolve_api_key(provider, explicit)
 
 

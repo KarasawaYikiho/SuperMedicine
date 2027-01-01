@@ -1,7 +1,6 @@
-//! Only previously accepted turns from the selected paper can provide
-//! conversational context. The browser owns the text, the service keeps
-//! bounded, transient receipts and never treats prior answers as evidence.
-use super::{Answer, App, AskOptions, Error, Result};
+//! Legacy callers submit receipt-checked turns. Cursor-aware callers use
+//! server snapshots exclusively, never client-provided summary text.
+use super::{Answer, App, AskOptions, Context, Conversation, Error, Result};
 use crate::checksum::sha256;
 use serde::Deserialize;
 use std::{
@@ -112,10 +111,20 @@ impl App {
         paper_id: &str,
         question: PaperQuestion,
         options: AskOptions,
-    ) -> Result<Answer> {
+        conversation: Option<Conversation>,
+    ) -> Result<(Answer, Option<Context>)> {
+        if conversation.is_some() && !question.history.is_empty() {
+            return Err(Error::Invalid("请勿同时提交会话标识和历史文本。"));
+        }
         let prompt = self
             .reader_history
             .contextualize(instance, paper_id, &question)?;
+        let session = conversation
+            .map(|request| {
+                self.conversations
+                    .open(self, ws, instance, Some(paper_id), request)
+            })
+            .transpose()?;
         let library = self.library.for_workspace(ws, instance);
         let (key, id) = (ws.to_owned(), paper_id.to_owned());
         let topic = question.message.trim().to_owned();
@@ -132,11 +141,15 @@ impl App {
                 )
             })
             .await?;
+        if let Some(session) = session {
+            let (answer, context) = session.answer(self, &prompt, options, &sources).await?;
+            return Ok((answer, Some(context)));
+        }
         let answer = self
-            .answer_from_sources(ws, instance, &prompt, options, &sources)
+            .answer_from_sources(ws, instance, &prompt, options, &sources, None)
             .await?;
         self.reader_history
             .remember(instance, paper_id, &question.message, &answer.text)?;
-        Ok(answer)
+        Ok((answer, None))
     }
 }

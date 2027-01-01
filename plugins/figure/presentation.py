@@ -8,6 +8,8 @@ SciencePlots optional -- used if installed, otherwise builtin presets.
 
 from __future__ import annotations
 
+import logging
+
 import string
 import sys
 import warnings
@@ -527,7 +529,9 @@ def finalize_figure(fig, prefer: str = "constrained", verbose: bool = False) -> 
         except Exception:
             used = "none"
     if verbose:
-        print(f"[figure-layout] finalize_figure -> {used}")
+        logging.getLogger(__name__).info(
+            "图件布局已完成（%s）。", used, extra={"event": "FIGURE_LAYOUT_COMPLETED"},
+        )
     return used
 
 

@@ -18,6 +18,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
+from core.logs.formatting import configure_console
 from installer.component_installer import (
     ComponentDef,
     ComponentError,
@@ -708,7 +709,7 @@ def _remove_installed_components(target: Path, *, confirmed: bool) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     """CLI entry-point for python -m installer.gui_installer."""
-    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    configure_console()
     args = list(sys.argv[1:] if argv is None else argv)
     if args == ["--self-test"]:
         report = installer_self_test()
@@ -745,15 +746,15 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         return 0 if result["status"] == "copied" else 1
     if args:
-        print(
-            "usage: gui_installer.py [--self-test | --install-dir PATH | --uninstall-dir PATH [--yes]]",
-            file=sys.stderr,
+        logger.error(
+            "用法：gui_installer.py [--self-test | --install-dir PATH | --uninstall-dir PATH [--yes]]",
+            extra={"event": "INSTALLER_INVALID_ARGUMENTS"},
         )
         return 2
     try:
         launch_gui_installer()
     except RuntimeError as exc:
-        print(str(exc), file=sys.stderr)
+        logger.error("%s", exc, extra={"event": "INSTALLER_GUI_FAILED"})
         return 1
     return 0
 

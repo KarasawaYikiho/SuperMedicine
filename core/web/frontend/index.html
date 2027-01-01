@@ -14,6 +14,7 @@
     <link rel="stylesheet" href="/static/style.css">
     <link rel="stylesheet" href="/static/records.css">
     <link rel="stylesheet" href="/static/reader.css">
+    <link rel="stylesheet" href="/static/context.css">
 </head>
 <body>
     <a href="#main" class="skip">跳到内容</a>
@@ -117,13 +118,26 @@
                 <select id="chat-ws-select" class="select-input" aria-label="对话工作区">
                     <option value="">无工作区（全局）</option>
                 </select>
-                <select id="chat-agent-mode" class="select-input" aria-label="Agent 模式">
-                    <option value="">跟随全局设置</option>
-                    <option value="single">单 Agent</option>
-                    <option value="multi">四角色协作</option>
-                </select>
-                <label class="native" title="原问题、模型、工作区和证据都需与中断前相同"><input type="checkbox" id="resume-chat"> 恢复上次中断的任务</label>
-                <button type="button" class="text-button" data-go="dialog"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5v6h6M3.5 10a8.5 8.5 0 118.5 10.5q-5 0-7.5-4.5M12 7v5l3 2"/></svg>对话历史</button>
+                <button type="button" id="new-chat" class="text-button new-conversation" title="新对话 · /new"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>新对话</button>
+                <details id="chat-options">
+                    <summary class="icon-btn" aria-label="对话选项" title="对话选项"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h5m4 0h9M3 18h9m4 0h5M3 12h9m4 0h5M8 4h4v4H8zM12 10h4v4h-4zM12 16h4v4h-4z"/></svg></summary>
+                    <div>
+                        <label for="chat-agent-mode">协作模式</label>
+                        <select id="chat-agent-mode" class="select-input" aria-label="Agent 模式">
+                            <option value="">跟随全局设置</option>
+                            <option value="single">单 Agent</option>
+                            <option value="multi">四角色协作</option>
+                        </select>
+                        <label class="native" title="原问题、模型、工作区和证据都需与中断前相同"><input type="checkbox" id="resume-chat"> 恢复上次中断的任务</label>
+                        <button type="button" class="text-button" data-go="dialog"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5v6h6M3.5 10a8.5 8.5 0 118.5 10.5q-5 0-7.5-4.5M12 7v5l3 2"/></svg>对话历史</button>
+                        <details class="chat-help">
+                            <summary>快捷操作</summary>
+                            <p>Enter 发送，Shift + Enter 换行</p>
+                            <p>/context 上下文 · /compact 压缩</p>
+                            <p>/find 查找与收藏 · /export 导出 · /new 新对话</p>
+                        </details>
+                    </div>
+                </details>
             </div>
             <div class="conversation">
                 <div id="welcome">
@@ -136,12 +150,12 @@
             <form id="chat-form" autocomplete="off">
                 <textarea id="chat-input" placeholder="输入问题…" rows="3" aria-label="对话输入"></textarea>
                 <div class="composer-actions">
-                    <span id="chat-hint">Enter 发送　Shift + Enter 换行</span>
+                    <span id="chat-hint" role="status" hidden></span>
+                    <div class="context-control" id="chat-context"></div>
                     <button class="btn btn-secondary" type="button" id="cancel-chat" hidden>停止接收</button>
                     <button class="btn btn-primary" type="submit" id="send-btn">发送 <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></button>
                 </div>
             </form>
-            <p class="private-note">远程模型可能收到问题和文献片段。发送前请确认数据授权。</p>
         </section>
 
         <!-- Workspaces Tab -->
@@ -505,7 +519,63 @@
             <div class="settings-tabs" aria-label="设置分类">
                 <button data-settings="models" aria-pressed="true">模型服务</button>
                 <button data-settings="permissions" aria-pressed="false">权限与协作</button>
+                <button data-settings="appearance" aria-pressed="false">外观</button>
                 <button data-settings="general" aria-pressed="false">通用与日志</button>
+            </div>
+            <div id="settings-appearance" hidden>
+                <div class="form-container appearance-card">
+                    <div class="appearance-row">
+                        <label for="appearance-mode">显示模式</label>
+                        <select id="appearance-mode">
+                            <option value="system">跟随系统</option>
+                            <option value="light">浅色</option>
+                            <option value="dark">深色</option>
+                        </select>
+                    </div>
+                    <div class="appearance-row">
+                        <label for="appearance-accent">主题色</label>
+                        <div class="appearance-colors">
+                            <button data-accent="" aria-label="默认青绿" title="默认青绿"></button>
+                            <button data-accent="#325cc4" aria-label="海蓝" title="海蓝"></button>
+                            <button data-accent="#794bb1" aria-label="紫罗兰" title="紫罗兰"></button>
+                            <button data-accent="#ad3d58" aria-label="玫红" title="玫红"></button>
+                            <button data-accent="#98540d" aria-label="琥珀" title="琥珀"></button>
+                            <input id="appearance-accent" type="color" title="自定义主题色">
+                        </div>
+                    </div>
+                    <div class="appearance-row">
+                        <label for="appearance-background">背景色</label>
+                        <div class="appearance-colors">
+                            <button id="appearance-auto" class="text-button" hidden>跟随主题</button>
+                            <input id="appearance-background" type="color" title="自定义背景色">
+                        </div>
+                    </div>
+                    <div class="appearance-row">
+                        <span>背景图片</span>
+                        <div class="appearance-colors">
+                            <input type="file" accept="image/png,image/jpeg,image/webp" id="appearance-file" aria-label="本地背景图片" hidden>
+                            <button id="appearance-remove" class="text-button" hidden>移除</button>
+                            <button id="appearance-choose" class="btn btn-secondary btn-sm">选择图片</button>
+                        </div>
+                    </div>
+                    <div id="appearance-custom" hidden>
+                        <div class="appearance-row">
+                            <label for="appearance-opacity">背景不透明度</label>
+                            <div class="appearance-slider"><input type="range" id="appearance-opacity" min="0" max="100"><output for="appearance-opacity" id="appearance-value"></output></div>
+                        </div>
+                        <div class="appearance-preview" aria-label="背景预览"></div>
+                    </div>
+                    <details class="appearance-effects">
+                        <summary>界面效果</summary>
+                        <label>亚克力半透明面板 <input id="appearance-glass" type="checkbox" checked></label>
+                        <label>界面动效 <input id="appearance-motion" type="checkbox" checked></label>
+                        <label>回答完成后折叠分析 <input id="appearance-fold" type="checkbox" checked></label>
+                    </details>
+                    <div class="form-actions">
+                        <span role="status" id="appearance-status"></span>
+                        <button id="appearance-reset" class="text-button">恢复默认外观</button>
+                    </div>
+                </div>
             </div>
             <div id="settings-general" hidden>
             <div class="form-container">
@@ -550,8 +620,14 @@
                     </datalist>
                 </div>
                 <div class="form-group">
-                    <label for="llm-base-url">接口地址（可选）</label>
-                    <input type="text" id="llm-base-url" placeholder="例如 https://api.example.com/v1">
+                    <label for="llm-base-url">接口地址 · BaseURL</label>
+                    <input type="text" id="llm-base-url" aria-describedby="llm-endpoint-help" placeholder="例如 http://127.0.0.1:11434/v1" autocomplete="off" spellcheck="false">
+                    <div id="llm-local-presets" aria-label="本机服务预设">
+                        <button type="button" data-endpoint="http://127.0.0.1:11434/v1">Ollama</button>
+                        <button type="button" data-endpoint="http://127.0.0.1:1234/v1">LM Studio</button>
+                        <button type="button" data-endpoint="http://127.0.0.1:8317/v1">本机反向代理</button>
+                    </div>
+                    <p class="field-help" id="llm-endpoint-help" role="status">支持自定义端口和路径。请填写服务实际提供的模型名称。</p>
                 </div>
                 <div class="form-group">
                     <label for="llm-model">模型（可选）</label>
@@ -578,10 +654,10 @@
                     <input type="text" inputmode="decimal" id="llm-temperature" placeholder="0–2，Anthropic 最高 1">
                 </div>
                 <div class="form-group compat">
-                    <label for="llm-top-p">Top P（可选）</label>
+                    <label for="llm-top-p">TopP（可选）</label>
                     <input type="text" inputmode="decimal" id="llm-top-p" placeholder="大于 0 且不超过 1">
                 </div>
-                <div class="form-group native">
+                <div class="form-group">
                     <label><input type="checkbox" id="llm-clear-key"> 清除该提供商已保存的密钥</label>
                 </div>
                 <div class="form-group compat">
@@ -855,6 +931,7 @@
                         <textarea id="reader-question" aria-label="向模型提问" placeholder="就本文提问…" maxlength="2000" rows="3"></textarea>
                         <div class="reader-send-row">
                             <span id="reader-scope"></span>
+                            <div class="context-control" id="reader-context"></div>
                             <button id="reader-stop" type="button" class="btn btn-sm" hidden>停止接收</button>
                             <button id="reader-send" class="btn btn-primary btn-sm" disabled>发送<svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></button>
                         </div>
@@ -866,6 +943,8 @@
     <div id="toast-container" role="status" aria-live="polite"></div>
 
     <script src="/static/records.js"></script>
+    <script src="/static/appearance.js"></script>
+    <script src="/static/context.js"></script>
     <script src="/static/reader.js"></script>
     <script src="/static/app.js"></script>
 </body>

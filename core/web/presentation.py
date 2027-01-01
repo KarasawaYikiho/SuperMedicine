@@ -9,6 +9,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from core.conversation import ContextView
+from core.llm_output import VisibleText, visible_text
 from permission.redaction import redact_sensitive
 
 
@@ -26,12 +28,16 @@ _FAILURES = {
 }
 
 
-def clean_text(value: Any) -> str:
-    """Preserve paragraph breaks; strip terminal escapes before redaction."""
+def _plain_text(value: Any) -> str:
     if not isinstance(value, str):
         return ""
     text = value.replace("\r\n", "\n").replace("\r", "\n")
-    return str(redact_sensitive(_CONTROL.sub("", _ESCAPE.sub("", text))))
+    return _CONTROL.sub("", _ESCAPE.sub("", text))
+
+
+def clean_text(value: Any) -> str:
+    """Preserve paragraph breaks; strip terminal escapes before redaction."""
+    return str(redact_sensitive(_plain_text(value)))
 
 
 class AssistantLines:
@@ -39,6 +45,7 @@ class AssistantLines:
 
     def __init__(self) -> None:
         self._pending: list[str] = []
+        self._visible = VisibleText()
 
     def take(self, info: dict[str, Any]) -> str:
         if info.get("kind") != "assistant_delta":
@@ -51,9 +58,41 @@ class AssistantLines:
             self._pending.append(chunk)
             return ""
         self._pending.append(line + separator)
-        text = clean_text("".join(self._pending))
+        text = clean_text(self._visible.feed(_plain_text("".join(self._pending))))
         self._pending = [tail] if tail else []
         return text
+
+
+_STAGE_LABELS = {
+    "retrieving": "正在检索来源…",
+    "reviewing": "正在复核…",
+    "generating": "正在生成回答…",
+    "compacting": "正在压缩对话上下文…",
+}
+
+
+class ChatProgress:
+    """Project only public text and known execution stages for one request."""
+
+    def __init__(self) -> None:
+        self._lines = AssistantLines()
+        self._stage = ""
+
+    def take(self, info: dict[str, Any]) -> dict[str, str] | None:
+        if not isinstance(info, dict):
+            return None
+        kind = info.get("kind")
+        agent = info.get("agent")
+        if agent not in ("alpha", "beta", "gamma", "delta"):
+            agent = ""
+        if kind == "assistant_delta":
+            text = self._lines.take(info)
+            return {"kind": kind, "message": text, "agent": agent} if text else None
+        stage = info.get("stage")
+        if kind != "status" or not isinstance(stage, str) or stage not in _STAGE_LABELS or stage == self._stage:
+            return None
+        self._stage = stage
+        return {"kind": "status", "stage": stage, "message": _STAGE_LABELS[stage], "agent": agent}
 
 
 def _source_view(item: Any) -> dict[str, Any]:
@@ -123,11 +162,14 @@ def public_chat_result(result: Any) -> dict[str, Any]:
     if isinstance(output, dict):
         if result.get("action") == "rag.query" and "sources" not in metadata and "sources" not in rag:
             candidates = result.get("sources", output.get("items"))
-        text = clean_text(output.get("message") or output.get("text") or output.get("content") or output.get("citation"))
+        text = _plain_text(output.get("message") or output.get("text") or output.get("content") or output.get("citation"))
         if not text.strip() and isinstance(output.get("items"), list):
             text = "检索结果" if output["items"] else "未检索到匹配的文献。"
     else:
-        text = clean_text(output)
+        text = _plain_text(output)
+    if not result.get("plugin") and result.get("action") in (None, "llm.chat"):
+        text = visible_text(text).strip()
+    text = clean_text(text)
     if not text.strip():
         return _failure("empty_response")
     sources = [
@@ -155,6 +197,17 @@ def public_chat_result(result: Any) -> dict[str, Any]:
         "display": "\n\n".join(paragraphs),
         "metadata": {"sources": sources},
     }
+    if isinstance(result.get("context"), ContextView):
+        public["context"] = result["context"]
+        response = result.get("llm_response")
+        usage = response.get("usage") if isinstance(response, dict) else None
+        if isinstance(usage, dict):
+            counts = {
+                "input_tokens": usage.get("input_tokens", usage.get("prompt_tokens")),
+                "output_tokens": usage.get("output_tokens", usage.get("completion_tokens")),
+            }
+            if all(type(n) is int and 0 <= n < 2**53 for n in counts.values()):
+                public["usage"] = counts
     harness = metadata.get("harness")
     if isinstance(harness, dict):
         public["metadata"]["harness"] = {

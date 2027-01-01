@@ -7,7 +7,7 @@ from typing import Any
 
 from core.config_center import ConfigCenter
 from core.llm_client import LLMClient, TrackedLLMClient, create_llm_client
-from core.llm_providers.config import LLMProviderConfig, provider_options
+from core.llm_providers.config import LLMProviderConfig, provider_options, validate_base_url
 from permission.redaction import redact_sensitive
 from core.token_tracker import TokenTracker
 
@@ -67,9 +67,19 @@ class LLMConfigManager:
             self._config.config_path,
         )
 
+        values = dict(values)
+        if "baseURL" in values:
+            if "base_url" in values and values["base_url"] != values["baseURL"]:
+                return self._error("invalid_base_url", "Conflicting BaseURL values")
+            values["base_url"] = values.pop("baseURL")
         for key in ("base_url", "api_key", "api_key_env", "model", "api_format"):
             if key in values and not isinstance(values[key], str):
                 return self._error("invalid_provider_options", f"{key} must be a string")
+        if values.get("base_url"):
+            try:
+                values["base_url"] = validate_base_url(values["base_url"])
+            except ValueError as exc:
+                return self._error("invalid_base_url", str(exc), provider=provider_name)
         existing = self._config.get_llm_providers().get(provider_name, {})
         # Retain omitted options for partial edits, but never carry existing
         # credentials or headers over to a different endpoint.
@@ -89,6 +99,13 @@ class LLMConfigManager:
         config_values.setdefault("api_format", config_values.get("format") or self._default_api_format(provider_name))
         config_values["api_format"] = str(config_values["api_format"]).strip().lower()
         config_values["provider"] = provider_name
+        if config_values.get("base_url"):
+            try:
+                config_values["base_url"] = validate_base_url(
+                    config_values["base_url"], config_values["api_format"],
+                )
+            except ValueError as exc:
+                return self._error("invalid_base_url", str(exc), provider=provider_name)
         try:
             config_values.update(provider_options(config_values, config_values["api_format"]))
             config_values.pop("max_output_tokens", None)
@@ -236,12 +253,17 @@ class LLMConfigManager:
     def validate_provider(
         self, provider: str, values: dict[str, Any] | None = None
     ) -> dict[str, Any] | None:
-        """校验 provider 是否具备 base_url/api_key/model。"""
+        """校验服务地址和模型，兼容本机免密端点。"""
         provider_name = self._normalize_provider(provider)
         raw_values = dict(values or self._config.get_llm_provider_config(provider_name))
         config = LLMProviderConfig.from_mapping(provider_name, raw_values)
         if config.option_error:
             return self._error("invalid_provider_options", config.option_error, provider=provider_name)
+        if config.base_url:
+            try:
+                validate_base_url(config.base_url, config.api_format)
+            except ValueError as exc:
+                return self._error("invalid_base_url", str(exc), provider=provider_name)
         missing = config.missing_fields()
         if not missing:
             return None

@@ -10,7 +10,7 @@ function verifyRuntime() {
   const readPackage = (directory) => JSON.parse(readFileSync(join(directory, "package.json"), "utf8"))
   const manifest = readPackage(root)
   if (!globalThis.Bun?.semver?.satisfies(Bun.version, manifest.engines.bun)) {
-    console.error(`SuperMedicine OpenTUI requires Bun ${manifest.engines.bun}.`)
+    console.error(`[ERROR]TUI_RUNTIME_FAILED: OpenTUI 需要 Bun ${manifest.engines.bun}.`)
     process.exit(1)
   }
   const version = manifest.dependencies["@opentui/core"]
@@ -36,7 +36,7 @@ try {
   // Avoid exposing system paths or environment details in launcher diagnostics.
 }
 if (!ready) {
-  console.error("OpenTUI dependencies are missing or incompatible. Run npm ci --ignore-scripts in the runtime directory or reinstall SuperMedicine.")
+  console.error("[ERROR]TUI_RUNTIME_FAILED: OpenTUI 依赖缺失或版本不匹配，请在运行目录执行 npm ci --ignore-scripts 或重新安装 SuperMedicine。")
   process.exit(1)
 }
 

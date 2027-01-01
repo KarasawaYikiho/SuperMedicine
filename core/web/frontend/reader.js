@@ -1,7 +1,7 @@
 "use strict";
 
 // One in-memory thread per paper and workspace instance. No paper text goes into browser storage.
-globalThis.createPaperReader = function ({ api, authorize, confirm, settings, toggleTheme }) {
+globalThis.createPaperReader = function ({ api, authorize, confirm, settings, toggleTheme, download }) {
     const el = id => document.getElementById("reader-" + id);
     const dialog = document.getElementById("paper-reader");
     const text = el("text"), question = el("question"), thread = el("thread");
@@ -9,6 +9,14 @@ globalThis.createPaperReader = function ({ api, authorize, confirm, settings, to
     const key = (ws, id) => JSON.stringify([ws, id]);
     let active, pageRequest, chatRequest, selection = "", size = 18;
     let hits = [], hit = 0;
+    const kit = globalThis.SMChat;
+    const context = kit.panel({
+        mount: el("context"), thread, input: question, getOwner: () => active?.verified ? active.state : null,
+        busy: () => Boolean(chatRequest), turns: () => active?.state.log || [],
+        compact: () => manage("compact"), clear: () => manage("clear"),
+        download, hint: message => feedback(message)
+    });
+    context.update();
 
     function pane(name) {
         dialog.dataset.pane = name;
@@ -26,6 +34,7 @@ globalThis.createPaperReader = function ({ api, authorize, confirm, settings, to
         el("settings").hidden = true;
     }
     function controls() {
+        context.update();
         if (!active) return;
         const { quote, page, pages, log } = active.state;
         const busy = Boolean(chatRequest);
@@ -113,7 +122,9 @@ globalThis.createPaperReader = function ({ api, authorize, confirm, settings, to
         stop();
         pageRequest?.abort();
         pageRequest = null;
+        kit.detach(active.state.log);
         active = null;
+        context.update();
         selection = "";
         hits = [];
         if (dialog.open) dialog.close();
@@ -180,17 +191,28 @@ globalThis.createPaperReader = function ({ api, authorize, confirm, settings, to
             }
         }
     }
-    function appendTurn(turn, pending = false) {
+    function appendTurn(turn, progress) {
         const row = document.createElement("div");
-        row.className = "reader-turn" + (pending ? " pending" : "");
+        row.className = "reader-turn" + (progress ? " pending" : "");
         const prompt = document.createElement("p");
         prompt.className = "reader-prompt";
         prompt.textContent = turn.message;
         const origin = document.createElement("small");
         origin.textContent = (turn.quoted ? "选文" : "本文") + " · 第 " + turn.page + " 页";
-        const response = document.createElement("p");
-        response.textContent = turn.answer || "正在阅读…";
-        row.append(prompt, origin, response);
+        const response = document.createElement("div");
+        response.className = "reader-response";
+        row.append(prompt, origin);
+        if (progress) row.append(progress.details);
+        else if (turn.phases?.length) row.append(kit.processView(turn.phases).details);
+        row.append(response);
+        el("messages").appendChild(row);
+        if (!progress) finishTurn(row, turn, false);
+        return row;
+    }
+    function finishTurn(row, turn, animate) {
+        // Keep the prompt and the live step list in place as the answer arrives.
+        row.className = "reader-turn";
+        const response = row.querySelector(".reader-response");
         if (turn.review) {
             const review = document.createElement("small");
             review.textContent = turn.review;
@@ -204,8 +226,26 @@ globalThis.createPaperReader = function ({ api, authorize, confirm, settings, to
             button.addEventListener("click", () => read(source.page, source.snippet));
             row.appendChild(button);
         }
-        el("messages").appendChild(row);
-        return row;
+        const owner = active;
+        kit.render(response, turn.answer);
+        if (animate) kit.reveal(response);
+        kit.tools(row, turn, {
+            panel: context,
+            edit: async () => {
+                if (chatRequest || owner !== active) return;
+                if ((question.value.trim() || owner.state.quote) &&
+                    !await confirm("用这条问题及其选文替换当前草稿？", "编辑问题")) return;
+                if (chatRequest || owner !== active || !owner.state.log.includes(turn)) return;
+                owner.state.draft = question.value = turn.message;
+                owner.state.quote = turn.quote;
+                controls();
+                question.focus();
+            },
+            retry: () => {
+                if (owner === active && owner.state.log.includes(turn)) ask(null, turn);
+            }
+        });
+        for (const mark of turn.marks) el("messages").appendChild(kit.marker(mark));
     }
     async function open(ws, id, page, fragment) {
         if (!ws || !id) return;
@@ -268,36 +308,97 @@ globalThis.createPaperReader = function ({ api, authorize, confirm, settings, to
             }
         }
     }
-    async function ask(event) {
-        event.preventDefault();
-        const message = question.value.trim();
-        if (!active || !message || chatRequest || el("send").disabled) return;
+    async function manage(action) {
+        if (!active?.verified || chatRequest) return;
+        const owner = active, { state } = owner;
+        const clearing = action === "clear";
+        const info = kit.session(state).info;
+        if (!clearing && !info?.retained) return feedback("没有可压缩的问答。");
+        if (clearing && (!state.log.length || !await confirm("清空本窗口中这篇论文的问答与上下文？", "新对话"))) return;
+        if (owner !== active || chatRequest || info !== kit.session(state).info) return;
+        const request = chatRequest = new AbortController();
+        controls();
+        try {
+            const grant = clearing ? {} : await authorize(owner.ws, request.signal, state, true);
+            if (!grant || request !== chatRequest) return;
+            context.update(clearing ? "清除中…" : "正在压缩…");
+            const result = await kit.action(api, state, {
+                workspace_id: owner.ws, paper_id: owner.id
+            }, action, grant, request.signal);
+            if (request !== chatRequest) return;
+            if (clearing) {
+                kit.reset(state);
+                state.log = [];
+                el("messages").replaceChildren();
+            } else {
+                const mark = kit.checkpoint(state, state.log, result);
+                el("messages").appendChild(kit.marker(mark));
+                thread.scrollTop = thread.scrollHeight;
+            }
+            feedback();
+        } catch (error) {
+            if (request === chatRequest) feedback(error.publicReason || "未能更新上下文，原对话已保留。", true);
+        } finally {
+            if (request === chatRequest) {
+                chatRequest = null;
+                controls();
+                question.focus();
+            }
+        }
+    }
+    async function ask(event, replay = null) {
+        event?.preventDefault();
+        const message = replay?.message || question.value.trim();
+        if (!active?.verified || !message || chatRequest) return;
         const owner = active;
         const { state } = owner;
-        const { quote, log } = state;
-        const page = quote?.page || state.page;
+        if (!replay && context.slash(message)) {
+            state.draft = question.value = "";
+            controls();
+            return;
+        }
+        if (!replay && el("send").disabled) return;
+        const { log } = state;
+        const quote = replay ? replay.quote : state.quote;
+        const page = replay?.page || quote?.page || state.page;
+        const origin = kit.start(state, log, replay);
         const request = chatRequest = new AbortController();
-        const history = log.slice(-3).flatMap(turn => [
-            { role: "user", content: turn.message },
-            { role: "assistant", content: Array.from(turn.answer).slice(0, 4000).join("") }
-        ]);
         feedback("正在核对模型配置…");
         controls();
         let pending;
         try {
-            const grant = await authorize(owner.ws, request.signal);
+            const grant = await authorize(owner.ws, request.signal, state, false);
             if (!grant || request !== chatRequest) return;
-            const turn = { page, message, quoted: Boolean(quote) };
-            pending = appendTurn(turn, true);
+            const turn = { page, message, quoted: Boolean(quote), quote, ...origin, replay: Boolean(replay), marks: [] };
+            const progress = kit.processView();
+            pending = appendTurn(turn, progress);
+            const draft = pending.querySelector(".reader-response");
             thread.scrollTop = thread.scrollHeight;
             feedback();
-            const result = await api("POST", owner.path + "/ask",
-                { ...grant, message, page, selection: quote?.text, history }, request.signal);
+            const result = await kit.post(api, owner.path + "/ask", {
+                ...grant, message, page, selection: quote?.text, conversation: kit.payload(state, origin.before)
+            }, request.signal, {
+                workspace: owner.ws, paper: owner.id,
+                update(status) {
+                    if (request !== chatRequest) return;
+                    const follow = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 65;
+                    progress.update(status);
+                    context.update(status);
+                    if (follow) thread.scrollTop = thread.scrollHeight;
+                },
+                delta(content) {
+                    if (request !== chatRequest) return;
+                    const follow = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 48;
+                    kit.appendDelta(draft, content);
+                    if (follow) thread.scrollTop = thread.scrollHeight;
+                }
+            });
             if (request !== chatRequest) return;
             const answer = result.output || result.text;
             if (result.status !== "success" || result.error || typeof answer !== "string" || !answer.trim()) {
                 throw new Error("未收到有效回答，请检查模型配置后重试。");
             }
+            turn.phases = progress.finish();
             turn.answer = answer.trim();
             const review = result.metadata?.citation_review?.status;
             if (review === "unknown_reference") turn.review = "部分引用未在检索来源中找到。";
@@ -312,13 +413,18 @@ globalThis.createPaperReader = function ({ api, authorize, confirm, settings, to
             });
             const matches = refs.filter(ref => ref.cited);
             turn.refs = matches.length ? matches : refs;
-            log.push(turn);
-            pending.remove();
-            appendTurn(turn);
-            state.draft = question.value = "";
-            state.quote = null;
+            turn.usage = kit.usage(result);
+            turn.references = turn.refs.map(ref => "[" + ref.number + "] 第 " + ref.page + " 页");
+            const follow = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 65;
+            kit.record(state, log, turn, result);
+            finishTurn(pending, turn, true);
+            pending = null;
+            if (!replay) {
+                state.draft = question.value = "";
+                state.quote = null;
+            }
             owner.scrollOnShow = !thread.clientHeight;
-            thread.scrollTop = thread.scrollHeight;
+            if (follow) thread.scrollTop = thread.scrollHeight;
         } catch (error) {
             if (request !== chatRequest) return;
             feedback(error.message, true);
@@ -368,8 +474,12 @@ globalThis.createPaperReader = function ({ api, authorize, confirm, settings, to
         if (e.isComposing) return;
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
             e.preventDefault();
-            pane("read");
-            search(true);
+            if (el("conversation").contains(e.target)) {
+                context.find();
+            } else {
+                pane("read");
+                search(true);
+            }
         }
     });
     el("read-tab").addEventListener("click", () => pane("read"));
@@ -418,19 +528,12 @@ globalThis.createPaperReader = function ({ api, authorize, confirm, settings, to
             el("composer").requestSubmit();
         }
     });
-    el("clear").addEventListener("click", async () => {
-        const owner = active;
-        if (await confirm("清空本窗口中这篇论文的问答？", "清空对话") && active === owner) {
-            owner.state.log = [];
-            el("messages").replaceChildren();
-            feedback();
-            controls();
-        }
-    });
+    el("clear").addEventListener("click", () => manage("clear"));
     el("composer").addEventListener("submit", ask);
     el("stop").addEventListener("click", stop);
     return {
         open, close, forget,
+        hasConversation: () => [...sessions.values()].some(s => s.log.length),
         hasDraft: () => [...sessions.values()].some(s => Boolean(s.draft || s.quote))
     };
 };

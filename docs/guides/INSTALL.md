@@ -1,6 +1,6 @@
 # Install, update or remove SuperMedicine
 
-SuperMedicine **Beta0.6.0**.
+SuperMedicine **Beta0.6.1**.
 
 [中文操作指南](WEB.md) · [First paper](getting-started.md) · [Troubleshooting](#troubleshooting)
 

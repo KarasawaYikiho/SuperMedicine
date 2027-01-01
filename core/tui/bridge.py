@@ -18,6 +18,7 @@ from tempfile import TemporaryDirectory
 from typing import Any, Callable
 
 from core.application import AppResult, ApplicationFacade
+from core.conversation import ContextState, ContextStore, active_model
 from core.runtime_paths import RuntimePaths
 from core.workspace import WorkspaceManager
 
@@ -66,10 +67,48 @@ def _fallback_frame(request_id: str, code: str, max_frame_bytes: int) -> bytes:
     )
 
 
+@dataclass(slots=True)
+class ChatTransfer:
+    """Trusted spawn-pipe state, kept outside the JSON request and response."""
+
+    cursor: str
+    prior: ContextState | None
+    change: tuple[str, ContextState | None] | None = None
+
+
 @dataclass(slots=True, eq=False)
 class _Connection:
     socket: socket.socket
     send_lock: threading.Lock = field(default_factory=threading.Lock)
+    contexts: ContextStore = field(default_factory=lambda: ContextStore(capacity=8))
+    context_lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def transfer(self, params: dict[str, Any]) -> ChatTransfer | None:
+        conversation = params.get("conversation")
+        if (params.get("operation") != "submit" or params.get("route") != "chat"
+                or not isinstance(conversation, dict)):
+            return None
+        cursor = conversation.get("cursor")
+        cursor = cursor if isinstance(cursor, str) else ""
+        return ChatTransfer(cursor, self.contexts.export(cursor))
+
+    def apply(self, transfer: ChatTransfer) -> bool:
+        if transfer.change is None:
+            return True
+        cursor, state = transfer.change
+        with self.context_lock:
+            # A late worker must never repopulate a cleared conversation.
+            prior = self.contexts.export(transfer.cursor)
+            if transfer.cursor and prior is None:
+                return False
+            if state is None:
+                if prior is not None:
+                    self.contexts.clear(prior.lineage)
+            elif prior is not None and prior.lineage != state.lineage:
+                return False
+            else:
+                self.contexts.restore(cursor, state)
+        return True
 
     def send_bytes(self, payload: bytes) -> None:
         with self.send_lock:
@@ -124,7 +163,8 @@ _FACADE_METHODS = {
 
 
 def _call_facade(
-    application: ApplicationFacade, method: str, params: dict[str, Any], context: BridgeContext
+    application: ApplicationFacade, method: str, params: dict[str, Any], context: BridgeContext,
+    transfer: ChatTransfer | None = None,
 ) -> Any:
     if method == "status":
         return {
@@ -133,17 +173,22 @@ def _call_facade(
         }
     if method == "ui.request":
         from core.tui.service_bridge import bridge_request
-        from core.web.presentation import AssistantLines
+        from core.web.presentation import ChatProgress
 
         if params.get("stream") is True and params.get("route") == "chat":
-            lines = AssistantLines()
+            stream = ChatProgress()
 
             def progress(info: dict[str, Any]) -> None:
-                if text := lines.take(info):
-                    context.emit("chunk", text)
+                event = stream.take(info)
+                if not event:
+                    return
+                if event["kind"] == "status":
+                    context.emit("progress", {"kind": event["stage"]})
+                elif event["kind"] == "assistant_delta":
+                    context.emit("chunk", event["message"])
 
-            return bridge_request(params, application.paths, progress_callback=progress)
-        return bridge_request(params, application.paths)
+            return bridge_request(params, application.paths, progress_callback=progress, transfer=transfer)
+        return bridge_request(params, application.paths, transfer=transfer)
     if method == "workspace.list":
         return application.list_workspaces(**params)
     if method == "workspace.get":
@@ -153,13 +198,13 @@ def _call_facade(
     return application.delete_workspace(**params)
 
 
-def _chat_budget(paths: RuntimePaths) -> float:
+def _chat_budget(paths: RuntimePaths, *, with_summary: bool = False) -> float:
     """Allow model time plus retrieval and finalization only for interactive chat."""
     from core.config_center import ConfigCenter
 
     config = ConfigCenter(paths.config_path)
     try:
-        timeout = float(config.get_llm_provider_config().get("timeout", 60))
+        timeout = active_model(config).timeout * (2 if with_summary else 1)
         rag = config.validated_rag_config()
         if rag["provider"] != "local":
             timeout += rag["timeout_seconds"]
@@ -178,6 +223,7 @@ def _request_worker(
     handler: Handler | None,
     request_id: str,
     max_frame_bytes: int,
+    transfer: ChatTransfer | None = None,
 ) -> None:
     """Run one request outside the bridge parent so it can be terminated safely."""
     log_session = None
@@ -224,6 +270,13 @@ def _request_worker(
             )
         except (TypeError, ValueError):
             payload = _fallback_frame(request_id, "internal_error", max_frame_bytes)
+        else:
+            if (transfer is not None and transfer.change is not None
+                    and frame["type"] == "result" and isinstance(frame.get("result"), dict)
+                    and frame["result"].get("ok") is True):
+                # Never return the full old state or commit a fallback/error frame.
+                pipe.send(("terminal", payload, ChatTransfer(transfer.cursor, None, transfer.change)))
+                return
         pipe.send(("terminal", payload))
 
     try:
@@ -238,19 +291,23 @@ def _request_worker(
         )
         context = BridgeContext(emit, cancelled)
         application = ApplicationFacade(paths)
-        if handler is None:
+        # UI requests dispatch through service_bridge, which owns its services.
+        # Load them under the request deadline, after reporting worker readiness.
+        if handler is None and method != "ui.request":
             application._workspace_service()
-            if method == "ui.request":
-                from core.tui import service_bridge  # noqa: F401
         budget = 0.0
         if (handler is None and method == "ui.request" and params.get("stream") is True
                 and params.get("operation") == "submit" and params.get("route") == "chat"):
-            budget = _chat_budget(paths)
+            budget = _chat_budget(
+                paths,
+                with_summary=transfer is not None
+                and params.get("value") not in ("/compact", "/new"),
+            )
         pipe.send(("ready", budget))
         result = (
             handler(context, params)
             if handler is not None
-            else _call_facade(application, method, params, context)
+            else _call_facade(application, method, params, context, transfer)
         )
         if isinstance(result, AppResult):
             if result.ok:
@@ -649,6 +706,7 @@ class TUIBridgeServer:
                 handler,
                 request_id,
                 self.max_frame_bytes,
+                connection.transfer(params) if method == "ui.request" and handler is None else None,
             ),
             name=f"tui-worker-{request_id[:12]}",
         )
@@ -752,7 +810,7 @@ class TUIBridgeServer:
                     continue
                 self._stop_worker(active)
                 if kind == "terminal":
-                    self._finish_bytes(active, message[1])
+                    self._finish_bytes(active, message[1], message[2] if len(message) > 2 else None)
                 else:
                     self._finish_error(active, "internal_error", "bridge worker failed")
                 return
@@ -839,11 +897,15 @@ class TUIBridgeServer:
         if failed:
             self._abort(active)
 
-    def _finish_bytes(self, active: _ActiveRequest, payload: bytes) -> None:
+    def _finish_bytes(
+        self, active: _ActiveRequest, payload: bytes, transfer: ChatTransfer | None = None,
+    ) -> None:
         with active.lock:
             if active.terminal:
                 return
             active.terminal = True
+            if transfer is not None and not active.connection.apply(transfer):
+                payload = self._fallback_error_bytes(active.request_id, "context_expired")
         self._retire(active)
         try:
             active.connection.send_bytes(payload)

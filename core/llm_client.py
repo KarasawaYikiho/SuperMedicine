@@ -126,9 +126,8 @@ class TrackedLLMClient(LLMClient):
         usage: Any = response.get("usage")
         if not usage or not isinstance(usage, dict):
             logger.debug(
-                "LLM usage unavailable or malformed: provider=%s model=%s usage_type=%s",
+                "LLM usage unavailable or malformed: provider=%s usage_type=%s",
                 self._provider,
-                response.get("model", "unknown"),
                 type(usage).__name__,
             )
             return
@@ -143,9 +142,8 @@ class TrackedLLMClient(LLMClient):
             return
         if prompt_tokens == 0 and completion_tokens == 0:
             logger.debug(
-                "LLM usage contains zero tokens: provider=%s model=%s",
+                "LLM usage contains zero tokens: provider=%s",
                 self._provider,
-                response.get("model", "unknown"),
             )
             return
 
@@ -216,10 +214,9 @@ def create_llm_client(provider: str, **kwargs: Any) -> LLMClient:
     api_format = _infer_api_format(normalized_provider, kwargs)
     kwargs.setdefault("provider", normalized_provider)
     logger.debug(
-        "Creating LLM client: provider=%s api_format=%s config=%s",
+        "Creating LLM client: provider=%s api_format=%s",
         normalized_provider,
         redact_sensitive(api_format),
-        redact_sensitive(kwargs),
     )
 
     if api_format in ("openai", "openai_responses", "responses"):

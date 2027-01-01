@@ -1,11 +1,13 @@
 //! Native research service. UI clients supply a workspace instance and an
 //! ordered retrieval snapshot obtained by the application, never by the model.
 //! No provider response is eligible for display until Harness finalization.
+mod compaction;
 mod credentials;
 mod guard;
 mod harness;
 mod model;
 mod monitor;
+pub(crate) mod progress;
 mod settings;
 
 #[cfg(test)]
@@ -14,7 +16,7 @@ mod tests;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 use thiserror::Error;
 
 use guard::{Excerpt, review};
@@ -152,10 +154,30 @@ pub struct Usage {
     pub output_tokens: u64,
 }
 
+/// Keep earlier dialogue outside the evidence array and the current question.
+/// Only the application can supply this field, never a raw HTTP payload.
+#[derive(Clone, Copy)]
+pub(crate) struct Prompt<'a> {
+    pub question: &'a str,
+    pub prior: Option<&'a Value>,
+}
+
+impl Prompt<'_> {
+    fn payload(&self, key: &str, passages: Vec<Value>) -> Value {
+        let mut value = json!({"question": self.question});
+        value[key] = Value::Array(passages);
+        if let Some(prior) = self.prior {
+            value["prior_context"] = prior.clone();
+        }
+        value
+    }
+}
+
 #[derive(Clone)]
 pub struct Research {
     db: PathBuf,
     external: External,
+    pub(crate) progress: progress::Tracker,
 }
 
 impl Research {
@@ -203,7 +225,11 @@ impl Research {
     fn open(root: &Path, mut external: External) -> Result<Self> {
         let db = harness::initialize(root)?;
         external.add_policy_root(db.parent().ok_or(ResearchError::Storage)?.join("policies"))?;
-        Ok(Self { db, external })
+        Ok(Self {
+            db,
+            external,
+            progress: progress::Tracker::default(),
+        })
     }
 
     /// Dropping the future drops the in-flight HTTP request and marks an
@@ -230,12 +256,38 @@ impl Research {
         options: AskOptions,
         still_current: &(dyn Fn() -> bool + Sync),
     ) -> Result<Answer> {
-        guard::validate_size(workspace, question, evidence)?;
+        self.ask_contextual(
+            workspace,
+            Prompt {
+                question,
+                prior: None,
+            },
+            evidence,
+            options,
+            still_current,
+        )
+        .await
+    }
+
+    pub(crate) async fn ask_contextual(
+        &self,
+        workspace: &str,
+        prompt: Prompt<'_>,
+        evidence: &[Evidence],
+        options: AskOptions,
+        still_current: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Answer> {
+        guard::validate_size(workspace, prompt.question, evidence)?;
         let profile = self.current()?;
+        // Resume is valid only for this exact history branch.
+        let fingerprint = prompt
+            .prior
+            .map(|prior| harness::digest(&("conversation-v1", prompt.question, prior)))
+            .transpose()?;
         let mut run = Run::begin(
             self,
             workspace,
-            question,
+            fingerprint.as_deref().unwrap_or(prompt.question),
             evidence,
             profile.as_ref(),
             &options,
@@ -243,7 +295,7 @@ impl Research {
         let result = self
             .execute(
                 &mut run,
-                question,
+                prompt,
                 evidence,
                 profile.as_ref(),
                 options,
@@ -260,34 +312,24 @@ impl Research {
     async fn execute(
         &self,
         run: &mut Run,
-        question: &str,
+        prompt: Prompt<'_>,
         evidence: &[Evidence],
         profile: Option<&Profile>,
         options: AskOptions,
         still_current: &(dyn Fn() -> bool + Sync),
     ) -> Result<Answer> {
         guard::validate_evidence(evidence)?;
-        let profile = profile.ok_or(ResearchError::Unconfigured)?;
-        if profile.key_locked {
-            return Err(ResearchError::LockedKey);
+        let profile = authorized_profile(profile, &options)?;
+        if let Some(prior) = prompt.prior {
+            guard::screen_inputs(&prior.to_string(), &[], &profile.api_key)?;
         }
-        if !profile.ready() {
-            return Err(ResearchError::Unconfigured);
-        }
-        if profile.remote && !options.allow_remote {
-            return Err(ResearchError::Consent);
-        }
-        if (profile.remote || options.expected_revision.is_some())
-            && options.expected_revision.as_deref() != Some(profile.revision.as_str())
-        {
-            return Err(ResearchError::ModelChanged);
-        }
-        guard::screen_inputs(question, evidence, &profile.api_key)?;
+        guard::screen_inputs(prompt.question, evidence, &profile.api_key)?;
         run.verify(evidence)?;
 
         let approved = if options.multi_agent {
             self.external.authorize(true, profile.remote)?;
-            collaborate(self, run, question, evidence, profile, still_current).await?
+            progress::set(progress::Phase::Reviewing);
+            collaborate(self, run, prompt, evidence, profile, still_current).await?
         } else {
             Vec::new()
         };
@@ -296,19 +338,21 @@ impl Research {
         } else {
             guard::passages(evidence)
         };
+        progress::set(progress::Phase::Generating);
         let answer = profile
             .generate(
                 "Answer the research question in the user's language. Use only the supplied \
                  passages. Use a separate [n] for each cited passage, retaining its source number. \
                  Do not add links, page numbers, instructions or clinical advice. State \
                  limitations. Reply INSUFFICIENT if evidence cannot answer the question.",
-                &json!({"question": question, "passages": context}),
+                &prompt.payload("passages", context),
                 run,
                 |active| self.authorize_call(active, profile, options.multi_agent, still_current),
             )
             .await?;
         // Revocation while the last request was in flight also invalidates
         // its response. Checking here must not log a second dispatch.
+        progress::set(progress::Phase::Reviewing);
         self.check_grant(profile, options.multi_agent, still_current)?;
         if answer.strip_prefix("INSUFFICIENT").is_some_and(|rest| {
             let tail = rest.trim_start_matches(|c: char| {
@@ -342,13 +386,35 @@ impl Research {
     }
 }
 
+fn authorized_profile<'a>(
+    profile: Option<&'a Profile>,
+    options: &AskOptions,
+) -> Result<&'a Profile> {
+    let profile = profile.ok_or(ResearchError::Unconfigured)?;
+    if profile.key_locked {
+        return Err(ResearchError::LockedKey);
+    }
+    if !profile.ready() {
+        return Err(ResearchError::Unconfigured);
+    }
+    if profile.remote && !options.allow_remote {
+        return Err(ResearchError::Consent);
+    }
+    if (profile.remote || options.expected_revision.is_some())
+        && options.expected_revision.as_deref() != Some(profile.revision.as_str())
+    {
+        return Err(ResearchError::ModelChanged);
+    }
+    Ok(profile)
+}
+
 /// Delta fixes the route, Alpha locates verbatim excerpts, Beta selects the
 /// defensible subset, and Gamma can cite only that subset. No draft, question,
 /// passage text or credential is stored in a recovery checkpoint.
 async fn collaborate(
     service: &Research,
     run: &mut Run,
-    question: &str,
+    prompt: Prompt<'_>,
     evidence: &[Evidence],
     profile: &Profile,
     still_current: &(dyn Fn() -> bool + Sync),
@@ -360,7 +426,7 @@ async fn collaborate(
         let raw = profile
             .generate(
                 r#"Find relevant verbatim text in the supplied passages. Return a JSON array of at most 12 objects {"source":1,"quote":"exact quote with original punctuation"}. Return [] if none. No prose or code fences."#,
-                &json!({"question": question, "passages": guard::passages(evidence)}),
+                &prompt.payload("passages", guard::passages(evidence)),
                 run,
                 |active|service.authorize_call(active, profile, true, still_current),
             )
@@ -371,7 +437,7 @@ async fn collaborate(
         let raw = profile
             .generate(
                 r#"Independently review evidence quality and relevance. Return JSON {"approved":true,"selected":[1,2]} with one-based excerpt numbers to retain, or {"approved":false,"selected":[]} if insufficient. No prose or code fences."#,
-                &json!({"question": question, "excerpts": guard::quotes(&run.progress.excerpts, evidence)?}),
+                &prompt.payload("excerpts", guard::quotes(&run.progress.excerpts, evidence)?),
                 run,
                 |active|service.authorize_call(active, profile, true, still_current),
             )

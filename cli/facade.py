@@ -121,6 +121,29 @@ _FORWARDED_COMMANDS = {
 }
 
 
+def _show_task_result(result: dict[str, Any], *, full: bool) -> None:
+    """Show a readable response on a terminal. Preserve redirected result envelopes."""
+    if not full and sys.stderr.isatty():
+        action = result.get("action")
+        if action == "llm.chat" or result.get("status") in {"llm_error", "llm_configuration_error"}:
+            from core.web.presentation import public_chat_result
+
+            view = public_chat_result(result)
+            if view["status"] == "success":
+                logger.info("%s", view["display"], extra={"data_output": True})
+            else:
+                logger.error("%s", view["error"]["message"], extra={"event": "CLI_CHAT_FAILED"})
+            return
+        output = result.get("output")
+        if action == "rag.query" and result.get("status") == "success" and isinstance(output, dict):
+            if output.get("status") == "success" and output.get("items") == [] and not output.get("errors"):
+                logger.info("未检索到匹配的文献。", extra={"event": "CLI_SEARCH_EMPTY"})
+            else:
+                _log_json(output)
+            return
+    _log_json(result)
+
+
 class CLI:
     """SuperMedicine CLI"""
 
@@ -215,56 +238,39 @@ class CLI:
                 result["target_path"],
             )
 
-    def status(self) -> None:
+    def status(self, *, verbose: bool = False) -> None:
         """显示项目状态"""
-        from core.config_center import ConfigCenter
-        from core.runtime_capabilities import required_runtime_snapshot
-
         from core import PUBLIC_VERSION
+        from core.services import PermissionLogSystemService
 
-        logger.info("SuperMedicine %s", PUBLIC_VERSION)
-        logger.info("=" * 40)
-        config = ConfigCenter(self.paths.config_path)
-        runtime = required_runtime_snapshot(
-            self.paths.project_root,
-            config_path=self.paths.config_path,
-            resource_root=self.paths.resource_root,
-            config=config,
-        )
+        service = self.service(PermissionLogSystemService, resource_root=self.paths.resource_root)
+        snapshot = service.require_data(service.application_status())
+        runtime = snapshot["required_runtime"]
+        config = service.config
+        config_path = self.paths.config_path
         logger.info(
-            "[RUNTIME] Harness %s | RAG %s | Agents %s",
+            "SuperMedicine %s · Harness %s · RAG %s · Agents %s",
+            PUBLIC_VERSION,
             "OK" if runtime["harness"]["healthy"] else "FAIL",
             "OK" if runtime["rag"]["healthy"] else "FAIL",
             runtime["agents"]["mode"],
+            extra={"event": "CLI_RUNTIME_STATUS"},
         )
 
-        # 检查配置
-        config_path = self.paths.config_path
         if config.load_error:
-            logger.info("[FAIL] 配置读取异常，请修复配置后重试")
-        elif config_path.is_file():
-            logger.info("[OK] 项目配置已初始化")
+            logger.error("配置读取异常，请修复配置后重试", extra={"event": "CLI_CONFIG_READ_FAILED"})
+        elif not config_path.is_file():
+            logger.warning("项目配置未初始化 (运行 'supermedicine init')", extra={"event": "CLI_CONFIG_MISSING"})
+        elif verbose:
             logger.info(
-                "[OK] 权限模式: %s (%s)",
+                "配置 %s · 权限 %s (%s)",
+                config_path,
                 config.get_permission_mode_label(),
                 config.get_file_access_config().get("mode"),
+                extra={"event": "CLI_CONFIG_READY"},
             )
-        else:
-            logger.info("[FAIL] 项目配置未初始化 (运行 'supermedicine init')")
-
-        # 检查插件
-        plugins_dir = self.paths.resource_root / "plugins"
-        if plugins_dir.exists():
-            plugin_count = len(list(plugins_dir.rglob("plugin.yaml")))
-            logger.info("[OK] 发现 %s 个插件", plugin_count)
-
-        # 检查测试
-        tests_dir = self.paths.resource_root / "tests"
-        if (tests_dir / "test_cli.py").is_file() and (
-            self.paths.resource_root / "pyproject.toml"
-        ).is_file():
-            test_count = len(list(tests_dir.glob("test_*.py")))
-            logger.info("[OK] 发现 %s 个测试模块", test_count)
+        if verbose:
+            logger.info("发现 %s 个插件", snapshot["plugin_count"], extra={"event": "CLI_PLUGINS_DISCOVERED"})
 
     def test(self) -> dict[str, Any]:
         """Run maintainer tests when source assets exist; degrade cleanly in Wheels."""
@@ -325,22 +331,15 @@ class CLI:
         params: dict | None = None,
         workspace: str | None = None,
         agents: str | None = None,
+        *,
+        json_output: bool = False,
     ) -> dict:
         """执行任务 — 真实执行用户任务与医疗插件"""
         from core.kernel import Kernel
-        from permission.redaction import redact_sensitive
         from permission.policy import ensure_default_policy_in
         from core.workspace import WorkspaceManager
 
-        # 确定项目根目录
         project_dir = self.paths.project_root
-
-        from core import PUBLIC_VERSION
-
-        logger.info("SuperMedicine %s — 任务执行", PUBLIC_VERSION)
-        logger.info("任务: %s", redact_sensitive(task))
-        logger.info("=" * 50)
-
         execution_params = params
         if workspace is not None:
             workspace_info = WorkspaceManager(project_dir).get_workspace(workspace)
@@ -351,7 +350,8 @@ class CLI:
             }
             execution_params = dict(params or {})
             execution_params["_workspace"] = workspace_context
-            logger.info("Workspace: %s", workspace_info.id)
+            if verbose:
+                logger.info("工作区 %s", workspace_info.id, extra={"event": "CLI_WORKSPACE_SELECTED"})
 
         # 初始化 Kernel（集成 PermissionEngine）
         policies_dir = self.paths.data_root / "policies"
@@ -366,19 +366,12 @@ class CLI:
 
         try:
             if verbose:
-                logger.info("[OK] Kernel 已初始化")
-                logger.info("     Config: %s", kernel._config_path)
-                logger.info("     Plugins: %s", kernel._plugins_dir)
-                logger.info("     Policies: %s", kernel._policies_dir)
-                logger.info("     PermissionEngine: 已激活")
-                logger.info("     Checkpoints: %s", kernel.checkpoint_manager.base_dir)
-
-            # 发现插件
-            plugins = kernel.plugin_registry.discover()
-            logger.info("[OK] 已发现 %d 个插件", len(plugins))
-            if verbose:
-                for p in plugins:
-                    logger.info("     - %s (%s)", p.name, p.type)
+                logger.info(
+                    "配置 %s · 权限策略 %s",
+                    self.paths.config_path,
+                    policies_dir,
+                    extra={"event": "CLI_KERNEL_READY"},
+                )
 
             execute_kwargs: dict[str, Any] = {
                 "plugin_name": plugin,
@@ -394,14 +387,14 @@ class CLI:
                 close()
         if verbose:
             logger.info(
-                "[STATE] agent=%s task=%s plugin=%s action=%s status=%s",
+                "agent=%s plugin=%s action=%s status=%s",
                 result.get("agent", "alpha"),
-                result.get("task", task),
                 result.get("plugin"),
                 result.get("action"),
                 result.get("status"),
+                extra={"event": "CLI_TASK_STATE"},
             )
-        _log_json(result)
+        _show_task_result(result, full=verbose or json_output)
         return result
 
     def diagnose(self) -> dict:

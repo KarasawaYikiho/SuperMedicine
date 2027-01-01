@@ -141,7 +141,8 @@ def launch_opentui_runtime(*, project_root: Path | str | None = None) -> int:
 
 def _start_bridge(project_root: Path) -> TUIBridgeServer:
     paths = RuntimePaths.resolve(project_root=project_root)
-    return TUIBridgeServer(ApplicationFacade(paths)).start()
+    # Keep the authenticated conversation while the user reads a long answer.
+    return TUIBridgeServer(ApplicationFacade(paths), idle_timeout=30 * 60).start()
 
 
 def _run_checked_mode(

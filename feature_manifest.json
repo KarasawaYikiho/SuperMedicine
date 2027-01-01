@@ -1173,6 +1173,12 @@
       "expected_result": "Returns context for the selected configuration."
     },
     {
+      "feature_id": "web:GET /api/v1/llm/current",
+      "category": "web",
+      "entrypoint": "web:GET /api/v1/llm/current",
+      "expected_result": "Returns the current model, safe destination, remote flag and revision for request authorization."
+    },
+    {
       "feature_id": "web:GET /api/v1/llm/providers",
       "category": "web",
       "entrypoint": "web:GET /api/v1/llm/providers",
@@ -1309,6 +1315,12 @@
       "category": "web",
       "entrypoint": "web:POST /api/v1/chat",
       "expected_result": "Returns the shared runtime answer or a controlled error for the submitted workspace request."
+    },
+    {
+      "feature_id": "web:POST /api/v1/chat/context",
+      "category": "web",
+      "entrypoint": "web:POST /api/v1/chat/context",
+      "expected_result": "Compacts or clears a conversation bound to the current workspace, paper and model."
     },
     {
       "feature_id": "web:POST /api/v1/experiments",
@@ -1513,6 +1525,54 @@
       "category": "web",
       "entrypoint": "web:WEBSOCKET /ws/chat",
       "expected_result": "Delivers progress and the final chat result or a controlled error for the submitted workspace."
+    },
+    {
+      "feature_id": "native:chat-progress",
+      "category": "native",
+      "entrypoint": "GET /api/v1/chat/progress/{request_id}",
+      "expected_result": "Reports the active request phase without exposing drafts or evidence."
+    },
+    {
+      "feature_id": "conversation:context",
+      "category": "conversation",
+      "entrypoint": "Web / Desktop / Terminal > /context | /compact | /new",
+      "expected_result": "Displays history usage, preserves recent turns, summarizes older ones with the authorized model and falls back to a local extract."
+    },
+    {
+      "feature_id": "conversation:timeline",
+      "category": "conversation",
+      "entrypoint": "Web / Desktop > 证据问答 | 论文问答",
+      "expected_result": "Find, star, edit, regenerate, branch from and export answers with citations and summary checkpoints."
+    },
+    {
+      "feature_id": "llm:loopback",
+      "category": "llm",
+      "entrypoint": "Settings > BaseURL",
+      "expected_result": "Connect to a local model or reverse proxy with an optional key and a custom port or path prefix."
+    },
+    {
+      "feature_id": "conversation:stream",
+      "category": "conversation",
+      "entrypoint": "Web / Desktop > 证据问答 | 论文问答 · Terminal > F2",
+      "expected_result": "Display public processing stages, stream reviewed native text or redacted WebSocket lines, then fold supporting sections while retaining the full answer."
+    },
+    {
+      "feature_id": "appearance:workbench",
+      "category": "appearance",
+      "entrypoint": "Web / Desktop > 设置 > 外观",
+      "expected_result": "Switch modes, customize the accent, background color, local image and opacity, and restore defaults."
+    },
+    {
+      "feature_id": "appearance:terminal",
+      "category": "appearance",
+      "entrypoint": "Ratatui / OpenTUI > Ctrl+T | /theme",
+      "expected_result": "Persist terminal mode, accent and background colors and blending strength."
+    },
+    {
+      "feature_id": "logs:event-format",
+      "category": "logs",
+      "entrypoint": "Web / Desktop > 运行日志 | supermedicine log show",
+      "expected_result": "Formats redacted text as [LEVEL]EVENT_CODE: message and reads older application logs."
     }
   ]
 }

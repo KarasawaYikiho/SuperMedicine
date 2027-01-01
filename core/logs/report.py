@@ -158,6 +158,8 @@ class LogReportStore:
         reports: builtins.list[dict[str, Any]] = []
         for path in sorted(self.log_dir.glob("*.json")):
             data = self._read_log_file(path)
+            records = data.get("records", [])
+            latest = records[-1] if records and isinstance(records[-1], dict) else {}
             reports.append(
                 {
                     "file": path.name,
@@ -168,7 +170,8 @@ class LogReportStore:
                     "updated_at": data.get("updated_at", data.get("created_at")),
                     "session_id": data.get("session_id"),
                     "message": _display_message(
-                        data.get("message"), severity=data.get("severity")
+                        data.get("message"), severity=data.get("severity"),
+                        module=latest.get("module") or "",
                     ),
                     "severity": normalize_log_severity(
                         data.get("severity")
@@ -467,7 +470,7 @@ class LogReportStore:
             "module": dimensions.get("module"),
             "category": dimensions.get("category"),
             "raw_message": raw_message,
-            "message": _display_message(raw_message, severity=severity),
+            "message": _display_message(raw_message, severity=severity, module=dimensions.get("module") or ""),
             "severity": severity,
         }
 
@@ -615,13 +618,8 @@ class LogReportStore:
     ) -> builtins.list[str]:
         lines: builtins.list[str] = []
         for entry in entries:
-            created_at = str(entry.get("created_at") or "")
-            severity = str(entry.get("severity") or "Info")
             message = str(entry.get("message") or entry.get("raw_message") or "")
-            message_lines = message.splitlines() or [message]
-            for index, line in enumerate(message_lines):
-                prefix = f"{created_at} {severity} " if index == 0 else ""
-                lines.append(f"{prefix}{line}".rstrip())
+            lines.extend(message.splitlines())
         if max_lines is not None:
             return lines[-max_lines:]
         return lines

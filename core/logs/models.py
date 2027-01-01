@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from core.logs.formatting import event_code, event_lines
 from permission.redaction import redact_path_for_display
 
 
@@ -158,21 +159,20 @@ def detect_log_severity(message: str, *, default: str = "Info") -> str:
     return normalize_log_severity(default)
 
 
-def format_log_message(message: str, *, severity: str | None = None) -> str:
-    """Ensure a log message has one leading severity marker without duplicating legacy labels."""
+def format_log_message(message: str, *, severity: str | None = None, module: str = "") -> str:
+    """Normalize legacy labels for display without changing stored JSON records."""
 
     safe_message = str(message or "").strip()
     if not safe_message:
-        return safe_message
-    if _SEVERITY_PREFIX.match(safe_message):
         return safe_message
     label = (
         normalize_log_severity(severity)
         if severity
         else detect_log_severity(safe_message)
     )
-    return f"【{label}】 {safe_message}"
+    text = _SEVERITY_PREFIX.sub("", safe_message, count=1).lstrip()
+    return event_lines(text, label, event_code(module, "entry") if module else "LOG_REPORT_ENTRY")
 
 
-def _display_message(message: Any, *, severity: str | None = None) -> str:
-    return format_log_message(str(message or ""), severity=severity)
+def _display_message(message: Any, *, severity: str | None = None, module: str = "") -> str:
+    return format_log_message(str(message or ""), severity=severity, module=module)

@@ -1,6 +1,27 @@
 # Changelog
 
-Source version **Beta0.6.0**.
+Source version **Beta0.6.1**.
+
+## [Beta0.6.1]
+
+### 对话与论文阅读
+
+- 输入框旁的用量环显示对话历史占用。默认预算为 4,096 个 Token。达到 80% 时，已授权的模型会概括较早的问答。摘要调用可能额外计费，调用失败时自动改用本地摘要。
+- 点击回答下方的「更多」可收藏、编辑问题或从本轮继续。使用 `/find` 查找内容，`/export` 导出完整对话和引用。每个工作区和每篇论文分别保留上下文。
+- 问答实时显示处理进度。原生版和论文阅读器在复核通过后分段显示正文。回答有明确结论时，分析段落自动收起，可随时展开。支持显示内嵌图片。
+- 在「设置 → 模型服务」中选择 Ollama、LM Studio 或本机反向代理，核对 BaseURL 和模型名称后即可使用。
+
+### 界面与终端
+
+- 在「设置 → 外观」中调整主题色、背景图片和不透明度。亚克力面板、动效及自动折叠可分别开关。
+- 终端按 Ctrl+T 调整主题，按 F2 查看处理步骤。命令行默认精简状态信息，使用 `status --verbose` 查看详情。日志统一标注级别和事件名。
+- 在工作台内打开统计与绘图，返回后可继续原对话，计算结果也会保留。修复 Windows 桌面窗口关闭后服务偶尔未退出的问题。切换工作区、清空对话或停止接收时，过期回答不会覆盖当前草稿。
+
+### Windows 安装与更新
+
+下载 `SuperMedicine.Beta0.6.1.zip` 和同名 `.sha256` 文件，核对校验值后完整解压。原生版直接打开 `SuperMedicineNative.exe`。已有 Python 工作区请运行 `SuperMedicineInstaller.exe`，再从安装目录打开 `SuperMedicineGUI.exe`。两个桌面入口均需要 Microsoft Edge WebView2。
+
+[安装与更新](docs/guides/INSTALL.md) · [对话与阅读器](docs/guides/WEB.md) · [English guide](README.md) · [MITNC-1.0](LICENSE) · [第三方许可](THIRD_PARTY_NOTICES.md)
 
 ## [Beta0.6.0]
 

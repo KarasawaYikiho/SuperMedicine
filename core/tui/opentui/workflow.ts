@@ -1,4 +1,5 @@
 import { BridgeError } from "./bridge.ts"
+import { normalizeTheme } from "./theme.ts"
 import { safeAnswer, safeUiText } from "./ui_safety.ts"
 
 function invalidResponse() {
@@ -59,23 +60,55 @@ function searchCandidates(response) {
   }
 }
 
+function checkedContext(info) {
+  if (!info || typeof info.cursor !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(info.cursor) ||
+      ![info.used, info.budget, info.turns, info.retained, info.compacted].every(n => Number.isSafeInteger(n) && n >= 0) ||
+      info.budget < 1024 || info.budget > 8192 || info.retained + info.compacted !== info.turns ||
+      !["none", "local", "model"].includes(info.method) || typeof info.summary !== "string") throw invalidResponse()
+  const { used, budget, turns, retained, compacted, method } = info
+  return { used, budget, turns, retained, compacted, method, summary: safeAnswer(info.summary) }
+}
+
+export function contextLabel(usage, compact = false) {
+  const used = usage?.used || 0
+  const budget = usage?.budget || 4096
+  const percent = Math.min(100, Math.floor(100 * used / budget))
+  const method = usage?.method === "model" ? "模型摘要" : "本地摘要"
+  return "上下文 " + percent + "%" + (compact ? "" : "  ≈" + used + "/" + budget + " Token") +
+    (usage?.compacted ? "  ·  " + method + " " + usage.compacted + " 轮" : "")
+}
+
+function contextDetail(usage) {
+  return [
+    contextLabel(usage),
+    "保留原文 " + (usage?.retained || 0) + " 轮 · 已压缩 " + (usage?.compacted || 0) + " 轮",
+    "按对话历史估算。达到 80% 时自动压缩，模型摘要失败时使用本地摘要。",
+    "/compact 立即压缩    /new 开始新对话",
+    usage?.summary,
+  ].filter(Boolean).join("\n\n")
+}
+
 // Shared by the native shell and the integration tests. The catalog contains
 // local records only; a search must never silently turn into a local refresh.
 export function createUiWorkflow(callUi) {
   const pageFixtures = {}
   const pageNotices = {}
-  const context = { workspace: "", provider: "", currentView: "chat" }
+  const context = { theme: normalizeTheme(), workspace: "", provider: "", currentView: "chat", generation: 0, instance: "", model: "", origin: "", remote: true, usage: null }
+  let instance = ""
+  let revision = ""
+  let cursor = ""
+  let chatSerial = 0
   let refreshSerial = 0
   let workspaceId = ""
 
-  async function request(payload, signal?, onChunk?) {
+  async function request(payload, signal?, onChunk?, onProgress?) {
     // Each bridge worker reads the shared last selection. Bind actions to
     // the catalog shown in this terminal, including an explicit global chat.
     if ((payload.operation === "submit" && payload.route === "chat") ||
         (payload.operation === "action" && ["paper", "experience", "tool", "dialog"].includes(payload.route))) {
       payload.workspace_id = workspaceId
     }
-    const response = await callUi(payload, signal, onChunk)
+    const response = await callUi(payload, signal, onChunk, onProgress)
     if (response?.ok !== true) throw new BridgeError(response?.error?.code || "operation_failed", "操作未完成")
     return response
   }
@@ -89,7 +122,22 @@ export function createUiWorkflow(callUi) {
     for (const key of Object.keys(pageNotices)) delete pageNotices[key]
     Object.assign(pageFixtures, data.pages)
     Object.assign(pageNotices, data.notices || {})
-    workspaceId = data.runtime_state?.last_workspace_id || ""
+    const nextWorkspace = data.runtime_state?.last_workspace_id || ""
+    const nextInstance = data.workspace_instance || ""
+    const nextRevision = data.model_revision || ""
+    if (workspaceId !== nextWorkspace || instance !== nextInstance || revision !== nextRevision) {
+      context.generation++
+      context.usage = null
+      cursor = ""
+    }
+    workspaceId = nextWorkspace
+    instance = nextInstance
+    revision = nextRevision
+    context.theme = normalizeTheme(data.theme)
+    context.instance = nextInstance
+    context.model = safeUiText(data.chat_model, "")
+    context.origin = safeUiText(data.model_origin, "")
+    context.remote = data.model_remote !== false
     context.workspace = safeUiText(workspaceId, "")
     context.provider = safeUiText(data.current_provider, "")
     context.currentView = data.runtime_state?.current_view || "chat"
@@ -109,6 +157,10 @@ export function createUiWorkflow(callUi) {
 
   return {
     pageFixtures, pageNotices, context, refreshCatalog,
+    async saveTheme(value) {
+      await request({ operation: "theme", value })
+      context.theme = value
+    },
     saveRoute(route) {
       return request({ operation: "state", action: "set", key: "current_view", value: route })
     },
@@ -117,12 +169,40 @@ export function createUiWorkflow(callUi) {
       if (route === "tool") return afterAction(route, toolNotice(data))
       return afterAction(route, route === "paper" ? importNotice(data) : "已更新。")
     },
-    async onSubmit(route, value, signal?, onChunk?) {
-      const { data } = await request({ operation: "submit", route, value }, signal, onChunk)
+    async onSubmit(route, value, signal?, onChunk?, allowRemote = false, onProgress?) {
+      const chat = route === "chat"
+      const compact = chat && value === "/compact"
+      const clear = chat && value === "/new"
+      if (chat && value === "/context") return { message: contextDetail(context.usage), detail: true }
+      if (compact && !context.usage?.retained) throw new BridgeError("context_empty", "暂无可压缩的对话。")
+      if (clear && !cursor) return { message: "已开始新对话。", clear: true }
+      const generation = context.generation
+      const serial = chat ? ++chatSerial : 0
+      const payload = { operation: "submit", route, value, ...(chat ? {
+        conversation: { ...(cursor ? { cursor } : {}), budget: 4096, auto: true },
+        model_revision: revision, workspace_instance: instance, allow_remote: allowRemote && !clear,
+      } : {}) }
+      let data
+      try {
+        data = (await request(payload, signal, onChunk, onProgress)).data
+      } catch (error) {
+        if (!clear || error?.code !== "context_expired") throw error
+        data = { message: "已开始新对话。" }
+      }
       if (signal?.aborted) throw new BridgeError("cancelled", "已取消")
-      const answer = safeAnswer(data?.message)
+      const usage = chat && data?.context ? checkedContext(data.context) : null
+      if (compact && !usage) throw invalidResponse()
+      const answer = compact ? contextDetail(usage) : safeAnswer(data?.message)
       if (!answer) throw invalidResponse()
-      return afterAction(route, answer, signal)
+      const outcome = await afterAction(route, answer, signal)
+      // A cancelled refresh or a late reply cannot rebind the next question.
+      if (chat && !signal?.aborted && generation === context.generation && serial === chatSerial) {
+        if (clear || usage) {
+          cursor = clear ? "" : data.context.cursor
+          context.usage = clear ? null : usage
+        }
+      }
+      return { ...outcome, clear, detail: compact }
     },
     async onAction(route, input) {
       const value = input.trim()

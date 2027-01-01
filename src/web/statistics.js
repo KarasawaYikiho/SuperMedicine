@@ -1,9 +1,48 @@
 "use strict";
-(() => {
-    const $ = id => document.getElementById(id);
+
+// The embedded and standalone views share the same static layout and handler.
+// Import only the two sections from the local page, never its scripts or head.
+export async function createStatistics() {
+    const response = await fetch("/statistics", { redirect: "error", mode: "same-origin" });
+    if (!response.ok || !response.headers.get("content-type")?.startsWith("text/html")) throw Error();
+    const page = new DOMParser().parseFromString(await response.text(), "text/html");
+    const bar = page.querySelector("body > .stats-bar");
+    const study = page.querySelector("body > .study");
+    const back = bar?.querySelector('a[href="/"]');
+    if (!back || !study || study.querySelector("script, iframe, object, embed")) throw Error();
+
+    const dialog = document.createElement("dialog");
+    dialog.id = "statistics-dialog";
+    dialog.setAttribute("aria-label", "统计与绘图");
+    const host = document.createElement("div");
+    dialog.append(host);
+    const root = host.attachShadow({ mode: "open" });
+    const style = document.createElement("link");
+    style.rel = "stylesheet";
+    style.href = "/static/statistics.css";
+    const loaded = new Promise((resolve, reject) => {
+        style.onload = resolve;
+        style.onerror = reject;
+    });
+    back.addEventListener("click", event => {
+        event.preventDefault();
+        dialog.close();
+    });
+    root.append(style, bar, study);
+    document.body.append(dialog);
+    try {
+        await loaded;
+        const hasInput = setup(root);
+        return { show: () => dialog.showModal(), hasInput };
+    } catch (error) {
+        dialog.remove();
+        throw error;
+    }
+}
+
+function setup(root) {
+    const $ = id => root.getElementById(id);
     const method = $("method"), values = $("values"), output = $("output");
-    document.documentElement.dataset.theme = sessionStorage.getItem("supermedicine.theme") ||
-        (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
     const specs = {
         "stats.descriptive": ["每行一个观测值，也可在一行输入多个数。", "19, 21, 22, 22, 23, 25, 29"],
         "stats.ttest": ["每行一个独立样本组，共两行。每组至少两个数。", "8, 11, 12, 15, 16\n10, 14, 17, 19"],
@@ -181,7 +220,9 @@
             preview = image.src = URL.createObjectURL(file);
         } else {
             if (result.time_points) survival(result.time_points);
-            table("统计摘要", ["指标","结果"], Object.entries(result).filter(([k]) => labels[k]).map(([k,v]) => [labels[k],v]));
+            const metrics = Object.entries(result).filter(([k]) => labels[k]).map(([k, v]) =>
+                [labels[k], k === "ties" && v === "breslow" ? "Breslow" : v]);
+            table("统计摘要", ["指标","结果"], metrics);
             if (result.time_points) table("生存曲线明细", ["时间","在险","事件","删失","生存率","95% 区间"],result.time_points.map(p =>
                 [p.time,p.at_risk,p.events,p.censored,p.survival_prob,fmt(p.confidence_lower)+" – "+fmt(p.confidence_upper)]));
             if (result.coefficients) table("Cox 回归系数", ["协变量","系数","标准误","HR","95% 区间","P 值"], result.coefficients.map((b,i) =>
@@ -226,4 +267,7 @@
         setTimeout(() => URL.revokeObjectURL(link.href),10000);
     };
     update();
-})();
+    return () => [values, $("title"), $("x-label"), $("y-label")].some(input => input.value.trim());
+}
+
+if (document.getElementById("sample")) setup(document);

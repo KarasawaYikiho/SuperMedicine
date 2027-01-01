@@ -6,12 +6,12 @@ Edit `project.version` in `pyproject.toml`, run `python scripts/maintainers/sync
 
 | Surface | Example |
 | --- | --- |
-| Python, installation manifest and adapter | `0.6.0b0` |
-| Rust manifest and local lockfile entry | `0.6.0-beta.0` |
-| HTTP API version | `0.6.0` |
-| Git tag and Release title | `Beta0.6.0` and `Beta 0.6.0` |
-| Windows download | `SuperMedicine.Beta0.6.0.zip` |
-| Extracted directory | `SuperMedicine v0.6.0b0` |
+| Python, installation manifest and adapter | `0.6.1b0` |
+| Rust manifest and local lockfile entry | `0.6.1-beta.0` |
+| HTTP API version | `0.6.1` |
+| Git tag and Release title | `Beta0.6.1` and `Beta 0.6.1` |
+| Windows download | `SuperMedicine.Beta0.6.1.zip` |
+| Extracted directory | `SuperMedicine v0.6.1b0` |
 
 The GitHub Release is public with `prerelease: false`, following the historical Beta convention. The release page also carries the ZIP checksum and `verification.json`.
 

@@ -3,19 +3,22 @@ use super::{
     single, success,
 };
 use crate::{
-    app::{PaperQuestion, ReaderTurn},
+    app::{Context, Conversation, PaperQuestion, ReaderTurn},
     journal::{self, NoteEdit, Scope},
     library::{ImportResult, Library, MAX_FILE_BYTES, Metadata, Workspace},
     online,
-    research::{Answer, AskOptions},
+    research::{Answer, AskOptions, progress as stages},
 };
 use axum::{
-    body::Bytes,
+    body::{Body, Bytes},
     extract::{Path, Query},
+    http::header,
+    response::{IntoResponse, Response},
     routing::{get, post},
 };
 use serde::Deserialize;
 use serde_json::json;
+use std::{convert::Infallible, task::Poll};
 
 pub(super) fn routes() -> Router<App> {
     Router::new()
@@ -49,6 +52,8 @@ pub(super) fn routes() -> Router<App> {
         .route("/workspaces/{ws}/dialog-history", get(history))
         .route("/workspaces/{ws}/runs", get(runs))
         .route("/chat", post(chat))
+        .route("/chat/context", post(context))
+        .route("/chat/progress/{id}", get(progress))
 }
 
 fn instance(headers: &HeaderMap) -> Result<&str> {
@@ -327,6 +332,8 @@ async fn runs(State(app): State<App>, h: HeaderMap, Path(ws): Path<String>) -> R
 struct Chat {
     message: String,
     workspace_id: String,
+    request_id: Option<String>,
+    conversation: Option<Conversation>,
     agent_mode: Option<String>,
     expected_revision: String,
     #[serde(default)]
@@ -354,7 +361,9 @@ fn ask_options(
         expected_revision: Some(revision),
     })
 }
-async fn chat(State(app): State<App>, h: HeaderMap, Json(data): Json<Chat>) -> Reply {
+async fn chat(State(app): State<App>, h: HeaderMap, Json(data): Json<Chat>) -> Result<Response> {
+    let instance = instance(&h)?.to_owned();
+    let stream = wants_stream(&h, &data.request_id);
     let options = ask_options(
         &app,
         data.agent_mode.as_deref(),
@@ -362,16 +371,108 @@ async fn chat(State(app): State<App>, h: HeaderMap, Json(data): Json<Chat>) -> R
         data.expected_revision,
         data.resume,
     )?;
-    let answer = app
-        .ask(&data.workspace_id, instance(&h)?, &data.message, options)
-        .await?;
-    answer_payload(answer)
+    respond(stream, async move {
+        let ws = &data.workspace_id;
+        app.research
+            .progress
+            .track(data.request_id.as_deref(), ws, &instance, None, async {
+                if let Some(conversation) = data.conversation {
+                    let (answer, context) = app
+                        .ask_conversation(ws, &instance, &data.message, options, conversation)
+                        .await?;
+                    return answer_payload(answer, Some(context));
+                }
+                let answer = app.ask(ws, &instance, &data.message, options).await?;
+                answer_payload(answer, None)
+            })
+            .await
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProgressQuery {
+    workspace_id: String,
+    paper_id: Option<String>,
+}
+
+async fn progress(
+    State(app): State<App>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+    Query(query): Query<ProgressQuery>,
+) -> Reply {
+    let ws = &query.workspace_id;
+    let instance = instance(&h)?;
+    app.library.for_workspace(ws, instance).workspace(ws)?;
+    let phase = app
+        .research
+        .progress
+        .read(&id, ws, instance, query.paper_id.as_deref())?;
+    payload(json!({"status":"success","phase":phase}))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ContextAction {
+    workspace_id: String,
+    request_id: Option<String>,
+    paper_id: Option<String>,
+    action: String,
+    conversation: Conversation,
+    agent_mode: Option<String>,
+    expected_revision: Option<String>,
+    #[serde(default)]
+    allow_remote: bool,
+}
+
+async fn context(State(app): State<App>, h: HeaderMap, Json(data): Json<ContextAction>) -> Reply {
+    let ws = &data.workspace_id;
+    let instance = instance(&h)?;
+    let paper = data.paper_id.as_deref();
+    match data.action.as_str() {
+        "clear" => {
+            let cursor = data
+                .conversation
+                .cursor
+                .as_deref()
+                .ok_or(Error::ContextEmpty)?;
+            app.clear_conversation(ws, instance, paper, cursor)?;
+            payload(json!({"status":"success"}))
+        }
+        "compact" => {
+            let options = ask_options(
+                &app,
+                data.agent_mode.as_deref(),
+                data.allow_remote,
+                data.expected_revision
+                    .ok_or(Error::Invalid("请确认当前模型。"))?,
+                false,
+            )?;
+            let context = app
+                .research
+                .progress
+                .track(
+                    data.request_id.as_deref(),
+                    ws,
+                    instance,
+                    paper,
+                    app.compact_conversation(ws, instance, paper, options, data.conversation),
+                )
+                .await?;
+            payload(json!({"status":"success","context":context}))
+        }
+        _ => Err(Error::Invalid("请选择压缩或清空上下文。")),
+    }
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ReaderChat {
     message: String,
+    request_id: Option<String>,
+    conversation: Option<Conversation>,
     page: u32,
     selection: Option<String>,
     #[serde(default)]
@@ -388,8 +489,9 @@ async fn ask_paper(
     h: HeaderMap,
     Path((ws, id)): Path<(String, String)>,
     Json(data): Json<ReaderChat>,
-) -> Reply {
-    let instance = instance(&h)?;
+) -> Result<Response> {
+    let instance = instance(&h)?.to_owned();
+    let stream = wants_stream(&h, &data.request_id);
     let options = ask_options(
         &app,
         data.agent_mode.as_deref(),
@@ -403,12 +505,98 @@ async fn ask_paper(
         selection: data.selection.unwrap_or_default(),
         history: data.history,
     };
-    answer_payload(app.ask_paper(&ws, instance, &id, question, options).await?)
+    respond(stream, async move {
+        let (answer, context) = app
+            .research
+            .progress
+            .track(
+                data.request_id.as_deref(),
+                &ws,
+                &instance,
+                Some(&id),
+                app.ask_paper(&ws, &instance, &id, question, options, data.conversation),
+            )
+            .await?;
+        answer_payload(answer, context)
+    })
+    .await
 }
 
-fn answer_payload(answer: Answer) -> Reply {
+const NDJSON: &str = "application/x-ndjson";
+
+fn wants_stream(headers: &HeaderMap, request: &Option<String>) -> bool {
+    request.is_some() && single(headers, "accept") == Some(NDJSON)
+}
+
+async fn respond(
+    stream: bool,
+    operation: impl Future<Output = Reply> + Send + 'static,
+) -> Result<Response> {
+    if !stream {
+        return Ok(operation.await?.into_response());
+    }
+
+    let (work, mut phases) = stages::observe(operation);
+    let mut work = Box::pin(work);
+    let mut reviewed = None;
+    // Poll only as the client consumes the response. With no producer task,
+    // disconnects drop the provider future and slow readers cannot queue text.
+    let events = futures_util::stream::poll_fn(move |cx| {
+        if reviewed.is_none()
+            && let Poll::Ready(result) = work.as_mut().poll(cx)
+        {
+            reviewed = Some(answer_frames(result));
+        }
+        let frame = if let Poll::Ready(Some(phase)) = phases.poll_recv(cx) {
+            json!({"type":"phase","phase":phase})
+        } else if let Some(frames) = &mut reviewed {
+            let Some(frame) = frames.next() else {
+                return Poll::Ready(None);
+            };
+            frame
+        } else {
+            return Poll::Pending;
+        };
+        Poll::Ready(Some(Ok::<_, Infallible>(Bytes::from(format!("{frame}\n")))))
+    });
+    Ok(([(header::CONTENT_TYPE, NDJSON)], Body::from_stream(events)).into_response())
+}
+
+// Only the finalized JSON response can produce text frames. Move its text
+// out of both legacy aliases, then send sources and the cursor exactly once.
+fn answer_frames(reply: Reply) -> impl Iterator<Item = Value> {
+    let response = reply.and_then(|Json(mut result)| {
+        let fields = result.as_object_mut().ok_or(Error::Internal)?;
+        fields.remove("output");
+        let Some(Value::String(text)) = fields.remove("text") else {
+            return Err(Error::Internal);
+        };
+        Ok((text, json!({"type":"done","result":result})))
+    });
+    let (text, last) = response.unwrap_or_else(|error| {
+        (
+            String::new(),
+            json!({"type":"error","error":{"code":error.code(),"message":error.to_string()}}),
+        )
+    });
+    let mut offset = 0;
+    std::iter::from_fn(move || {
+        if offset == text.len() {
+            return None;
+        }
+        let start = offset;
+        offset = text.floor_char_boundary((offset + 256).min(text.len()));
+        Some(json!({"type":"delta","text":&text[start..offset]}))
+    })
+    .chain([last])
+}
+
+fn answer_payload(answer: Answer, context: Option<Context>) -> Reply {
     let mut response = serde_json::to_value(&answer).map_err(|_| Error::Internal)?;
     response["status"] = json!("success");
     response["output"] = Value::String(answer.text);
+    if let Some(context) = context {
+        response["context"] = json!(context);
+    }
     Ok(Json(response))
 }

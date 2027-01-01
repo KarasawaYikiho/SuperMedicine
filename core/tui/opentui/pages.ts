@@ -1,36 +1,51 @@
-import { InputRenderable, MarkdownRenderable, ScrollBoxRenderable } from "@opentui/core"
-import { createActionButton, createListItem, createPanel, createText } from "./components.ts"
-import { EDITOR_COLORS, THEME } from "./theme.ts"
+import { InputRenderable, MarkdownRenderable, MouseButton, ScrollBoxRenderable } from "@opentui/core"
+import { createActionButton, createListItem, createText } from "./components.ts"
+import { bindEditor, bindTheme, themeFor } from "./theme.ts"
 import { presentationRecord, safeUiText, userFacingError } from "./ui_safety.ts"
 
-const PAGE_CONTENT = Object.freeze({
-  settings: ["暂无设置摘要", "留空提交可刷新设置。"],
-  chat: ["暂无对话", "在下方输入问题。"],
-  dashboard: ["暂无运行状态", "刷新查看工作区、模型与插件状态。"],
-  workspace: ["暂无工作区", "输入 ID 后按 Enter 创建。"],
-  paper: ["暂无论文", "选择工作区后可导入论文。"],
-  experience: ["暂无笔记", "选择工作区后可添加笔记。"],
-  tool: ["暂无工具", "选择工作区后可扫描已授权的工具。"],
-  dialog: ["暂无对话历史", "此页显示脱敏摘要。"],
-  llm: ["暂无模型配置", "请输入密钥环境变量名。"],
-  experiment: ["暂无实验", "刷新以读取实验步骤。"],
-  log: ["暂无日志", "在下方输入日志内容。"],
-  permission: ["暂无权限状态", "留空提交可刷新权限。"],
-  "self-evolution": ["暂无可预览变更", "写入前需单独确认。"],
-  diagnose: ["暂无诊断记录", "刷新以检查运行环境与配置。"],
+const EMPTY = Object.freeze({
+  settings: "暂无设置摘要", dashboard: "暂无运行状态", workspace: "暂无工作区",
+  paper: "暂无论文", experience: "暂无笔记", tool: "暂无工具", dialog: "暂无对话历史",
+  llm: "暂无模型配置", experiment: "暂无实验", log: "暂无日志",
+  permission: "暂无权限状态", "self-evolution": "暂无可预览变更", diagnose: "暂无诊断记录",
 })
 
 const FORM_ROUTES = Object.freeze({
-  settings: ["日志总上限（字节）", "输入正整数，例如 1073741824"],
+  settings: ["日志上限（字节）", "正整数"],
   workspace: ["工作区 ID", "例如 study-a"],
-  paper: ["在线检索会将关键词发送至 PubMed 或 Crossref。使用 search:关键词 或 search:crossref:关键词。", "导入本地路径、pubmed:ID 或 crossref:DOI"],
+  paper: ["在线检索会向 PubMed 或 Crossref 发送检索词。", "论文路径或 search:关键词"],
   experience: ["笔记内容", "输入研究笔记"],
-  tool: ["留空扫描全部，输入 python 或 r 筛选，输入 init 初始化。", "add:语言/工具ID 导入，check:语言/工具ID 预检"],
-  llm: ["输入模型提供方名称切换。添加用 add:名称 地址 模型 密钥环境变量名", "可附加 max_tokens=4096 等选项，勿输入密钥"],
-  permission: ["输入 multi:on 启用多智能体，输入 multi:off 关闭。", "留空刷新权限状态"],
+  tool: ["工具", "留空扫描，或输入语言"],
+  llm: ["模型提供方", "输入名称切换，添加请按 F1"],
+  permission: ["多智能体", "multi:on 或 multi:off"],
   experiment: ["实验协议", "输入协议名称"],
   log: ["日志内容", "输入脱敏日志内容"],
 })
+
+const HINTS = Object.freeze({
+  settings: ["Ctrl+T 打开主题设置。", "输入日志上限（字节），留空可刷新。"],
+  chat: [
+    "/context  查看历史用量、已压缩轮数和摘要",
+    "/compact  立即压缩     /new  新对话",
+    "F2  展开或收起处理步骤",
+    "/history  最近八轮和处理步骤     /find 关键词  查找问答",
+    "Ctrl+R  调回上一个问题     /theme  主题设置",
+    "历史用量达到 80% 时自动摘要，模型失败时在本机提取。",
+  ],
+  workspace: ["输入 ID 新建工作区，选择已有工作区后按 Enter 打开。"],
+  paper: ["search:关键词 或 search:crossref:关键词 在线检索。", "输入路径、pubmed:ID 或 crossref:DOI 导入论文。"],
+  tool: ["留空扫描，输入 python 或 r 筛选，init 初始化。", "add:语言/工具ID 导入，check:语言/工具ID 预检。"],
+  llm: ["输入提供方名称切换。添加格式如下。", "add:名称 BaseURL 模型 [密钥环境变量名]",
+    "本机示例  add:local http://127.0.0.1:11434/v1 模型名",
+    "可附加 api_format=responses 或 max_tokens=4096。", "远程服务需指定密钥环境变量，请勿粘贴密钥。"],
+  permission: ["multi:on 启用多智能体，multi:off 关闭，留空刷新。"],
+  dialog: ["此页显示脱敏事件。对话页可用 /history 查看最近问答。"],
+})
+
+export function helpFor(route) {
+  return [route.label, ...(HINTS[route.id] || [ACTION_LABELS[route.id]])]
+}
+
 const ACTION_LABELS = Object.freeze({
   settings: "应用日志上限",
   dashboard: "刷新状态",
@@ -48,24 +63,14 @@ const ACTION_LABELS = Object.freeze({
 })
 
 function addEmptyState(renderer, page, route, notice = "") {
-  const [title, body] = PAGE_CONTENT[route.id]
-  const empty = createPanel(renderer, {
-    id: `page-empty-${route.id}`,
-    width: "100%",
-    height: "auto", minHeight: 4, flexShrink: 0,
-    flexDirection: "column",
-    paddingX: 1,
-  })
-  empty.add(createText(renderer, { content: title }))
-  empty.add(createText(renderer, {
-    content: safeUiText(notice, body),
-    fg: notice ? THEME.warning : THEME.muted,
-    height: "auto", wrapMode: "char",
+  page.add(createText(renderer, {
+    id: "page-empty-" + route.id, content: safeUiText(notice, EMPTY[route.id]),
+    tone: notice ? "warning" : "muted", height: "auto", wrapMode: "char",
   }))
-  page.add(empty)
 }
 
 export function createPage(renderer, route, resources) {
+  const THEME = themeFor(renderer)
   const page = new ScrollBoxRenderable(renderer, {
     id: `page-${route.id}`,
     width: "100%",
@@ -77,7 +82,10 @@ export function createPage(renderer, route, resources) {
     border: false,
     backgroundColor: THEME.background,
     contentOptions: { flexDirection: "column", gap: 1, paddingX: 2, paddingY: 1 },
-    verticalScrollbarOptions: { trackOptions: { backgroundColor: THEME.surfaceRaised } },
+  })
+  bindTheme(renderer, page, (node, colors) => {
+    node.backgroundColor = colors.background
+    node.verticalScrollBar.trackOptions = { backgroundColor: colors.surfaceRaised, foregroundColor: colors.emphasis }
   })
   page.focusable = false
   const records = Array.isArray(resources.pageFixtures?.[route.id])
@@ -86,13 +94,23 @@ export function createPage(renderer, route, resources) {
   const subheading = route.id !== "chat" && records.length ? `${records.length} 条记录` : ""
   page.add(createText(renderer, {
     content: route.label + (subheading ? "   /   " + subheading : ""),
-    fg: THEME.accent, wrapMode: "none", truncate: true,
+    tone: "emphasis", wrapMode: "none", truncate: true,
   }))
 
   if (route.id === "chat") {
     page.add(createText(renderer, {
-      id: "chat-preview", content: resources.preview ? "接收中（尚未完成）\n" + resources.preview : "",
-      height: "auto", wrapMode: "word", flexShrink: 0, visible: Boolean(resources.preview), fg: THEME.muted,
+      id: "chat-preview", content: "", height: "auto", wrapMode: "char",
+      flexShrink: 0, visible: false, tone: "muted",
+    }))
+    page.add(createText(renderer, {
+      id: "chat-steps", content: "", visible: false, tone: "emphasis", truncate: true,
+      onMouseOver() { renderer.setMousePointer("pointer") },
+      onMouseOut() { renderer.setMousePointer("default") },
+      onMouseUp(event) {
+        if (event.button !== MouseButton.LEFT) return
+        event.stopPropagation()
+        resources.toggleSteps()
+      },
     }))
     const answer = createText(renderer, {
       id: "chat-answer", content: resources.answer || "", height: "auto",
@@ -104,18 +122,14 @@ export function createPage(renderer, route, resources) {
       visible: !resources.answer,
       width: "100%",
       height: "auto", flexShrink: 0,
-      content: [
-        "## 证据问答",
-        "在工作区中导入文献后，可根据已索引的正文提问。",
-        "远程模型可能收到问题和文献片段。发送前请确认数据授权。",
-      ].join("\n\n"),
+      content: "导入文献后，可根据正文提问。",
       syntaxStyle: resources.markdownSyntaxStyle,
       fg: THEME.text,
       renderNode(token) {
         if (token.type !== "heading" && token.type !== "paragraph") return undefined
         return createText(renderer, {
           content: token.text || token.raw, height: "auto", wrapMode: "char",
-          fg: token.type === "heading" ? THEME.accent : THEME.text,
+          tone: token.type === "heading" ? "emphasis" : "text",
         })
       },
     }))
@@ -125,16 +139,21 @@ export function createPage(renderer, route, resources) {
   let field = null
   if (form) {
     page.add(createText(renderer, {
-      content: form[0], fg: THEME.muted, height: "auto", flexShrink: 0, wrapMode: "char",
+      content: form[0], tone: "muted", height: "auto", flexShrink: 0, wrapMode: "char",
     }))
-    field = new InputRenderable(renderer, {
+    field = bindEditor(renderer, new InputRenderable(renderer, {
       id: `page-field-${route.id}`,
       width: "100%",
       placeholder: form[1],
       value: resources.fieldValue || "",
-      ...EDITOR_COLORS,
-    })
+    }))
     page.add(field)
+  }
+
+  if (route.id === "settings" && resources.openTheme) {
+    page.add(createActionButton(renderer, {
+      id: "page-theme", label: "主题设置", onActivate: resources.openTheme,
+    }))
   }
 
   const feedback = createText(renderer, {
@@ -142,7 +161,7 @@ export function createPage(renderer, route, resources) {
     content: resources.feedback || "",
     height: "auto",
     wrapMode: "word",
-    visible: Boolean(resources.feedback), fg: THEME.warning,
+    visible: Boolean(resources.feedback), tone: "warning",
   })
   let busy = false
   async function execute(operation) {
@@ -215,7 +234,7 @@ export function createPage(renderer, route, resources) {
     addButton()
     if (resources.candidates?.length) {
       addRecords(resources.candidates, "candidate")
-      page.add(createText(renderer, { content: route.id === "paper" ? "本地论文" : "工作区工具", fg: THEME.accent }))
+      page.add(createText(renderer, { content: route.id === "paper" ? "本地论文" : "工作区工具", tone: "emphasis" }))
     }
   }
   addRecords(records, "record")

@@ -2,17 +2,12 @@ use super::{Focus, HINTS, PAGES, Screen};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
-    style::{Color, Style, Stylize},
+    style::{Style, Stylize},
     text::{Line, Span},
     widgets::{Block, Clear, Paragraph, Wrap},
 };
 use std::collections::VecDeque;
 use unicode_width::UnicodeWidthStr;
-const INK: Color = Color::Rgb(226, 239, 237);
-const MUTED: Color = Color::Rgb(146, 173, 172);
-const ACCENT: Color = Color::Rgb(114, 224, 195);
-const PANEL: Color = Color::Rgb(22, 40, 42);
-const BG: Color = Color::Rgb(15, 27, 30);
 
 pub(super) fn printable(c: char) -> bool {
     !c.is_control()
@@ -88,22 +83,25 @@ pub(super) fn hit(text: &str, at: usize, width: u16, column: u16) -> usize {
 }
 pub(super) fn render(frame: &mut Frame, state: &mut Screen) {
     let area = frame.area();
-    frame.render_widget(Block::new().bg(BG).fg(INK), area);
+    let colors = state.theme.palette();
+    frame.render_widget(Block::new().bg(colors.bg).fg(colors.ink), area);
     if area.width < 38 || area.height < 12 {
         state.nav_width = 0;
         state.nav_rows = 0;
         state.editor_width = 0;
         state.editor_y = 0;
         frame.render_widget(
-            Paragraph::new("请扩大终端窗口\nCtrl+C 退出").fg(ACCENT),
+            Paragraph::new("请扩大终端窗口\nCtrl+C 退出").fg(colors.accent),
             area,
         );
         return;
     }
+    let chat = state.page == 4 && state.ws.is_some();
+    let show_editor = state.editable() || state.focus != Focus::Nav;
     let [top, main, entry, footer] = Layout::vertical([
-        Constraint::Length(2),
+        Constraint::Length(if chat { 2 } else { 1 }),
         Constraint::Min(4),
-        Constraint::Length(3),
+        Constraint::Length(if show_editor { 3 } else { 0 }),
         Constraint::Length(1),
     ])
     .areas(area);
@@ -118,38 +116,57 @@ pub(super) fn render(frame: &mut Frame, state: &mut Screen) {
         .unwrap_or("未选择工作区");
     frame.render_widget(
         Paragraph::new(Line::from(vec![
-            Span::styled("  ▟ SuperMedicine  ", Style::default().fg(ACCENT).bold()),
+            Span::styled("  SuperMedicine", Style::default().fg(colors.accent).bold()),
             Span::styled(
-                format!("  /  {}", clean(current)),
-                Style::default().fg(MUTED),
+                format!("  ·  {}", clean(current)),
+                Style::default().fg(colors.muted),
             ),
         ]))
-        .bg(PANEL),
+        .bg(colors.panel),
         top,
     );
     if nav.width > 0 {
-        let count = nav.height.saturating_sub(2) as usize;
+        let count = usize::from(nav.height);
+        state.nav_y = nav.y;
         state.nav_first = (state.page + 1).saturating_sub(count);
         state.nav_rows = count.min(PAGES.len() - state.nav_first);
-        let mut items = vec![Line::from("  导航").fg(MUTED)];
+        let mut items = Vec::with_capacity(count);
         for (i, page) in PAGES.iter().enumerate().skip(state.nav_first).take(count) {
             let line = Line::from(format!("  {:02}  {page}", i + 1));
             items.push(if i == state.page {
-                line.bold().fg(ACCENT).bg(PANEL)
+                line.bold().fg(colors.accent).bg(colors.panel)
             } else {
-                line.fg(INK)
+                line.fg(colors.ink)
             });
         }
         frame.render_widget(Paragraph::new(items), nav);
     }
+    if chat {
+        let meter = state.context_status(area.width);
+        frame.render_widget(
+            Paragraph::new(format!("  {meter}"))
+                .fg(colors.accent)
+                .bg(colors.panel),
+            Rect::new(top.x, top.y + 1, top.width, 1),
+        );
+    }
+    let mut title = Line::from(format!("  {}  ", PAGES[state.page]));
+    if let Some(label) = state.stage_title() {
+        title.push_span(Span::styled(label, Style::default().fg(colors.accent)));
+        title.push_span("  ");
+    }
     let block = Block::bordered()
-        .title(format!("  {}  ", PAGES[state.page]))
-        .border_style(Style::default().fg(MUTED));
+        .title(title)
+        .border_style(Style::default().fg(colors.muted));
     let inner = block.inner(doc);
     frame.render_widget(block, doc);
-    let body = Paragraph::new(clean(&state.body))
+    let mut text = clean(&state.body);
+    if let Some(steps) = state.active_steps() {
+        text.insert_str(0, &format!("{steps}\n\n"));
+    }
+    let body = Paragraph::new(text)
         .wrap(Wrap { trim: false })
-        .fg(INK);
+        .fg(colors.ink);
     state.max_scroll = body
         .line_count(inner.width)
         .saturating_sub(inner.height as usize)
@@ -157,49 +174,58 @@ pub(super) fn render(frame: &mut Frame, state: &mut Screen) {
     state.scroll = state.scroll.min(state.max_scroll);
     frame.render_widget(body.scroll((state.scroll, 0)), inner);
 
-    let active = state.focus != Focus::Nav && state.task.is_none();
-    let hint = match state.focus {
-        Focus::Palette => "搜索页面",
-        Focus::Consent if state.page == 1 => "确认永久删除 · 手动输入完整 ID",
-        Focus::Consent => "确认远程发送",
-        _ => HINTS[state.page],
-    };
-    let border = if state.focus == Focus::Consent && state.page == 1 {
-        Color::LightRed
-    } else if active {
-        ACCENT
-    } else {
-        MUTED
-    };
-    let field = Block::bordered()
-        .title(format!("  {hint}  "))
-        .border_style(Style::default().fg(border));
-    let inside = field.inner(entry);
-    state.editor_y = inside.y;
-    state.editor_width = inside.width;
-    frame.render_widget(field, entry);
-    let (text, cursor) = visible(
-        state.text(),
-        state.cursor.min(state.text().len()),
-        inside.width,
-    );
-    frame.render_widget(Paragraph::new(text).fg(INK), inside);
-    if active {
-        frame.set_cursor_position((inside.x + cursor, inside.y));
+    state.editor_width = area.width.saturating_sub(2);
+    state.editor_y = entry.y + 1;
+    if show_editor {
+        let active = state.focus != Focus::Nav && state.task.is_none();
+        let hint = match state.focus {
+            Focus::Palette => "搜索页面",
+            Focus::Consent if state.page == 1 => "确认永久删除 · 手动输入完整 ID",
+            Focus::Consent => "确认远程发送",
+            Focus::Editor if state.page == super::THEME => "主题设置",
+            _ => HINTS[state.page],
+        };
+        let border = if state.focus == Focus::Consent && state.page == 1 {
+            colors.danger
+        } else if active {
+            colors.accent
+        } else {
+            colors.muted
+        };
+        let field = Block::bordered()
+            .title(format!("  {hint}  "))
+            .border_style(Style::default().fg(border));
+        let inside = field.inner(entry);
+        frame.render_widget(field, entry);
+        let (text, cursor) = visible(
+            state.text(),
+            state.cursor.min(state.text().len()),
+            inside.width,
+        );
+        frame.render_widget(Paragraph::new(text).fg(colors.ink), inside);
+        if active {
+            frame.set_cursor_position((inside.x + cursor, inside.y));
+        }
     }
     let message = if state.notice.is_empty() {
-        if state.focus == Focus::Nav {
-            " ↑↓ 页面   Tab 编辑   Ctrl+K 搜索   ? 帮助   Q 退出"
+        if state.focus == Focus::Editor {
+            " Enter 提交   F1 帮助   Esc 返回"
+        } else if state.focus != Focus::Nav {
+            " Enter 提交   Esc 返回"
+        } else if matches!(state.page, 10 | super::THEME) {
+            " Esc 返回"
+        } else if show_editor {
+            " Enter 编辑   ? 帮助   Ctrl+T 主题"
         } else {
-            " Enter 提交   Esc 返回   PgUp/PgDn 滚动   Ctrl+F 展开"
+            " ↑↓ 页面   ? 帮助   Ctrl+T 主题"
         }
     } else {
         &state.notice
     };
     let color = if state.notice.is_empty() {
-        MUTED
+        colors.muted
     } else {
-        Color::LightYellow
+        colors.notice
     };
     frame.render_widget(Paragraph::new(message).fg(color), footer);
     if state.focus == Focus::Palette {
@@ -209,7 +235,7 @@ pub(super) fn render(frame: &mut Frame, state: &mut Screen) {
             .map(|s| Line::from(*s))
             .collect();
         if let Some(first) = lines.first_mut() {
-            *first = first.clone().fg(ACCENT).bold();
+            *first = first.clone().fg(colors.accent).bold();
         } else {
             lines.push(Line::from("无匹配页面"));
         }
@@ -224,8 +250,8 @@ pub(super) fn render(frame: &mut Frame, state: &mut Screen) {
         frame.render_widget(Clear, popup);
         frame.render_widget(
             Paragraph::new(lines)
-                .fg(INK)
-                .bg(PANEL)
+                .fg(colors.ink)
+                .bg(colors.panel)
                 .block(Block::bordered().title("  Enter 打开  ")),
             popup,
         );

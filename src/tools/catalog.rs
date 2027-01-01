@@ -22,7 +22,7 @@ catalog! {
     ],
     "生存分析" => [
         ("r.survival.km","Kaplan–Meier 曲线","按时间汇总风险集、事件和删失，估计生存概率。事件用 1，删失用 0。"),
-        ("r.survival.logrank","Log-rank 检验","比较两组生存曲线，合并同一时刻的事件与删失。"),
+        ("r.survival.logrank","对数秩检验（LogRank）","比较两组生存曲线，合并同一时刻的事件与删失。"),
         ("r.survival.cox","Cox 比例风险模型","按列输入协变量，使用 Breslow 方法处理并列事件时间。"),
     ],
     "数据分析" => [
