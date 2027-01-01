@@ -47,7 +47,7 @@ def main() -> None:
             subprocess.run([str(output), *args], cwd=cwd, timeout=120, check=True)
 
         check("--self-test")
-        target_dir = Path(cwd) / "Installed 应用"
+        target_dir = Path(cwd).resolve(strict=True) / "Installed 应用"
         check("--install-dir", str(target_dir))
         note = target_dir / "workspaces" / "keep.txt"
         note.parent.mkdir(exist_ok=True)

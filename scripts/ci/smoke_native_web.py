@@ -373,7 +373,7 @@ def main() -> None:
     binary = parser.parse_args().binary.resolve(strict=True)
     validate_binary(binary)
     with tempfile.TemporaryDirectory(prefix="sm-native-web-") as tmp:
-        cli = Runner(Path(tmp), binary)
+        cli = Runner(Path(tmp).resolve(strict=True), binary)
         with local_web(cli) as api:
             report = exercise(api, cli)
         report["requests"] = api.requests

@@ -94,11 +94,32 @@ class _SetupError(ValueError):
     """Only messages written here are shown verbatim in the graphical interface."""
 
 
+def _expand_short_names(path: Path) -> Path:
+    """Expand Windows 8.3 components without following links or junctions."""
+    if sys.platform != "win32" or "~" not in str(path):
+        return path
+    import ctypes
+
+    # GetLongPathNameW requires an existing prefix. A new installation may
+    # create several levels below a short %TEMP% or user profile path.
+    prefix = path
+    while not prefix.exists() and prefix != prefix.parent:
+        prefix = prefix.parent
+    expand = ctypes.WinDLL("kernel32", use_last_error=True).GetLongPathNameW
+    expand.argtypes = (ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint32)
+    expand.restype = ctypes.c_uint32
+    buffer = ctypes.create_unicode_buffer(32768)
+    length = expand(str(prefix), buffer, len(buffer))
+    if not 0 < length < len(buffer):
+        raise _SetupError("无法确认安装目录的完整路径。")
+    return Path(buffer.value) / path.relative_to(prefix)
+
+
 def _destination(path: Path, source: Path | None = None) -> Path:
     if not path.is_absolute() or path == path.parent or ".." in path.parts:
         raise _SetupError("请指定完整的子目录路径，不能选择磁盘根目录。")
     root = path.resolve()
-    if root != path or path.is_symlink() or (root.exists() and not root.is_dir()):
+    if root != _expand_short_names(path) or path.is_symlink() or (root.exists() and not root.is_dir()):
         raise _SetupError("请选择实际目录，不能使用文件、链接或目录联接。")
     bundle = getattr(sys, "_MEIPASS", None)
     if (source and root.is_relative_to(source.resolve())) or (

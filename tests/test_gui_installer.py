@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 import threading
 import time
 from pathlib import Path
@@ -86,6 +87,31 @@ def test_install_and_removal_reject_ambiguous_destinations(setup, monkeypatch):
     with pytest.raises(gui._SetupError):
         gui._install_plan(service, target, ("cli",))
     assert not target.exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows 8.3 aliases")
+def test_short_profile_name_preserves_install_identity(setup):
+    import ctypes
+
+    service, target = setup
+    profile = target.parent / "Windows long profile"
+    profile.mkdir()
+    buffer = ctypes.create_unicode_buffer(32768)
+    short = ctypes.WinDLL("kernel32").GetShortPathNameW
+    short.argtypes = (ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint32)
+    short.restype = ctypes.c_uint32
+    assert 0 < short(str(profile), buffer, len(buffer)) < len(buffer)
+    alias = Path(buffer.value)
+    if "~" not in str(alias):
+        pytest.skip("Short filename creation is disabled on this volume")
+    destination = alias / "new" / target.name
+    expected = profile.resolve() / "new" / target.name
+    assert gui._destination(destination, service.source_root) == expected
+    assert gui.main(["--install-dir", str(destination)]) == 0
+    assert gui.main(["--install-dir", str(destination)]) == 0
+    assert (expected / "cli.txt").read_bytes() == b"cli"
+    assert gui.main(["--uninstall-dir", str(destination), "--yes"]) == 0
+    assert not (expected / "cli.txt").exists()
 
 
 def test_changed_root_resolution_is_refused_before_reading_record(setup, monkeypatch):
