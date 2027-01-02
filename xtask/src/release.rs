@@ -90,10 +90,7 @@ impl Release {
     fn notes(&self, root: &Path) -> Result<String> {
         let section = section(&read(root, "CHANGELOG.md")?, &self.tag)?;
         let site = format!("https://github.com/{REPO}");
-        let link = Regex::new(r"\]\(([A-Za-z0-9_./-]+(?:#[a-zA-Z0-9_-]+)?)\)")?;
-        let mut body = link
-            .replace_all(&section, format!("]({site}/blob/{}/$1)", self.tag))
-            .into_owned();
+        let mut body = release_links(&section, &format!("{site}/blob/{}", self.tag))?;
         let order = tag_order(&self.tag).ok_or("invalid version label")?;
         let tags = git_text(root, &["tag", "--merged", "HEAD", "--list", "Beta*"])?;
         let previous = tags
@@ -110,6 +107,13 @@ impl Release {
         body.push('\n');
         Ok(body)
     }
+}
+fn release_links(section: &str, base: &str) -> Result<String> {
+    // GitHub heading fragments retain Unicode letters, including Chinese.
+    let link = Regex::new(r"\]\(([A-Za-z0-9_./-]+(?:#[\w-]+)?)\)")?;
+    Ok(link
+        .replace_all(section, format!("]({base}/$1)"))
+        .into_owned())
 }
 fn section(text: &str, label: &str) -> Result<String> {
     let prefix = format!("## [{label}]");

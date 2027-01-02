@@ -33,6 +33,15 @@ fn notes_are_bound_to_one_nonempty_section() {
     assert!(section(log, "Beta1.0").is_err());
 }
 #[test]
+fn release_links_keep_unicode_headings_and_external_urls() {
+    let body = "[终端](docs/examples/README.md#终端阅读论文) [备份](docs/INSTALL.md#backup) [站外](https://example.org/a#b)";
+    let linked = release_links(body, "https://example.org/blob/Beta1.2.3").unwrap();
+    assert_eq!(
+        linked,
+        "[终端](https://example.org/blob/Beta1.2.3/docs/examples/README.md#终端阅读论文) [备份](https://example.org/blob/Beta1.2.3/docs/INSTALL.md#backup) [站外](https://example.org/a#b)"
+    );
+}
+#[test]
 fn only_reviewed_resources_can_be_shipped() {
     for path in [
         "README.md",
