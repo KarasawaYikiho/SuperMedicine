@@ -649,9 +649,12 @@ pre.app-dialog-body { font-size: 14px; }
 :is(#experience-tbody, #dialog-tbody, #self-evolution-tbody) td { overflow-wrap: anywhere; }
 #dialog-tbody td:nth-child(2) { white-space: pre-wrap; }
 #exp-filter, #dialog-filter { flex: 1 1 14rem; min-width: 9rem; }
-.tool-history { border-block-start: 1px solid var(--edge); padding-block: .7rem; }
-.tool-history summary { cursor: pointer; font-weight: 600; }
+.tool-history, #tool-drafts { border-block-start: 1px solid var(--edge); padding-block: .7rem; }
+.tool-history summary, #tool-draft-count { cursor: pointer; font-weight: 600; }
 .tool-history ol { padding-inline-start: 1.4rem; margin-block: .5rem 0; }
 .tool-history li { padding-block: .25rem; overflow-wrap: anywhere; }
 .tool-history small { display: block; }
+#tool-draft-list .draft-row { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; margin-block-start: .6rem; }
+#tool-draft-list .draft-label { flex: 1 1 12rem; min-width: 0; overflow-wrap: anywhere; }
+#tool-draft-list small { display: block; color: var(--muted); }
 #tool-tbody td:last-child .btn { margin: .12rem .2rem .12rem 0; }

@@ -4796,7 +4796,7 @@
       "feature_id": "maintenance:plot-check",
       "category": "maintenance",
       "entrypoint": "supermedicine-xtask plot-check",
-      "expected_result": "Uses disposable Windows x64 Python and R environments to check missing dependencies, PNG output, UMAP coordinates and installed but unusable packages.",
+      "expected_result": "Uses disposable Windows x64 environments to check missing dependencies, PNG output, UMAP coordinates and unusable packages. Run Python and R concurrently within each stage and finish both before moving on.",
       "rust": {
         "status": "implemented",
         "evidence": [
@@ -5090,7 +5090,7 @@
       "feature_id": "cli:workspace inspect-legacy-db",
       "category": "cli",
       "entrypoint": "supermedicine workspace inspect-legacy-db SOURCE [--backup NEW_FILE --confirm]",
-      "expected_result": "Check legacy SQLite structure, integrity and row counts in memory. Verify explicitly requested copies, distinguish unchecked recovery bytes and refuse live journals or existing targets.",
+      "expected_result": "Verify historical four-table and five-table SQLite layouts and row counts in memory. Distinguish an absent users table, an empty one and an unchecked database. Verify requested copies and refuse live journals or existing targets.",
       "rust": {
         "status": "implemented",
         "evidence": [
@@ -5120,6 +5120,46 @@
         "status": "implemented",
         "evidence": [
           "chat_archives"
+        ]
+      }
+    },
+    {
+      "feature_id": "terminal:archive-question",
+      "category": "conversation",
+      "entrypoint": "Terminal > 证据问答 > /archive > Ctrl+R",
+      "expected_result": "Select a saved turn by number and copy its question into a new unsent conversation. Recheck the workspace instance and original question, preserve the prior draft and guard command-like questions.",
+      "rust": {
+        "status": "implemented",
+        "evidence": [
+          "terminal",
+          "chat_archives"
+        ]
+      }
+    },
+    {
+      "feature_id": "native:tool-drafts",
+      "category": "native",
+      "entrypoint": "Web / Desktop > 分析工具 > 工具草稿",
+      "expected_result": "Retain unfinished parameters, tables and formats by workspace instance and tool in this window. Review a previous revision before resuming. Restoring or removing a draft must not submit a preflight or run a tool.",
+      "rust": {
+        "status": "implemented",
+        "evidence": [
+          "browser",
+          "tools",
+          "tool_results"
+        ]
+      }
+    },
+    {
+      "feature_id": "native:template-receipts",
+      "category": "native",
+      "entrypoint": "Web / Desktop > 复核模板 > 提交复核 | 复核 | 删除",
+      "expected_result": "Retire only the submitted draft when its receipt arrives. Preserve later edits across workspace switches and distinguish a completed change from a failed list refresh.",
+      "rust": {
+        "status": "implemented",
+        "evidence": [
+          "browser",
+          "artifacts"
         ]
       }
     },
@@ -5369,9 +5409,12 @@
       "artifacts": {
         "files": [
           "src/artifacts.rs",
-          "src/web/artifacts.rs"
+          "src/web/artifacts.rs",
+          "web-ui/src/artifacts.rs",
+          "web-ui/src/projects.rs",
+          "xtask/src/browser/scenario.rs"
         ],
-        "verify": "Preview without creating files, then check idempotent queueing and removal against the current record."
+        "verify": "Preview without creating files. Delay submission receipts, switch workspace or edit back to the same text. Check that a failed list refresh after a write reports the completed change without submitting it twice."
       },
       "settings": {
         "files": [
@@ -5488,9 +5531,13 @@
           "src/terminal/catalog/native.rs",
           "src/web/tools.rs",
           "web-ui/src/tools/native.rs",
-          "web-ui/src/tools/mod.rs"
+          "web-ui/src/tools/mod.rs",
+          "web-ui/src/tools/drafts.rs",
+          "web-ui/src/tools/editor.rs",
+          "xtask/src/browser/external_tools.rs",
+          "xtask/src/browser/native_tools.rs"
         ],
-        "verify": "Disable and re-enable a tool between preview and confirmation. Reject stale submissions, retain editable parameters and log settings changes without inputs. Confirm preview-only mode blocks calculation."
+        "verify": "Change activation after preview and reject stale submissions. Log settings changes without inputs. Check preview-only mode, invalid JSON, rejected quality checks, explicit draft recovery and discard. Count requests, verify independent workspaces and recreate one under the same name."
       },
       "external": {
         "files": [
@@ -5584,11 +5631,12 @@
           "src/terminal/providers.rs",
           "src/terminal/windows_input.rs",
           "tests/tui_conpty.rs",
+          "tests/tui_conpty/archives.rs",
           "src/terminal/reader.rs",
           "src/terminal/reader/tests.rs",
           "src/terminal/view.rs"
         ],
-        "verify": "Open a numbered search match, resize the terminal, toggle a bookmark and check it in another client. After help or a theme change, verify reading position, result order and draft caret. Paste a command followed by confirmation on Windows and verify no action without F4. Change a model address in another client during confirmation and verify rejection."
+        "verify": "Open a numbered search match, resize the terminal, toggle a bookmark and check it in another client. Verify reading position, result order and draft caret. Test plain and host-framed paste on Windows. Confirm writes require F4, selecting a question preserves existing drafts and a copied command remains inert. Reject model changes during confirmation."
       },
       "term_chat": {
         "files": [
@@ -5648,9 +5696,10 @@
           "xtask/src/version.rs",
           "xtask/src/notices.rs",
           "xtask/src/repository.rs",
-          "xtask/src/plot_check.rs"
+          "xtask/src/plot_check.rs",
+          "src/external/tests/examples.rs"
         ],
-        "verify": "Check the baseline inventory, version mirrors, source boundaries, notices and linked documentation in a clean checkout."
+        "verify": "Check the inventory, version mirrors, source boundaries, notices and linked documentation in a clean checkout. Exercise all three plotting stages with both interpreters and check each output and dependency diagnostic."
       },
       "adapters": {
         "files": [
@@ -5868,9 +5917,11 @@
           "src/cli.rs",
           "src/library/legacy/database.rs",
           "src/library/legacy/database/schema.rs",
-          "src/library/legacy/source.rs"
+          "src/library/legacy/database/four_tables.sql",
+          "src/library/legacy/source.rs",
+          "tests/legacy_database.rs"
         ],
-        "verify": "Inspect a disposable five-table database and compare confirmed backup bytes. Repeat with a truncated file, mismatched schema, live WAL, aliased path or existing destination."
+        "verify": "Check four-table fixtures without users and five-table fixtures with empty or populated users. Compare confirmed backup bytes. Check null table presence on an unchecked file. Repeat with missing constraints, live WAL, aliased paths and existing targets."
       },
       "chat_archives": {
         "files": [
@@ -5878,13 +5929,15 @@
           "src/library/chat_archives.rs",
           "src/cli/archives.rs",
           "src/terminal/chat/archives.rs",
+          "src/terminal/chat/archives/tests.rs",
+          "src/terminal/chat/threads.rs",
           "src/web/chat_archives.rs",
           "web-ui/src/chat/switcher/archives.rs",
           "web-ui/src/chat/switcher/archives/draft.rs",
           "web-ui/src/chat/switcher/archives/record.rs",
           "xtask/src/browser/scenario/archives.rs"
         ],
-        "verify": "Save a branched conversation and compare CLI and browser exports. Copy a question into a separate draft in each picker, preserve the original draft and check that no model request was sent. Reject stale papers, removed archives and recreated workspaces. Remove a terminal archive in another client before paging."
+        "verify": "Compare CLI and browser exports of a branched conversation. Copy a question into a separate draft in each picker and the terminal. Check cancellation, command-like questions, original draft and caret, and absence of model requests. Reject stale papers, removed archives and recreated workspaces."
       },
       "bookmarks": {
         "files": [

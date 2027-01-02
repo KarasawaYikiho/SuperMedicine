@@ -148,7 +148,10 @@ struct Detail {
     id: String,
     text: String,
     pages: Vec<Range<usize>>,
+    questions: Vec<Range<usize>>,
     index: usize,
+    draft_caret: usize,
+    draft_scroll: u16,
 }
 
 impl Detail {
@@ -157,14 +160,13 @@ impl Detail {
             "{}\n{}\n",
             archive.summary.title, archive.summary.created_at
         );
+        let mut questions = Vec::new();
         for (i, turn) in archive.turns.into_iter().enumerate() {
-            let _ = writeln!(
-                text,
-                "\n{}\n{}\n\n{}",
-                turn.heading(i),
-                turn.question,
-                turn.answer
-            );
+            let _ = writeln!(text, "\n{}", turn.heading(i));
+            let start = text.len();
+            text.push_str(&turn.question);
+            questions.push(start..text.len());
+            let _ = writeln!(text, "\n\n{}", turn.answer);
             for (n, source) in turn.sources.iter().enumerate() {
                 let _ = writeln!(text, "[{}] {} · 第 {} 页", n + 1, source.title, source.page);
             }
@@ -187,15 +189,19 @@ impl Detail {
             id: archive.summary.id,
             text,
             pages,
+            questions,
             index: 0,
+            draft_caret: 0,
+            draft_scroll: 0,
         }
     }
 
     fn render(&self) -> String {
         format!(
-            "只读存档 · 未经核验 · 第 {}/{} 页\n/prev 上一页 · /next 下一页 · /back 返回列表\n\n{}",
+            "只读存档 · 未经核验 · 第 {}/{} 页\nCtrl+R 复制问题到新草稿 · 共 {} 轮\n/prev 上一页 · /next 下一页 · /back 返回列表\n\n{}",
             self.index + 1,
             self.pages.len(),
+            self.questions.len(),
             &self.text[self.pages[self.index].clone()]
         )
     }
@@ -305,6 +311,95 @@ impl Browser {
 }
 
 impl Screen {
+    pub(in crate::terminal) fn choosing_question(&self) -> bool {
+        self.focus == Focus::Consent && self.browsing_archives()
+    }
+
+    // Expose only a short, numeric choice. Other confirmation text stays masked.
+    pub(in crate::terminal) fn archive_number(&self) -> Option<&str> {
+        (self.choosing_question()
+            && self.query.len() <= 3
+            && self.query.bytes().all(|b| b.is_ascii_digit()))
+        .then_some(self.query.as_str())
+    }
+
+    pub(super) fn choose_archive_question(&mut self) {
+        let Some(detail) = self
+            .transcript
+            .archives
+            .as_mut()
+            .and_then(|b| b.detail.as_mut())
+        else {
+            self.notice = "请先用 /archive 编号 打开一份存档。".into();
+            return;
+        };
+        detail.draft_caret = self.cursor;
+        detail.draft_scroll = self.scroll;
+        self.focus(Focus::Consent);
+        self.notice.clear();
+    }
+
+    pub(in crate::terminal) fn cancel_question_copy(&mut self) {
+        self.focus(Focus::Editor);
+        if let Some(detail) = self
+            .transcript
+            .archives
+            .as_ref()
+            .and_then(|b| b.detail.as_ref())
+        {
+            self.cursor = detail.draft_caret;
+            self.scroll = detail.draft_scroll;
+        }
+        self.notice.clear();
+    }
+
+    pub(in crate::terminal) fn invalidate_archive(&mut self) {
+        if self.choosing_question() {
+            self.cancel_question_copy();
+        }
+        if let Some(browser) = &mut self.transcript.archives {
+            browser.detail = None;
+            browser.page.items.clear();
+        }
+        self.body = "存档已失效。输入 /back 刷新列表，或按 Esc 返回当前对话。".into();
+        self.scroll = 0;
+    }
+
+    pub(in crate::terminal) fn copy_archive_question(&mut self, app: &App) -> Result<()> {
+        let (library, ws) = self.scoped(app)?;
+        let detail = self
+            .transcript
+            .archives
+            .as_ref()
+            .and_then(|b| b.detail.as_ref())
+            .ok_or(Error::Forbidden)?;
+        let index = self
+            .archive_number()
+            .and_then(|text| text.parse::<usize>().ok())
+            .and_then(|n| n.checked_sub(1))
+            .filter(|&i| i < detail.questions.len())
+            .ok_or(Error::Invalid("请输入存档中的问答编号，或按 Esc 取消。"))?;
+        // Only accept the exact question the user saw, never a replacement
+        // at the same position in a refreshed list or a cached, deleted turn.
+        let archive = library.chat_archive(&ws.id, &detail.id)?;
+        let turn = archive
+            .turns
+            .into_iter()
+            .nth(index)
+            .filter(|t| t.question == detail.text[detail.questions[index].clone()])
+            .ok_or(crate::library::LibraryError::Integrity)?;
+        let question = Self::editor_text(&turn.question, true)
+            .ok_or(Error::Invalid("问题含不可显示的字符，未复制。"))?;
+        let slash = question.trim_start().starts_with('/');
+        self.start_question_draft(question, detail.draft_caret)?;
+        self.notice = if slash {
+            "已复制，未发送。开头的 / 会被识别为命令，请先补充提问文字。".into()
+        } else {
+            format!("已将问答 {} 的问题复制到新对话，尚未发送。", index + 1)
+        };
+        Ok(())
+    }
+
     pub(super) fn browse_archives(&mut self, app: &App, command: &str, args: &str) -> Result<()> {
         let (library, ws) = self.scoped(app)?;
         if command == "/archives" {
@@ -318,16 +413,8 @@ impl Screen {
             .archives
             .as_mut()
             .ok_or(Error::Invalid("请先用 /archives [关键词] 查看存档列表。"))?;
-        if command != "/archives"
-            && let Err(error) = browser.navigate(&library, &ws.id, command, args)
-        {
-            if matches!(error.code(), "chat_archive_not_found" | "library_integrity") {
-                browser.detail = None;
-                browser.page.items.clear();
-                self.body = "存档已失效。输入 /back 刷新列表，或按 Esc 返回当前对话。".into();
-                self.scroll = 0;
-            }
-            return Err(error);
+        if command != "/archives" {
+            browser.navigate(&library, &ws.id, command, args)?;
         }
         self.body = browser.render();
         self.drafts[4].clear();

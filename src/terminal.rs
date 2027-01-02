@@ -104,6 +104,7 @@ const HELP: &str = concat!(
     "/history 最近八轮     /find 关键词    Ctrl+R 调回最近的匹配问题\n",
     "/save [标题] 手动输入 YES，将当前对话最近八轮保存到本地工作区。\n",
     "/archives [关键词] 检索存档标题和问答，/archive 编号 只读查看。\n",
+    "存档详情按 Ctrl+R，输入问答编号，将问题复制到新对话草稿，不发送。\n",
     "/next 下一页，/prev 上一页，/back 返回存档列表，/history 返回当前对话。\n",
     "Ctrl+J 或 Shift+Enter 换行，粘贴保留分段。最多 4000 字。\n",
     "F2 展开或收起完整问题和处理步骤。Esc 取消问答并保留草稿。\n",
@@ -330,15 +331,7 @@ impl Screen {
                 (self.palette.selected + if forward { 1 } else { count - 1 }) % count;
         }
     }
-    fn insert(&mut self, text: &str) {
-        if text.len() > 16000 {
-            self.notice = "单次最多输入 4000 字，原内容已保留。".into();
-            return;
-        }
-        if self.page == 7 && self.focus == Focus::Editor && !self.accept_provider_input(text) {
-            return;
-        }
-        let chat = self.page == 4 && self.focus == Focus::Editor;
+    fn editor_text(text: &str, chat: bool) -> Option<String> {
         let plain: String = text
             .replace("\r\n", "\n")
             .chars()
@@ -348,13 +341,25 @@ impl Screen {
                 _ => c,
             })
             .collect();
-        if !plain
+        plain
             .chars()
             .all(|c| (chat && c == '\n') || view::printable(c))
-        {
-            self.notice = "输入含控制字符，未插入。".into();
+            .then_some(plain)
+    }
+
+    fn insert(&mut self, text: &str) {
+        if text.len() > 16000 {
+            self.notice = "单次最多输入 4000 字，原内容已保留。".into();
             return;
         }
+        if self.page == 7 && self.focus == Focus::Editor && !self.accept_provider_input(text) {
+            return;
+        }
+        let chat = self.page == 4 && self.focus == Focus::Editor;
+        let Some(plain) = Self::editor_text(text, chat) else {
+            self.notice = "输入含控制字符，未插入。".into();
+            return;
+        };
         let chars = plain.chars().count();
         if (!self.masked_input() && chars > 4000)
             || (chat && self.text().chars().count() + chars > 4000)
@@ -367,11 +372,9 @@ impl Screen {
             return;
         }
         if chat
-            && self
-                .ws
-                .as_ref()
-                .is_some_and(|workspace| !self.chats.contains_key(&workspace.instance_id))
-            && let Err(error) = self.chat_book()
+            && self.ws.is_some()
+            && self.text().is_empty()
+            && let Err(error) = self.begin_chat_input()
         {
             self.notice = error.to_string();
             return;
@@ -839,6 +842,10 @@ impl Screen {
         self.quit_after_import = false;
         if error.code() == "workspace_changed" {
             self.retire_workspace();
+        } else if self.browsing_archives()
+            && matches!(error.code(), "chat_archive_not_found" | "library_integrity")
+        {
+            self.invalidate_archive();
         } else if matches!(self.page, 2 | 3)
             && matches!(
                 error.code(),
@@ -930,6 +937,9 @@ impl Screen {
             self.select(page, app);
             return Ok(());
         }
+        if self.choosing_question() {
+            return self.copy_archive_question(app);
+        }
         if self.focus == Focus::Editor && matches!(self.page, 2 | 3) && self.reader_request() {
             return self.open_reader(app);
         }
@@ -938,6 +948,15 @@ impl Screen {
             return self.submit_provider(app);
         }
         let value = self.drafts[self.page].trim().to_owned();
+        if self.page == 4
+            && self.focus == Focus::Editor
+            && value.starts_with('/')
+            && self.archive_draft()
+        {
+            return Err(Error::Invalid(
+                "存档问题以 / 开头，未执行命令。请在开头补充提问文字，或清空草稿后再输入命令。",
+            ));
+        }
         if self.focus == Focus::Editor && self.page == 4 && value == "/help" {
             self.drafts[self.page].clear();
             self.select(10, app);
@@ -1106,6 +1125,10 @@ impl Screen {
                 && !(ctrl && matches!(k.code, Key::Char('k' | 't'))) =>
             {
                 self.reader_key(k, app)?
+            }
+            Key::Esc if self.choosing_question() => {
+                self.scoped(app)?;
+                self.cancel_question_copy();
             }
             Key::Esc if self.picking_model() => self.close_models(),
             Key::Esc if nav && self.page == DIAGNOSTICS && self.diagnostic_details => {

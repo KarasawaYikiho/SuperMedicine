@@ -1,4 +1,5 @@
 //! Workspace catalog. Only compiled Rust entries have an execution action.
+mod drafts;
 mod editor;
 mod native;
 mod report;
@@ -34,7 +35,8 @@ fn close_scan() {
     text("tool-matches", "");
 }
 pub fn reset() {
-    editor::clear_drafts();
+    flag(&el("tool-drafts"), "open", false);
+    drafts::render();
     LIST.set(LIST.get() + 1);
     SESSION.set(SESSION.get() + 1);
     close_scan();
@@ -42,7 +44,10 @@ pub fn reset() {
     empty(&dom::reset("tool-tbody"), 5, "选择工作区以查看工具");
 }
 pub fn can_leave() -> bool {
-    !BUSY.get()
+    !BUSY.get() && drafts::is_empty()
+}
+pub fn retire(instance: &str) {
+    drafts::retire(instance);
 }
 pub fn refresh() {
     LIST.set(LIST.get() + 1);
@@ -312,7 +317,7 @@ impl Tool {
         refresh();
         let dialog = Dialog::new("工具状态已更改");
         dialog.line("请重新核对", "先前的预检已失效，请按当前工具设置重新预检。");
-        editor::show_saved(self, &dialog);
+        drafts::show_saved(self, &dialog);
         dialog.show("", false).await;
     }
     async fn latest(&self) -> Result<Option<Value>, JsValue> {
@@ -331,7 +336,7 @@ impl Tool {
                 refresh();
                 let dialog = Dialog::new("暂时无法核对工具");
                 dialog.line("预检未确认", &api::reason(&error));
-                editor::show_saved(self, &dialog);
+                drafts::show_saved(self, &dialog);
                 dialog.show("", false).await;
                 return Ok(None);
             }
@@ -411,6 +416,10 @@ async fn help() -> Ui {
         "填写参数",
         "选择「检查并计算」或「预检参数」，将 JSON 示例中的数值替换为自己的数据。",
     );
+    dialog.line(
+        "工具草稿",
+        "退出编辑器时，修改过的输入会留在当前窗口。回到原工作区可继续编辑，或在「工具草稿」中查看和移除。",
+    );
     dialog.line("复核与导出","参数检查通过后，核对工作区、方法和输入，再确认计算。质量检查通过的结果可下载 JSON。部分方法另提供数据表或图表。请人工复核方法假设与结果。");
     dialog.line(
         "使用电子表格",
@@ -422,6 +431,7 @@ async fn help() -> Ui {
 }
 
 pub fn mount() -> Result<(), JsValue> {
+    drafts::mount()?;
     if crate::access::required() {
         text(
             "tools-execution-help",

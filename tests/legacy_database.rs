@@ -59,6 +59,7 @@ fn legacy_database_cli_reports_without_initializing_or_exposing_data() {
         json!({"users":1,"sessions":0,"agents":0,"plugins":0,"migrations":0})
     );
     assert_eq!(report["inspection"], "checked");
+    assert_eq!(report["users_table_present"], true);
     assert_eq!(report["backup"], "none");
     let name = "PRIVATE-copy.db";
     let copy = dir.join(name);
@@ -76,6 +77,7 @@ fn legacy_database_cli_reports_without_initializing_or_exposing_data() {
     let report: Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(report["inspection"], "truncated");
     assert_eq!(report["checked"], false);
+    assert!(report["users_table_present"].is_null());
     assert!(report["counts"].is_null());
     let raw = run(dir, &[name, "--backup", "recovery.db", "--confirm"]);
     assert!(raw.status.success());
@@ -88,4 +90,50 @@ fn legacy_database_cli_reports_without_initializing_or_exposing_data() {
     );
     assert!(!run(dir, &["PRIVATE-missing.db"]).status.success());
     assert_eq!(fs::read_dir(dir).unwrap().count(), 3);
+}
+
+#[test]
+fn four_table_cli_checks_copies_and_refuses_active_databases() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let path = dir.join("data.db");
+    {
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(include_str!(
+            "../src/library/legacy/database/four_tables.sql"
+        ))
+        .unwrap();
+        db.execute_batch("INSERT INTO sessions(id,data) VALUES('a','PRIVATE-content')")
+            .unwrap();
+    }
+    let original = fs::read(&path).unwrap();
+    let inspected = run(dir, &["."]);
+    assert!(inspected.status.success());
+    let report: Value = serde_json::from_slice(&inspected.stdout).unwrap();
+    assert_eq!(report["users_table_present"], false);
+    assert_eq!(report["inspection"], "checked");
+    assert_eq!(
+        report["counts"],
+        json!({"sessions":1,"agents":0,"plugins":0,"migrations":0})
+    );
+    assert_eq!(report["backup"], "none");
+    assert_eq!(report["imported"], false);
+    let copy = dir.join("backup.db");
+    let save = ["data.db", "--backup", "backup.db", "--confirm"];
+    assert!(!run(dir, &save[..3]).status.success());
+    let wal = dir.join("data.db-wal");
+    fs::write(&wal, b"pending").unwrap();
+    assert!(!run(dir, &save).status.success());
+    assert!(!copy.exists());
+    fs::remove_file(wal).unwrap();
+    let backup = run(dir, &save);
+    assert!(backup.status.success());
+    let receipt: Value = serde_json::from_slice(&backup.stdout).unwrap();
+    assert_eq!(receipt["backup"], "verified_copy");
+    assert_eq!(receipt["checked"], true);
+    assert_eq!(receipt["users_table_present"], false);
+    assert_eq!(receipt["sha256"], report["sha256"]);
+    assert_eq!(fs::read(copy).unwrap(), original);
+    assert_eq!(fs::read(path).unwrap(), original);
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 2);
 }

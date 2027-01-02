@@ -526,6 +526,9 @@ pub(super) async fn present(tool: &Tool, name: &str, result: &Value) -> Ui {
         dialog.show("", false).await;
         return Ok(());
     }
+    // A response with the wrong tool identity or a failed quality check
+    // still needs the original parameters for correction.
+    super::drafts::complete(tool);
     let png = field(figures, "png_base64");
     let svg = field(figures, "svg");
     let url = if png.starts_with("iVBORw0KGgo") {

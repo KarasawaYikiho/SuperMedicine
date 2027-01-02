@@ -204,7 +204,28 @@ async fn shipped_plots_probe_and_render_or_report_unavailable_packages() {
         Ok(mode) if matches!(mode.as_str(), "1" | "missing" | "unusable") => mode,
         _ => panic!("SM_TEST_PLOTS must be 0, 1, missing or unusable"),
     };
-    for i in 3..TOOLS.len() {
+    // Keep each interpreter serial. Only the independent Python and R
+    // subprocesses overlap, never the install or damage stages in plot-check.
+    let (mut python, mut r) = (Vec::new(), Vec::new());
+    for (i, &(_, language, ..)) in TOOLS.iter().enumerate().skip(3) {
+        match language {
+            "python" => python.push(i),
+            "r" => r.push(i),
+            _ => panic!("unexpected plotting runtime: {language}"),
+        }
+    }
+    // Join both tasks before propagating either panic so that the other
+    // interpreter finishes and releases its private temporary directories.
+    let (python, r) = tokio::join!(
+        tokio::spawn(check_plots(python, mode.clone())),
+        tokio::spawn(check_plots(r, mode)),
+    );
+    python.expect("Python plotting checks failed");
+    r.expect("R plotting checks failed");
+}
+
+async fn check_plots(tools: Vec<usize>, mode: String) {
+    for i in tools {
         let tool = Example::import(i);
         let plan = tool.plan(json!({"check_dependencies":true})).unwrap();
         let declared = &plan["dependencies"];

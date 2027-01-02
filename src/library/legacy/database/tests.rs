@@ -1,8 +1,9 @@
-//! Synthetic databases only. DDL from core/database/store.py at 88a0c8e.
+//! Synthetic databases only. Legacy layouts from 454ceda and 88a0c8e.
 use super::*;
 use rusqlite::Connection;
 
 const SQL: &str = include_str!("../../../../tests/fixtures/legacy_database.sql");
+const FOUR_TABLES: &str = include_str!("four_tables.sql");
 
 fn fixture(path: &Path) {
     let db = Connection::open(path).unwrap();
@@ -45,6 +46,7 @@ fn closed_wal_file_is_examined_in_memory_and_backed_up_exactly() {
     assert_eq!(&original[18..20], &[2, 2]);
     let result = inspect(temp.path());
     assert_eq!(result["inspection"], "checked", "{result}");
+    assert_eq!(result["users_table_present"], true);
     assert_eq!(
         result["counts"],
         json!({"users":2,"agents":1,"sessions":1,"plugins":1,"migrations":1})
@@ -79,6 +81,69 @@ fn closed_wal_file_is_examined_in_memory_and_backed_up_exactly() {
 }
 
 #[test]
+fn four_tables_describe_structure_without_claiming_provenance_or_zero_users() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("data.db");
+    let copy = temp.path().join("copy.db");
+    {
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch("PRAGMA journal_mode=WAL;").unwrap();
+        // The original Python triple-quoted DDL had an extra indent.
+        db.execute_batch(&FOUR_TABLES.replace('\n', "\n    "))
+            .unwrap();
+        db.execute_batch(
+            "INSERT INTO sessions(id,data) VALUES('a','PRIVATE_QUESTION'),('b','{}');
+             INSERT INTO agents(id,name) VALUES('agent','PRIVATE_NAME');
+             INSERT INTO plugins(id,name) VALUES('p','PRIVATE_PLUGIN');
+             INSERT INTO migrations(version,name) VALUES(1,'PRIVATE_MIGRATION');",
+        )
+        .unwrap();
+    }
+    let original = fs::read(&path).unwrap();
+    let report = inspect(temp.path());
+    assert_eq!(report["inspection"], "checked", "{report}");
+    assert_eq!(report["checked"], true);
+    assert_eq!(report["users_table_present"], false);
+    assert!(report["message"].as_str().unwrap().contains("无法判断"));
+    assert_eq!(
+        report["counts"],
+        json!({"agents":1,"sessions":2,"plugins":1,"migrations":1})
+    );
+    assert!(!report.to_string().contains("PRIVATE_"));
+    assert_eq!(report["sha256"], sha256(&original));
+    assert_eq!(report["backup"], "none");
+    assert_eq!(report["imported"], false);
+    assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
+    assert!(Library::inspect_legacy_database(&path, Some(&copy), false).is_err());
+    assert!(!copy.exists());
+    let receipt = backup(&path, &copy).unwrap();
+    assert_eq!(receipt["backup"], "verified_copy");
+    assert_eq!(receipt["users_table_present"], false);
+    assert_eq!(fs::read(&path).unwrap(), original);
+    assert_eq!(fs::read(&copy).unwrap(), original);
+    assert_eq!(inspect(&copy), report);
+    assert!(backup(&path, &copy).is_err());
+}
+
+#[test]
+fn empty_and_removed_users_tables_have_different_reports() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("data.db");
+    Connection::open(&path).unwrap().execute_batch(SQL).unwrap();
+    let empty = inspect(&path);
+    assert_eq!(empty["users_table_present"], true);
+    assert_eq!(empty["counts"]["users"], 0);
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch("DROP TABLE users")
+        .unwrap();
+    let absent = inspect(&path);
+    assert_eq!(absent["users_table_present"], false);
+    assert!(absent["counts"].get("users").is_none());
+    assert!(absent["message"].as_str().unwrap().contains("无法判断"));
+}
+
+#[test]
 fn no_raw_output_without_confirmation_or_through_existing_names_and_aliases() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("data.db");
@@ -107,6 +172,25 @@ fn partial_or_wrong_schemas_do_not_claim_zero_users() {
         SQL.replace("username TEXT UNIQUE NOT NULL", "username TEXT NOT NULL")
             .replace("email TEXT,", "email TEXT UNIQUE,"),
         SQL.replace("username TEXT UNIQUE NOT NULL", "username TEXT UNIQUE"),
+        SQL.replace(
+            "username TEXT UNIQUE NOT NULL",
+            "username TEXT COLLATE NOCASE UNIQUE NOT NULL",
+        ),
+        SQL.replace("username TEXT UNIQUE NOT NULL", "username TEXT NOT NULL")
+            .replacen("\n);", ", UNIQUE(username,email)\n);", 1),
+        FOUR_TABLES.replace("enabled BOOLEAN DEFAULT 1", "enabled BOOLEAN DEFAULT 0"),
+        FOUR_TABLES.replace("name TEXT NOT NULL", "name TEXT UNIQUE NOT NULL"),
+        FOUR_TABLES.replace(
+            "name TEXT NOT NULL",
+            "name TEXT NOT NULL CHECK(length(name)>0)",
+        ),
+        FOUR_TABLES.replace("state TEXT NOT NULL", "state TEXT"),
+        FOUR_TABLES.replace("sessions (", "unrelated ("),
+        format!("{FOUR_TABLES} DROP TABLE plugins;"),
+        format!("{FOUR_TABLES} CREATE VIEW extra AS SELECT id FROM sessions;"),
+        format!("{FOUR_TABLES} CREATE INDEX extra ON sessions(id);"),
+        format!("{FOUR_TABLES} CREATE TABLE other(id INTEGER);"),
+        format!("{FOUR_TABLES} PRAGMA application_id=1;"),
         format!("{SQL} CREATE VIEW private_view AS SELECT username FROM users"),
         format!("{SQL} CREATE TRIGGER t AFTER DELETE ON users BEGIN SELECT 1; END"),
         "CREATE TABLE workspaces(id TEXT PRIMARY KEY)".to_string(),
@@ -118,6 +202,7 @@ fn partial_or_wrong_schemas_do_not_claim_zero_users() {
         let report = backup(&db, &copy).unwrap();
         assert_eq!(report["inspection"], "unsupported_schema", "{report}");
         assert!(report["counts"].is_null());
+        assert!(report["users_table_present"].is_null());
         assert_eq!(report["status"], "error");
         assert!(!copy.exists());
     }

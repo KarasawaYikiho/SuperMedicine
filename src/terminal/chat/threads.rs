@@ -218,6 +218,22 @@ impl Screen {
         Ok(())
     }
 
+    pub(super) fn start_question_draft(&mut self, question: String, caret: usize) -> Result<()> {
+        // Unlike Ctrl+N, reserve a distinct slot even if the current chat is
+        // blank. Nothing in the editor changes if the book is already full.
+        let book = self.chat_book()?;
+        let index = book.create()?;
+        let next = &mut book.recent[index];
+        next.archive_draft = true;
+        next.caret = question.len();
+        next.draft = question;
+        let id = next.id;
+        self.pending = None;
+        self.focus(Focus::Editor);
+        self.cursor = caret;
+        self.change_chat(Some(id), true)
+    }
+
     pub(in crate::terminal) fn toggle_chats(&mut self) -> Result<()> {
         if !self.transcript.listing {
             return self.show_chats("");

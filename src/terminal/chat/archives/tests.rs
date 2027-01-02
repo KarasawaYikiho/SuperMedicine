@@ -148,7 +148,10 @@ fn read_only_view_cannot_send_a_question_or_modify_the_underlying_live_chat() {
         &rt,
     )
     .unwrap();
-    assert!(s.text().is_empty() && s.browsing_archives());
+    assert!(s.text().is_empty() && s.browsing_archives() && s.choosing_question());
+    s.event(Event::Key(KeyEvent::new(Key::Esc, Mod::NONE)), &app, &rt)
+        .unwrap();
+    assert!(s.browsing_archives() && s.focus == Focus::Editor);
     for cmd in [
         "/compact",
         "/clear",
@@ -367,4 +370,212 @@ fn malformed_commands_empty_sessions_and_changed_sessions_never_save_or_call_a_m
     let mut invalid = answer("无效引用");
     invalid.citations = vec![0];
     assert!(Reply::new(invalid).is_err());
+}
+
+fn key(s: &mut Screen, app: &App, rt: &Runtime, key: Key, modifiers: Mod) {
+    assert!(
+        !s.event(Event::Key(KeyEvent::new(key, modifiers)), app, rt)
+            .unwrap()
+    );
+}
+
+fn open_copy(s: &mut Screen, app: &App, rt: &Runtime) {
+    command(s, app, rt, "/archives");
+    command(s, app, rt, "/archive 1");
+    key(s, app, rt, Key::Char('r'), Mod::CONTROL);
+    assert!(s.choosing_question() && s.pending.is_none());
+}
+
+#[test]
+fn only_the_selected_question_becomes_a_new_draft_and_old_chats_keep_their_carets() {
+    let (_root, app, rt, mut s, lib) = setup();
+    let question = format!("开头👩‍🔬\n{}末尾", "文".repeat(3992));
+    assert_eq!(question.chars().count(), 4000);
+    let snapshot: Snapshot = serde_json::from_value(serde_json::json!({
+        "title":"跨端存档",
+        "turns":[
+            {"question":"别的问题","answer":"甲".repeat(12000)},
+            {"question":question,"answer":"旧回答","page":4,"parent":1,"starred":true,
+             "regenerated":true,"sources":[{"title":"旧文献","page":3}]}
+        ]
+    }))
+    .unwrap();
+    let id = app.save_chat_archive(&lib, "one", snapshot).unwrap().id;
+    let original = serde_json::to_value(lib.chat_archive("one", &id).unwrap()).unwrap();
+    seed(&mut s, 1, "当前回答");
+    command(&mut s, &app, &rt, "/pin");
+    command(&mut s, &app, &rt, "/archives");
+    key(&mut s, &app, &rt, Key::Char('r'), Mod::CONTROL);
+    assert!(s.focus == Focus::Editor && s.notice.contains("/archive"));
+    command(&mut s, &app, &rt, "/archive 1");
+    command(&mut s, &app, &rt, "/next");
+    assert!(s.body.contains("Ctrl+R") && s.body.contains("旧回答"));
+    let draft = "原有草稿👩‍🔬";
+    s.insert(draft);
+    key(&mut s, &app, &rt, Key::Left, Mod::NONE);
+    let caret = s.cursor;
+    s.scroll = 3;
+    key(&mut s, &app, &rt, Key::Char('r'), Mod::CONTROL);
+    s.event(Event::Paste("2".into()), &app, &rt).unwrap();
+    assert!(s.query.is_empty() && s.choosing_question());
+    s.insert("2");
+    let prompt = render(&mut s, 92, 24);
+    assert!(prompt.contains("输入问答编号") && !prompt.contains("远程发送"));
+    s.scroll = 0;
+    render(&mut s, 34, 10);
+    key(&mut s, &app, &rt, Key::Esc, Mod::NONE);
+    assert!(s.browsing_archives() && s.body.contains("旧回答"));
+    assert_eq!((s.text(), s.cursor, s.scroll), (draft, caret, 3));
+    render(&mut s, 92, 24);
+    key(&mut s, &app, &rt, Key::Char('r'), Mod::CONTROL);
+    s.pending = Some(crate::research::AskOptions {
+        allow_remote: true,
+        ..Default::default()
+    });
+    command(&mut s, &app, &rt, "2");
+    assert_eq!(s.text(), question);
+    assert_eq!(s.cursor, question.len());
+    assert!(!s.browsing_archives() && s.notice.contains("尚未发送"));
+    assert!(s.focus == Focus::Editor && s.pending.is_none() && s.task.is_none());
+    let new = s.chat().unwrap();
+    assert_eq!(new.id, 2);
+    assert!(!new.pinned && new.title.is_empty() && new.context.is_none() && new.recent.is_empty());
+    assert!(!s.body.contains("旧") && !s.body.contains("当前回答"));
+    s.insert("长");
+    assert!(s.notice.contains("4000") && s.text() == question);
+    key(&mut s, &app, &rt, Key::Left, Mod::ALT);
+    assert_eq!((s.text(), s.cursor), (draft, caret));
+    assert!(s.chat().unwrap().pinned && s.body.contains("当前回答"));
+    assert_eq!(s.context().unwrap().cursor, "never-cursor-1");
+    key(&mut s, &app, &rt, Key::Right, Mod::ALT);
+    assert_eq!(s.text(), question);
+    assert_eq!(
+        serde_json::to_value(lib.chat_archive("one", &id).unwrap()).unwrap(),
+        original
+    );
+    assert!(app.library.history("one").unwrap().is_empty());
+    app.research
+        .save_provider(ProviderEdit {
+            provider: "remote".into(),
+            model: "chat".into(),
+            api_format: "openai".into(),
+            base_url: "https://example.invalid/v1".into(),
+            api_key: Some("test-key".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    s.submit(&app, &rt).unwrap();
+    assert!(s.focus == Focus::Consent && s.pending.is_some() && s.task.is_none());
+    assert!(!s.choosing_question() && s.body.contains("核实数据授权"));
+    key(&mut s, &app, &rt, Key::Esc, Mod::NONE);
+    assert!(s.pending.is_none() && s.drafts[4] == question);
+}
+
+#[test]
+fn copied_commands_are_literal_until_the_draft_is_cleared_even_after_a_switch() {
+    let (_root, app, rt, mut s, lib) = setup();
+    let snapshot: Snapshot = serde_json::from_value(serde_json::json!({
+        "title":"文本",
+        "turns":[{"question":"  /theme light","answer":"不执行"},
+                 {"question":"开头\u{200f}隐藏","answer":"拒绝不可见控制字符"}]
+    }))
+    .unwrap();
+    app.save_chat_archive(&lib, "one", snapshot).unwrap();
+    open_copy(&mut s, &app, &rt);
+    for invalid in [
+        "",
+        "0",
+        "3",
+        "-1",
+        "+1",
+        "2",
+        "0001",
+        "18446744073709551616",
+    ] {
+        s.query.clear();
+        s.cursor = 0;
+        s.insert(invalid);
+        assert!(s.submit(&app, &rt).is_err());
+        assert!(s.choosing_question() && s.drafts[4].is_empty() && s.task.is_none());
+        assert_eq!(s.chat().unwrap().id, 1);
+    }
+    s.query.clear();
+    s.cursor = 0;
+    command(&mut s, &app, &rt, "1");
+    assert_eq!(s.chat().unwrap().id, 2);
+    assert_eq!(s.text(), "  /theme light");
+    assert!(s.notice.contains("未发送"));
+    key(&mut s, &app, &rt, Key::Left, Mod::ALT);
+    assert!(s.text().is_empty());
+    key(&mut s, &app, &rt, Key::Right, Mod::ALT);
+    let previous = s.theme.label();
+    assert!(
+        s.submit(&app, &rt)
+            .unwrap_err()
+            .to_string()
+            .contains("未执行命令")
+    );
+    assert_eq!(s.theme.label(), previous);
+    while !s.text().is_empty() {
+        s.edit(Key::Backspace);
+    }
+    command(&mut s, &app, &rt, "/history");
+    assert!(!s.archive_draft() && s.task.is_none() && s.pending.is_none());
+}
+
+#[test]
+fn changed_archives_and_recreated_workspaces_never_supply_queued_questions() {
+    let (_root, app, rt, mut s, lib) = setup();
+    let id = insert_archive(&app, &lib, "原记录", "原存档答案");
+    open_copy(&mut s, &app, &rt);
+    s.insert("1");
+    // A valid replacement under the same ID still isn't the question on screen.
+    lib.transaction(Some("one"), true, |tx| {
+        tx.execute(
+            "UPDATE chat_archives SET turns=json_set(turns,'$[0].question','替代问题') WHERE id=?1",
+            [&id],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    let err = s.submit(&app, &rt).unwrap_err();
+    assert_eq!(err.code(), "library_integrity");
+    s.failure(err);
+    assert!(!s.body.contains("替代问题") && s.drafts[4].is_empty());
+    open_copy(&mut s, &app, &rt);
+    s.insert("1");
+    lib.delete_chat_archive("one", &id, &id).unwrap();
+    insert_archive(&app, &lib, "替代记录", "不应出现的答案");
+    let err = s.submit(&app, &rt).unwrap_err();
+    assert_eq!(err.code(), "chat_archive_not_found");
+    s.failure(err);
+    assert!(s.text().is_empty() && s.focus == Focus::Editor && s.body.contains("失效"));
+    assert!(!s.body.contains("答案") && s.chat().unwrap().id == 1);
+    open_copy(&mut s, &app, &rt);
+    s.insert("1");
+    app.library.delete_workspace("one", "one").unwrap();
+    let replacement = app.library.create_workspace("one", None).unwrap();
+    let err = s.submit(&app, &rt).unwrap_err();
+    assert_eq!(err.code(), "workspace_changed");
+    s.failure(err);
+    assert!(s.ws.is_none() && s.body.is_empty() && s.query.is_empty());
+    s.switch_workspace(replacement);
+    assert!(s.drafts[4].is_empty() && s.chat().is_none() && !s.browsing_archives());
+}
+
+#[test]
+fn a_full_book_never_evicts_a_chat_even_when_the_current_one_is_empty() {
+    let (_root, app, rt, mut s, lib) = setup();
+    insert_archive(&app, &lib, "跨端", "已保存");
+    for n in 1..32 {
+        s.insert(&format!("保留 {n}"));
+        s.change_chat(None, true).unwrap();
+    }
+    open_copy(&mut s, &app, &rt);
+    s.insert("1");
+    assert!(s.submit(&app, &rt).unwrap_err().to_string().contains("32"));
+    assert!(s.choosing_question() && s.chat().unwrap().id == 32 && s.drafts[4].is_empty());
+    key(&mut s, &app, &rt, Key::Esc, Mod::NONE);
+    key(&mut s, &app, &rt, Key::Right, Mod::ALT);
+    assert_eq!(s.text(), "保留 1");
 }

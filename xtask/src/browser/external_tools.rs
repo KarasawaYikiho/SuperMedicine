@@ -88,6 +88,78 @@ fn current(page: &mut Page, receipt: &Value) -> Result<()> {
     close(page)
 }
 
+fn pending_inputs(page: &mut Page) -> Result<()> {
+    const RESUME: &str = "#tool-draft-list [data-action=resume]";
+    const VIEW: &str = "#tool-draft-list [data-action=inspect]";
+    const PARTIAL: &str = r#"{"label":"draft""#;
+    let before = page.external_preflights;
+    page.until("#tool-drafts", "e.hidden")?;
+    page.click(EDIT)?;
+    for (selector, value) in FIELDS.into_iter().zip([PARTIAL, CSV, "json"]) {
+        page.fill(selector, value)?;
+    }
+    page.click(".app-dialog .btn-primary")?;
+    page.text(".app-dialog [role=alert]", "JSON")?;
+    close(page)?;
+    page.text("#tool-draft-count", "工具草稿 · 1")?;
+    page.key("q", 2)?;
+    page.text(".app-dialog", "未保存")?;
+    page.key("Escape", 0)?;
+    page.count(".app-dialog", 0)?;
+    scenario::create(page, "other-tools", "其他工具工作区")?;
+    page.click("[data-tab=tools]")?;
+    page.until("#tool-drafts", "e.hidden")?;
+    page.count(RESUME, 0)?;
+    page.fill("#tool-ws-select", WS)?;
+    page.until(EDIT, "e && !e.disabled")?;
+    page.click("#tool-draft-count")?;
+    page.click(RESUME)?;
+    page.text(".app-dialog", "核对上次的工具草稿")?;
+    close(page)?;
+    page.click(RESUME)?;
+    page.click(".app-dialog .btn-primary")?;
+    for (selector, value) in FIELDS.into_iter().zip([PARTIAL, CSV, "json"]) {
+        page.value(selector, value)?;
+    }
+    page.fill(FIELDS[0], PARAMS)?;
+    page.key("Escape", 0)?;
+    page.count(".app-dialog", 0)?;
+    page.click(VIEW)?;
+    page.value(".app-dialog textarea[readonly]", PARAMS)?;
+    page.count(".app-dialog textarea[readonly]", 3)?;
+    close(page)?;
+    page.click(VIEW)?;
+    page.click(".app-dialog .btn-danger")?;
+    page.until("#tool-drafts", "e.hidden")?;
+    page.until("#btn-refresh-tools", "e===document.activeElement")?;
+    // Restoring the example by hand should also clear the parked edit.
+    page.click(EDIT)?;
+    page.fill(FIELDS[1], CSV)?;
+    close(page)?;
+    page.text("#tool-draft-count", "工具草稿 · 1")?;
+    page.click("#tool-draft-count")?;
+    page.click(RESUME)?;
+    page.click(".app-dialog .btn-primary")?;
+    page.value(FIELDS[1], CSV)?;
+    page.fill(FIELDS[1], "")?;
+    close(page)?;
+    page.until("#tool-drafts", "e.hidden")?;
+    if page.external_preflights != before {
+        return Err("Draft recovery sent tool inputs without explicit preflight".into());
+    }
+    scenario::open_workspace_list(page)?;
+    page.click("[data-action=delete-project][data-id=other-tools]")?;
+    page.click(".app-dialog .btn-danger")?;
+    page.text("#project-count", "1")?;
+    page.click("[data-tab=tools]")?;
+    page.fill("#tool-ws-select", WS)?;
+    page.until(EDIT, "e && !e.disabled")?;
+    println!(
+        "[INFO]BROWSER_SCENARIO_PASSED: unfinished tool inputs, workspace isolation, explicit recovery and discard"
+    );
+    Ok(())
+}
+
 pub(super) fn check(page: &mut Page, app: &Path, dir: &Path) -> Result<()> {
     scenario::create(page, WS, "工具预检")?;
     let folder = dir.join("reviewed-tool");
@@ -195,7 +267,25 @@ pub(super) fn check(page: &mut Page, app: &Path, dir: &Path) -> Result<()> {
     println!(
         "[INFO]BROWSER_SCENARIO_PASSED: CLI changes, pinned preflight requests, late replies and explicit draft recovery"
     );
+    pending_inputs(page)?;
     super::native_tools::check(page, app, dir, WS)?;
+    // A deleted workspace must also retire its unsubmitted inputs.
+    page.click(EDIT)?;
+    page.fill(FIELDS[1], CSV)?;
+    close(page)?;
+    page.text("#tool-draft-count", "工具草稿 · 1")?;
+    scenario::open_workspace_list(page)?;
+    page.click("[data-action=delete-project][data-id=tools-review]")?;
+    page.click(".app-dialog .btn-danger")?;
+    page.text("#project-count", "0")?;
+    scenario::create(page, WS, "新工具工作区")?;
+    page.click("[data-tab=tools]")?;
+    page.until("#tool-drafts", "e.hidden")?;
+    page.count("#tool-draft-list button", 0)?;
+    page.key("q", 2)?;
+    page.until(".app-dialog", "e && !e.textContent.includes('未保存')")?;
+    page.key("Escape", 0)?;
+    page.count(".app-dialog", 0)?;
     scenario::open_workspace_list(page)?;
     page.click("[data-action=delete-project][data-id=tools-review]")?;
     page.click(".app-dialog .btn-danger")?;

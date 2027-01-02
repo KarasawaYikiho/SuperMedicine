@@ -632,8 +632,57 @@ fn templates(page: &mut Page, downloads: &Path) -> Result<()> {
     page.fill("#se-ws-select", "second")?;
     page.value("#se-artifact-type", "r_tool")?;
     page.value("#se-instruction", instruction)?;
-    page.click("#btn-save-artifact")?;
+    // Hold a real successful response, then give a second workspace the
+    // same text and type. Only the parked original may be cleared.
+    let writes = page.template_writes;
+    page.hold_template_write()?;
+    page.fill("#se-ws-select", "demo")?;
+    page.click("#btn-generate-artifacts")?;
+    page.fill("#se-artifact-type", "r_tool")?;
+    page.fill("#se-instruction", instruction)?;
+    page.release_intercept()?;
+    page.until("#btn-save-artifact", "!e.disabled")?;
+    page.value("#se-instruction", instruction)?;
+    page.until("#se-instruction", "e.getClientRects().length")?;
+    page.text("#self-evolution-tbody", "暂无模板")?;
+    page.fill("#se-ws-select", "second")?;
+    page.value("#se-instruction", "")?;
+    page.until("#self-evolution-form", "!e.getClientRects().length")?;
     page.text("#self-evolution-tbody", "待复核")?;
+    // Submitting the same instruction is idempotent. Even an edit back to
+    // the submitted text must survive the old receipt, in either workspace.
+    page.click("#btn-generate-artifacts")?;
+    page.fill("#se-instruction", instruction)?;
+    page.hold_template_write()?;
+    page.fill("#se-instruction", "新的修改")?;
+    page.fill("#se-instruction", instruction)?;
+    page.fill("#se-ws-select", "demo")?;
+    page.fill("#se-instruction", "另一工作区的新草稿")?;
+    page.release_intercept()?;
+    page.until("#btn-save-artifact", "!e.disabled")?;
+    page.value("#se-instruction", "另一工作区的新草稿")?;
+    page.fill("#se-ws-select", "second")?;
+    page.until("#se-instruction", "e.getClientRects().length")?;
+    page.value("#se-instruction", instruction)?;
+    page.text("#self-evolution-tbody", "待复核")?;
+    page.hold_template_write()?;
+    page.fill("#se-instruction", "等待回复时继续编辑")?;
+    page.release_intercept()?;
+    page.until("#btn-save-artifact", "!e.disabled")?;
+    page.value("#se-instruction", "等待回复时继续编辑")?;
+    page.fill("#se-instruction", instruction)?;
+    page.fail_template_refresh()?;
+    page.value("#se-instruction", "")?;
+    page.until("#self-evolution-form", "!e.getClientRects().length")?;
+    page.click("#btn-refresh-self-evolution")?;
+    page.until("#btn-refresh-self-evolution", "!e.disabled")?;
+    page.count("#self-evolution-tbody [data-ticket]", 1)?;
+    if page.template_writes != writes + 4 {
+        return Err("A template refresh retried a write".into());
+    }
+    println!(
+        "[INFO]BROWSER_SCENARIO_PASSED: template receipts, parked drafts, edits during submission and failed post-save refresh"
+    );
     page.count("[data-file='review.md']", 0)?;
     page.click("[data-action=confirm-artifact]")?;
     page.count(".review-preview", 2)?;

@@ -69,6 +69,7 @@ pub(super) struct Page {
     reject_preflight: Option<String>,
     pub(super) external_preflights: usize,
     pub(super) native_runs: usize,
+    pub(super) template_writes: usize,
     held_upload: bool,
 }
 
@@ -180,6 +181,7 @@ impl Page {
             reject_preflight: None,
             external_preflights: 0,
             native_runs: 0,
+            template_writes: 0,
             held_upload: false,
         };
         page.call(
@@ -356,6 +358,16 @@ impl Page {
                     self.held_request = Some(request.to_owned());
                     return Ok(());
                 }
+                if params["request"]["method"] == "GET"
+                    && params["request"]["url"]
+                        == format!("{}/api/v1/self-evolution?workspace_id=second", self.origin)
+                    && params["responseStatusCode"] == 200
+                    && !request.is_empty()
+                    && self.held_request.is_none()
+                {
+                    self.held_request = Some(request.to_owned());
+                    return Ok(());
+                }
                 if params["request"]["url"]
                     .as_str()
                     .is_some_and(|url| url.contains("/papers/upload?"))
@@ -457,6 +469,11 @@ impl Page {
                 }
                 if path.ends_with("/api/v1/workspaces") && params["request"]["method"] == "POST" {
                     self.workspace_creates += 1;
+                }
+                if path.ends_with("/api/v1/self-evolution/generate")
+                    && params["request"]["method"] == "POST"
+                {
+                    self.template_writes += 1;
                 }
                 if path.contains("/tools/rust/") && path.ends_with("/run") {
                     self.native_runs += 1;
@@ -1032,6 +1049,33 @@ impl Page {
         self.note_save = None;
         self.until("#btn-save-experience", "e && !e.disabled")
     }
+    pub(super) fn hold_template_write(&mut self) -> Result<()> {
+        let path = format!("{}/api/v1/self-evolution/generate", self.origin);
+        self.call(
+            "Fetch.enable",
+            json!({"patterns":[{"urlPattern":path,"requestStage":"Response"}]}),
+        )?;
+        self.click("#btn-save-artifact")?;
+        self.wait_for_intercept("Template write did not reach the response stage")
+    }
+
+    pub(super) fn fail_template_refresh(&mut self) -> Result<()> {
+        let path = format!("{}/api/v1/self-evolution?workspace_id=second", self.origin);
+        self.call(
+            "Fetch.enable",
+            json!({"patterns":[{"urlPattern":path,"requestStage":"Response"}]}),
+        )?;
+        self.click("#btn-save-artifact")?;
+        self.wait_for_intercept("No template list refresh after a committed write")?;
+        let id = self.held_request.take().ok_or("Missing template list")?;
+        self.call(
+            "Fetch.failRequest",
+            json!({"requestId":id,"errorReason":"Failed"}),
+        )?;
+        self.call("Fetch.disable", json!({}))?;
+        self.text("#toast-container", "模板已保存，列表未更新")
+    }
+
     /// Arrange for the note list to arrive after the pointer has settled
     /// over Save. The original screen coordinate must still hit that button.
     pub(super) fn resume_note_and_save(&mut self, ws: &str, text: &str, title: &str) -> Result<()> {

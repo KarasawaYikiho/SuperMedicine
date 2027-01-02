@@ -226,7 +226,7 @@ $body | supermedicine -w demo external run python python-data-analysis --approva
 | 写入笔记、导入论文、提交模型表单或确认变更 | F4 | Enter |
 | 打开页面、检索、跳转到已有书签 | Enter | Enter |
 
-确认框用掩码显示输入。按提示输入 `YES`，删除工作区时输入完整 ID，再按对应的确认键。Esc 取消。
+按提示输入 `YES`，删除工作区时输入完整 ID，再按对应的确认键。确认内容用掩码显示，选择存档问题时显示轮次数字。按 Esc 取消。
 
 在「模型配置」输入 `+名称` 新建，或输入 `edit 名称` 修改。需要设置密钥时先输入 `set`，等隐藏输入框出现再粘贴单行密钥。输入已有服务名称时，先核对模型、本机或远程类型与地址，再输入 `YES` 确认切换。若另一窗口已更新该服务，请重新选择。
 
@@ -247,6 +247,7 @@ $body | supermedicine -w demo external run python python-data-analysis --approva
 | `/history`、`/find 关键词`、Ctrl+R | 查看或搜索最近八轮。输入框为空时，Ctrl+R 调回最近的匹配问题 |
 | `/save 标题` | 保存最近八轮到工作区。核对轮次范围后手动输入 `YES` |
 | `/archives 关键词`、`/archive 2` | 搜索存档，按列表编号打开。省略关键词可查看全部 |
+| 存档详情中按 Ctrl+R | 输入问答编号，按 F4（Windows）或 Enter（Linux、macOS）将问题复制到新对话。原草稿保留，编辑后再发送 |
 | `/prev`、`/next`、`/back` | 在列表或长正文中翻页，返回原检索列表。用 `/history` 回到当前问答 |
 | `/context`、`/compact` | 查看用量和摘要，压缩较早轮次 |
 | `/clear`、`/delete 2` | 清空当前问答或删除指定对话，手动输入 `YES` 确认 |

@@ -29,13 +29,13 @@ fn esc() -> String {
 fn f4() -> String {
     key(115, 62, 0, 0)
 }
-fn paste(data: &str) -> String {
-    format!("\x1b[200~{data}\x1b[201~")
-}
+const PASTE_ON: &str = "\x1b[?2004h";
+const PASTE_OFF: &str = "\x1b[?2004l";
 
 struct Terminal {
     pty: Session,
     transcript: Vec<u8>,
+    root: std::path::PathBuf,
 }
 
 async fn scenario(run: impl AsyncFnOnce(Terminal, &Library)) {
@@ -60,9 +60,9 @@ async fn scenario(run: impl AsyncFnOnce(Terminal, &Library)) {
         let mut term = Terminal {
             pty,
             transcript: vec![],
+            root,
         };
         term.expect("", "SuperMedicine").await;
-        assert!(term.seen("\x1b[?2004h"));
         run(term, &lib).await;
     })
     .await
@@ -70,6 +70,16 @@ async fn scenario(run: impl AsyncFnOnce(Terminal, &Library)) {
 }
 
 impl Terminal {
+    // Match what the terminal host can see. Some system ConPTY versions
+    // consume DECSET 2004 and deliver paste as ordinary key events.
+    fn paste(&self, data: &str) -> String {
+        if self.seen(PASTE_ON) {
+            format!("\x1b[200~{data}\x1b[201~")
+        } else {
+            data.to_owned()
+        }
+    }
+
     fn seen(&self, mark: &str) -> bool {
         self.transcript
             .windows(mark.len())
@@ -101,9 +111,17 @@ impl Terminal {
     }
 
     async fn finish(mut self, keys: &str) {
-        self.expect(keys, "\x1b[?1049l").await;
-        assert!(self.seen("\x1b[?2004l"), "bracketed paste left enabled");
-        assert!(self.pty.wait().await.unwrap().success());
+        self.pty.write_all(keys.as_bytes()).await.unwrap();
+        let tail = self.pty.collect_output().await.unwrap();
+        assert!(tail.status().success());
+        self.transcript.extend_from_slice(tail.as_bytes());
+        assert!(self.transcript.len() <= 512 * 1024, "excessive TUI output");
+        let output = String::from_utf8_lossy(&self.transcript);
+        for (on, off) in [("\x1b[?1049h", "\x1b[?1049l"), (PASTE_ON, PASTE_OFF)] {
+            if let Some((_, rest)) = output.rsplit_once(on) {
+                assert!(rest.contains(off), "terminal mode {on:?} left enabled");
+            }
+        }
     }
 
     async fn deletion_prompt(&mut self) {
@@ -116,8 +134,11 @@ impl Terminal {
 #[tokio::test]
 async fn multiline_chat_paste_stays_a_draft_and_esc_returns_to_navigation() {
     scenario(async |mut term, _| {
-        term.expect(&format!("5{}{}", enter(), paste("/clear\rYES\r")), "YES")
-            .await;
+        term.expect(
+            &format!("5{}{}", enter(), term.paste("/clear\rYES\r")),
+            "YES",
+        )
+        .await;
         // Ctrl+R must find the existing draft, not recall a previous question.
         term.expect(&key(82, 19, 18, 8), "已保留当前草稿").await;
         assert!(!term.seen("确认清空当前对话") && !term.seen("已清空当前问答"));
@@ -127,11 +148,22 @@ async fn multiline_chat_paste_stays_a_draft_and_esc_returns_to_navigation() {
 }
 
 #[tokio::test]
+async fn unframed_paste_cannot_commit_a_note_even_with_a_trailing_newline() {
+    scenario(async |mut term, lib| {
+        term.expect(&format!("6{}draft|line1\r\nline2末\r", enter()), "末")
+            .await;
+        term.finish(&format!("{}q", esc())).await;
+        assert!(lib.notes("lab", false).unwrap().is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn pasting_the_exact_id_and_newlines_cannot_delete_a_workspace() {
     scenario(async |mut term, lib| {
         let original = lib.workspace("lab").unwrap();
         term.deletion_prompt().await;
-        term.expect(&paste("lab\r\n"), "*").await;
+        term.expect(&term.paste("lab\r\n"), "*").await;
         term.finish(&format!("{}q", esc())).await;
         assert_eq!(
             lib.workspace("lab").unwrap().instance_id,
@@ -175,3 +207,6 @@ async fn f4_saves_exact_graphemes_and_ctrl_c_restores_the_terminal() {
     })
     .await;
 }
+
+#[path = "tui_conpty/archives.rs"]
+mod archives;

@@ -323,6 +323,12 @@ impl Library {
             )?);
         }
         let (inspection, message) = state.outcome();
+        let users_table_present = counts.as_ref().map(|tables| tables.get("users").is_some());
+        let message = if users_table_present == Some(false) {
+            "旧库的四张表结构和 SQLite 完整性检查通过。未发现 users 表，无法判断它是否曾经存在。"
+        } else {
+            message
+        };
         let action = match (target.is_some(), checked) {
             (false, _) => "none",
             (true, true) => "verified_copy",
@@ -331,7 +337,8 @@ impl Library {
         Ok(json!({
             "status": if checked || target.is_some() { "ok" } else { "error" },
             "inspection": inspection, "message": message, "bytes": len, "sha256": digest,
-            "checked": checked, "counts": counts, "backup": action, "imported": false,
+            "checked": checked, "counts": counts, "users_table_present": users_table_present,
+            "backup": action, "imported": false,
         }))
     }
 }

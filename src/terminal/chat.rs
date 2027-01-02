@@ -115,6 +115,7 @@ struct ChatSession {
     title: String,
     named: bool,
     pinned: bool,
+    archive_draft: bool,
     draft: String,
     caret: usize,
     context: Option<Context>,
@@ -303,12 +304,24 @@ impl Screen {
         text
     }
 
+    pub(super) fn archive_draft(&self) -> bool {
+        self.chat().is_some_and(|chat| chat.archive_draft)
+    }
+
+    pub(super) fn begin_chat_input(&mut self) -> Result<()> {
+        self.chat_book()?.current_mut().archive_draft = false;
+        Ok(())
+    }
+
     pub(super) fn recall_question(&mut self) {
+        if self.browsing_archives() {
+            return self.choose_archive_question();
+        }
         if !self.text().is_empty() {
             self.notice = "已保留当前草稿。请清空后再调回问题。".into();
             return;
         }
-        if self.browsing_archives() || self.transcript.listing {
+        if self.transcript.listing {
             self.notice = "请先用 /history 返回当前对话，再调回问题。".into();
             return;
         }
@@ -438,6 +451,7 @@ impl Screen {
         if let Some(answer) = turn {
             let answer_bytes = answer.text.len() + answer.references().len();
             let question = self.drafts[self.page].trim().to_owned();
+            chat.archive_draft = false;
             chat.name_from_first(&question);
             chat.recent.push_front(Turn {
                 number,

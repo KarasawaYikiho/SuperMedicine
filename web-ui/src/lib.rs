@@ -30,6 +30,7 @@ fn retire(instance: &str) {
     reader::forget(instance, None);
     chat::retire(instance);
     records::retire(instance);
+    tools::retire(instance);
 }
 
 fn workspace_changed() {

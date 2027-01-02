@@ -9,7 +9,67 @@ use crate::{
 use serde_json::{Value, json};
 use std::cell::Cell;
 
-thread_local! {static GENERATION:Cell<u64>=const {Cell::new(0)};}
+thread_local! {
+    static GENERATION: Cell<u64> = const { Cell::new(0) };
+    static EDIT: Cell<u64> = const { Cell::new(0) };
+}
+
+// Edits belong to a workspace instance. A later edit can have exactly
+// the same text and type as the request that is still in flight.
+#[derive(Default, PartialEq)]
+pub(super) struct Draft {
+    instruction: String,
+    kind: String,
+    open: bool,
+    revision: u64,
+}
+
+impl Draft {
+    pub(super) fn capture() -> Self {
+        Self {
+            instruction: value("se-instruction"),
+            kind: value("se-artifact-type"),
+            open: !el("self-evolution-form").class_list().contains("hidden"),
+            revision: EDIT.get(),
+        }
+    }
+
+    pub(super) fn restore(&self) {
+        EDIT.set(self.revision);
+        set("se-instruction", &self.instruction);
+        set(
+            "se-artifact-type",
+            if self.kind.is_empty() {
+                "markdown"
+            } else {
+                &self.kind
+            },
+        );
+        panel("self-evolution-form", self.open);
+    }
+
+    pub(super) fn pending(&self) -> bool {
+        !self.instruction.trim().is_empty()
+    }
+
+    pub(super) fn acknowledge(&mut self, submitted: &Self) -> bool {
+        if self != submitted {
+            return false;
+        }
+        self.instruction.clear();
+        self.open = false;
+        self.revision = self.revision.wrapping_add(1);
+        true
+    }
+
+    fn saved(&self, workspace: &str, result: &Value) -> bool {
+        result["workspace_id"] == workspace
+            && result["type"] == self.kind
+            && result["instruction"] == self.instruction.trim()
+            && result["id"].as_str().is_some_and(|s| !s.is_empty())
+            && matches!(result["status"].as_str(), Some("pending" | "success"))
+    }
+}
 
 fn url(project: &Project, id: &str, confirm: bool) -> String {
     let item = if id.is_empty() {
@@ -100,32 +160,57 @@ pub async fn refresh() -> Ui {
 }
 async fn generate() -> Ui {
     let project = projects::active()?;
-    let text = value("se-instruction");
-    let kind = value("se-artifact-type");
-    if text.trim().is_empty() || text.trim().chars().count() > 4000 {
+    let submitted = Draft::capture();
+    if !submitted.pending() || submitted.instruction.trim().chars().count() > 4000 {
         return Err("请填写 1 至 4000 字的工作说明。".into());
     }
-    let body = json!({"instruction":text,"type":kind,"workspace_id":project.id});
-    let result = api::for_instance(
+    let body = json!({"instruction":submitted.instruction,"type":submitted.kind,"workspace_id":project.id});
+    // Keep the request bound to its original instance even while the user
+    // edits another workspace. A confirmed write can retire a parked draft.
+    let response = api::request_scoped(
         "POST",
         "/api/v1/self-evolution/generate",
         Some(&body),
         &project.instance_id,
     )
-    .await?;
-    if result["workspace_id"] != project.id {
-        return Err("工作区已更换，请刷新模板列表。".into());
+    .await;
+    if !project.is_current() {
+        if response
+            .as_ref()
+            .is_ok_and(|r| submitted.saved(&project.id, r))
+        {
+            projects::template_saved(&project.instance_id, &submitted);
+        }
+        return Ok(());
     }
-    if value("se-instruction") == text && value("se-artifact-type") == kind {
-        set("se-instruction", "");
-        panel("self-evolution-form", false);
+    let result = response?;
+    if !submitted.saved(&project.id, &result) {
+        return Err("无法核实提交结果，请刷新模板列表。".into());
     }
-    notify(if result["status"] == "success" {
+    let mut current = Draft::capture();
+    if current.acknowledge(&submitted) {
+        current.restore();
+    }
+    let notice = if result["status"] == "success" {
         "该模板已复核。"
     } else {
         "已加入待复核列表。"
-    });
-    refresh().await
+    };
+    refresh_after_write(&project, "模板已保存", notice).await
+}
+
+// Only the read failed. Retrying the write could act on an older revision.
+async fn refresh_after_write(project: &Project, committed: &str, notice: &str) -> Ui {
+    let revision = crate::access::revision();
+    let refreshed = refresh().await;
+    if !project.is_current() || revision != crate::access::revision() {
+        return Ok(());
+    }
+    if refreshed.is_err() {
+        return Err(format!("{committed}，列表未更新，请刷新列表。").into());
+    }
+    notify(notice);
+    Ok(())
 }
 fn files(record: &Value) -> Result<&Vec<Value>, &'static str> {
     let list = record["result"]["artifacts"]
@@ -178,8 +263,7 @@ async fn interact(action: String, id: String, name: String) -> Ui {
                 &project.instance_id,
             )
             .await?;
-            notify("模板已删除。");
-            refresh().await
+            refresh_after_write(&project, "模板已删除", "模板已删除。").await
         }
         "download-artifact" if approved => {
             let file = files(&item)?
@@ -230,8 +314,7 @@ async fn interact(action: String, id: String, name: String) -> Ui {
                 {
                     return Err("复核结果有变，请刷新列表。".into());
                 }
-                notify("复核完成，可下载模板。");
-                refresh().await?;
+                refresh_after_write(&project, "复核已完成", "复核完成，可下载模板。").await?;
             }
             Ok(())
         }
@@ -239,6 +322,9 @@ async fn interact(action: String, id: String, name: String) -> Ui {
     }
 }
 pub fn mount() -> Ui {
+    for (id, event) in [("se-instruction", "input"), ("se-artifact-type", "change")] {
+        on(id, event, |_| EDIT.set(EDIT.get().wrapping_add(1)))?;
+    }
     action("btn-refresh-self-evolution", refresh)?;
     action("btn-save-artifact", generate)?;
     click("btn-generate-artifacts", || {
@@ -254,16 +340,16 @@ pub fn mount() -> Ui {
         let Some(p) = projects::current() else {
             return;
         };
-        let old = value("se-instruction");
+        let old = Draft::capture();
         task(async move {
-            if !old.trim().is_empty()
-                && !crate::confirm("取消新建", "放弃尚未保存的工作说明？").await
+            if old.pending() && !crate::confirm("取消新建", "放弃尚未保存的工作说明？").await
             {
                 return Ok(());
             }
-            if p.is_current() && value("se-instruction") == old {
-                set("se-instruction", "");
-                panel("self-evolution-form", false);
+            let mut current = Draft::capture();
+            if p.is_current() && current.acknowledge(&old) {
+                current.restore();
+                let _ = el("btn-generate-artifacts").focus();
             }
             Ok(())
         });
@@ -294,6 +380,32 @@ pub fn mount() -> Ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_the_submitted_edit_and_its_receipt_can_retire_a_draft() {
+        let draft = || Draft {
+            instruction: "  第一行\n第二行  ".into(),
+            kind: "r_tool".into(),
+            open: true,
+            revision: 7,
+        };
+        let submitted = draft();
+        let receipt = json!({"workspace_id":"demo","type":"r_tool","instruction":"第一行\n第二行","id":"one","status":"pending"});
+        assert!(submitted.saved("demo", &receipt));
+        assert!(!submitted.saved("other", &receipt));
+        for key in ["type", "instruction", "id", "status"] {
+            let mut incomplete = receipt.clone();
+            incomplete[key] = Value::Null;
+            assert!(!submitted.saved("demo", &incomplete));
+        }
+        let mut later = draft();
+        later.revision += 1;
+        assert!(!later.acknowledge(&submitted));
+        assert!(later.open && later.pending());
+        let mut parked = draft();
+        assert!(parked.acknowledge(&submitted));
+        assert!(!parked.open && !parked.pending());
+        assert!(!parked.acknowledge(&submitted));
+    }
     #[test]
     fn only_expected_filenames_and_complete_bundles_are_offered() {
         let mut value = json!({"type":"markdown","result":{"artifacts":[{"download_name":"review.md","content":"one"}]}});

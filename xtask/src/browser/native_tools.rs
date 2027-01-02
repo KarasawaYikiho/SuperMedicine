@@ -40,6 +40,7 @@ pub(super) fn check(page: &mut Page, app: &Path, dir: &Path, ws: &str) -> Result
     page.fill(".app-dialog textarea", PARAMS)?;
     page.click(OK)?;
     page.text(".app-dialog", "仅预检")?;
+    page.until("#tool-drafts", "e.hidden")?;
     page.count(OK, 0)?;
     page.count(".app-dialog textarea[readonly]", 1)?;
     page.key("Escape", 0)?;
@@ -107,6 +108,7 @@ pub(super) fn check(page: &mut Page, app: &Path, dir: &Path, ws: &str) -> Result
     page.click(OK)?;
     page.text(".app-dialog", "计算结果")?;
     page.text(".app-dialog", "均值　11")?;
+    page.until("#tool-drafts", "e.hidden")?;
     page.key("Escape", 0)?;
     page.count(".app-dialog", 0)?;
     let history = cli(
@@ -124,6 +126,46 @@ pub(super) fn check(page: &mut Page, app: &Path, dir: &Path, ws: &str) -> Result
     }
     println!(
         "[INFO]BROWSER_SCENARIO_PASSED: native modes, history, stale confirmations, restored inputs and calculation"
+    );
+    failed_review(page)
+}
+
+fn failed_review(page: &mut Page) -> Result<()> {
+    const RUN_REVIEW: &str = "#tool-tbody [data-id='standard.prisma'][data-action=prepare]";
+    const UNLINKED: &str = r#"{"text":"Mortality was 3.2%."}"#;
+    let start = page.native_runs;
+    page.click("#btn-add-tool")?;
+    page.fill("#tool-filter", "standard.prisma")?;
+    page.click("#tool-scan-list input[value='rust/standard.prisma']")?;
+    page.click("#btn-add-scanned-tools")?;
+    page.click(RUN_REVIEW)?;
+    page.fill(".app-dialog textarea", UNLINKED)?;
+    page.click(OK)?;
+    page.text(OK, "确认计算")?;
+    page.click(OK)?;
+    page.text(".app-dialog", "质量检查未通过")?;
+    page.text(".app-dialog", "未通过的论断　1")?;
+    page.count(OK, 0)?;
+    page.key("Escape", 0)?;
+    page.count(".app-dialog", 0)?;
+    page.text("#tool-draft-count", "工具草稿 · 1")?;
+    page.click(RUN_REVIEW)?;
+    page.text(".app-dialog", "核对上次的工具草稿")?;
+    page.click(OK)?;
+    page.value(".app-dialog textarea:not([readonly])", UNLINKED)?;
+    page.fill(".app-dialog textarea", r#"{"text":"Review methods."}"#)?;
+    page.click(OK)?;
+    page.text(OK, "确认计算")?;
+    page.click(OK)?;
+    page.text(".app-dialog", "计算结果")?;
+    page.until("#tool-drafts", "e.hidden")?;
+    page.key("Escape", 0)?;
+    page.count(".app-dialog", 0)?;
+    if page.native_runs != start + 2 {
+        return Err("Draft review repeated a calculation".into());
+    }
+    println!(
+        "[INFO]BROWSER_SCENARIO_PASSED: failed quality review retains editable parameters until a successful calculation"
     );
     Ok(())
 }

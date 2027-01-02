@@ -1,6 +1,6 @@
 # 安装、迁移和卸载
 
-SuperMedicine **Beta0.6.18**.
+SuperMedicine **Beta0.6.19**.
 
 [操作指南](WEB.md) · [First workspace](getting-started.md) · [排查启动问题](#troubleshooting)
 
@@ -129,7 +129,9 @@ Linux 和 macOS 从旧版升级后，先备份，再运行 `supermedicine llm pr
 .\SuperMedicine.exe workspace inspect-legacy-db "D:\Research\Old" --backup "D:\Backup\legacy.db" --confirm
 ```
 
-`checked` 为 `true` 表示 SQLite 完整性和五张旧表的结构均已核对。备份会核对原件与副本的 SHA-256，拒绝覆盖已有文件。副本可能包含账号资料和会话正文，保存在受限目录中。
+`checked` 为 `true` 表示已核对 SQLite 完整性和旧版四表或五表结构。`users_table_present` 为 `false` 时，库中没有用户表，`counts` 里也没有 `users`。为 `true` 且 `counts.users` 为 `0` 时，用户表存在且为空。`null` 表示未完成核对。
+
+备份会核对原件与副本的 SHA-256，拒绝覆盖已有文件。副本可能包含账号资料和会话正文，请保存在受限目录中。
 
 文件超过 64 MiB、疑似截断或损坏时，按原样保留的副本标为 `raw_unverified`。如发现 SQLite 日志文件，先用旧版程序正常关闭资料库，保留所有旁路文件。检查和备份不会向新工作区导入账号或会话。
 

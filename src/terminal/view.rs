@@ -418,6 +418,7 @@ pub(super) fn render(frame: &mut Frame, state: &mut Screen) {
             Focus::Consent if let Some(review) = &state.tool_review => review.hint(),
             Focus::Consent if state.removal.is_some() => "确认移除 · 手动输入 YES",
             Focus::Consent if state.archive_save.is_some() => "确认本地存档 · 手动输入 YES",
+            Focus::Consent if state.choosing_question() => "输入问答编号 · 仅复制到新草稿",
             Focus::Consent => "确认远程发送",
             _ if state.browsing_archives() => "只读存档 · /history 返回对话",
             Focus::Editor if state.page == super::THEME => "主题设置",
@@ -447,6 +448,9 @@ pub(super) fn render(frame: &mut Frame, state: &mut Screen) {
                 .collect::<Vec<_>>();
             frame.render_widget(Paragraph::new(lines).fg(colors.ink), inside);
             (rows.col, (rows.row - first) as u16)
+        } else if let Some(number) = state.archive_number() {
+            frame.render_widget(Paragraph::new(number).fg(colors.ink), inside);
+            (state.cursor as u16, 0)
         } else if state.focus == Focus::Consent || state.masked_input() {
             // Even a rejected confirmation can contain a pasted credential.
             // The masks use the same byte offsets as the editor.

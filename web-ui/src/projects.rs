@@ -37,9 +37,7 @@ struct Draft {
     online_source: String,
     local_query: String,
     note: crate::notes::Draft,
-    instruction: String,
-    template_type: String,
-    template_open: bool,
+    template: crate::artifacts::Draft,
 }
 
 #[derive(Default)]
@@ -103,9 +101,7 @@ fn capture() -> Draft {
         online_source: value("paper-search-source"),
         local_query: value("evidence-query"),
         note: crate::notes::capture(),
-        instruction: value("se-instruction"),
-        template_type: value("se-artifact-type"),
-        template_open: !el("self-evolution-form").class_list().contains("hidden"),
+        template: crate::artifacts::Draft::capture(),
     }
 }
 pub fn has_drafts() -> bool {
@@ -113,7 +109,7 @@ pub fn has_drafts() -> bool {
         d.note.changed()
             || d.file.is_some()
             || !d.paper_title.trim().is_empty()
-            || !d.instruction.trim().is_empty()
+            || d.template.pending()
     };
     ["ws-id", "ws-name"]
         .iter()
@@ -146,6 +142,14 @@ pub(super) fn uploaded(instance: &str, file: &File, title: &str) {
     });
 }
 
+pub(super) fn template_saved(instance: &str, submitted: &crate::artifacts::Draft) {
+    PROJECTS.with_borrow_mut(|state| {
+        if let Some(draft) = state.drafts.get_mut(instance) {
+            draft.template.acknowledge(submitted);
+        }
+    });
+}
+
 fn restore(draft: Draft) {
     set("paper-title", &draft.paper_title);
     set("paper-search-query", &draft.online_query);
@@ -157,7 +161,6 @@ fn restore(draft: Draft) {
             &draft.online_source
         },
     );
-    set("se-instruction", &draft.instruction);
     set("paper-file", "");
     if let Some(file) = draft.file
         && let Ok(transfer) = web_sys::DataTransfer::new()
@@ -175,15 +178,7 @@ fn restore(draft: Draft) {
     set("evidence-query", &draft.local_query);
     set("paper-filter", "");
     crate::notes::restore(draft.note);
-    set(
-        "se-artifact-type",
-        if draft.template_type.is_empty() {
-            "markdown"
-        } else {
-            &draft.template_type
-        },
-    );
-    panel("self-evolution-form", draft.template_open);
+    draft.template.restore();
     panel("paper-form", draft.import_open);
     panel("paper-search-form", draft.search_open);
 }
