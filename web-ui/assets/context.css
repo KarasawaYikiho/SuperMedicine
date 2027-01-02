@@ -215,6 +215,9 @@
 #archive-detail { overflow-wrap: anywhere; padding: 5px 9px; }
 #archive-detail h4 { font-size: 17px; }
 #archive-detail section { border-top: 1px solid var(--border); margin-top: 14px; padding-top: 14px; }
+.archive-turn { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 14px; }
+.archive-turn small { margin-right: auto; }
+.archive-turn button { padding-block: 5px; }
 .archive-question { white-space: pre-wrap; font-size: 15px; font-weight: 600; margin: 5px 0 10px; }
 #archive-detail .chat-prose { font-size: 15px; }
 #archive-detail .archive-source { display: block; margin-top: 5px; }

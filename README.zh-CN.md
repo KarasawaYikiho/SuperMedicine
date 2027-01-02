@@ -3,7 +3,7 @@
 [English](README.md) · [安装与迁移](docs/guides/INSTALL.md) · [版本记录](CHANGELOG.md)
 
 <!-- BEGIN GENERATED: release-metadata -->
-源码版本 **Beta0.6.16** · [下载发布包](https://github.com/KarasawaYikiho/SuperMedicine/releases)
+源码版本 **Beta0.6.17** · [下载发布包](https://github.com/KarasawaYikiho/SuperMedicine/releases)
 <!-- END GENERATED: release-metadata -->
 
 <a id="product"></a>
@@ -37,7 +37,7 @@
 3. 在「设置 → 模型服务」配置 Ollama、LM Studio 或其他服务。使用默认 Ollama 地址时，点击「选择已安装模型」即可填入名称。反向代理的 BaseURL 可保留端口和路径。
 4. 选中文字，点击「引用选文」，询问“作者在这里给出了哪些依据？”逐条点开引用核对，再将结论保存为笔记。
 
-点击对话标题或输入 `/chats` 查找并切换对话。用 `/new` 讨论另一个问题，原来的草稿和阅读位置会保留在当前窗口。要在下次打开时查阅，点击对话旁的「··· → 保存到存档」。也可以用 `/export` 导出全文和引用。
+点击对话标题或输入 `/chats` 查找并切换对话。用 `/new` 讨论另一个问题，原来的草稿和阅读位置会保留在当前窗口。要在下次打开时查阅，点击对话旁的「··· → 保存到存档」。在[工作区存档](docs/guides/WEB.md#对话存档)里可选一个问题新建草稿。用 `/export` 导出全文和引用。
 
 点击输入框旁的用量环或输入 `/context` 调整历史预算，`/compact` 立即压缩。主题色、背景图和透明度可在「设置 → 外观」调整。
 

@@ -3,6 +3,7 @@
 | 入口 | 调用路径 |
 | --- | --- |
 | `supermedicine` | 由 `src/main.rs` 进入 Clap。无参数在 Windows 请求桌面窗口。 |
+| `supermedicine diagnose config [--key KEY]` | 读取同一份启动配置快照。按键查询时通过 `ConfigKey` 选择预定义字段，未知键在应用初始化前被拒绝。 |
 | `supermedicine diagnose data` | 在启动应用前只读核对 `--data-dir` 中的两份原生数据库，返回状态与计数。 |
 | `supermedicine backup` | 离线创建、验证和恢复。创建和恢复均要求显式目录和 `--confirm`，恢复还要核对原始清单摘要。 |
 | `supermedicine web` | 在回环地址启动 Axum，嵌入 WebAssembly 工作台。指定具体 IP 和完整凭据可启动[受保护的 HTTPS 服务](../guides/INSTALL.md#https)。 |

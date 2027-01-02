@@ -21,6 +21,27 @@ fn save(page: &mut Page, title: &str) -> Result<()> {
     page.count("#archive-list img", 0)
 }
 
+fn restore_original(
+    page: &mut Page,
+    picker: &str,
+    field: &str,
+    original: &str,
+    draft: &str,
+) -> Result<()> {
+    page.click(picker)?;
+    page.count("#thread-list .thread-row", 2)?;
+    page.click("#thread-list .thread-row:not(.active) .thread-select")?;
+    page.value(field, original)?;
+    page.click(picker)?;
+    page.click("#thread-list .thread-row:not(.active) .thread-select")?;
+    page.value(field, draft)?;
+    page.click(picker)?;
+    page.click("#thread-list .thread-row.active [data-action=options]")?;
+    page.click("#thread-list .thread-row.active [data-action=delete]")?;
+    page.click(".app-dialog .btn-danger")?;
+    page.value(field, original)
+}
+
 pub(super) fn workspace(page: &mut Page, app: &Path, dir: &Path, downloads: &Path) -> Result<()> {
     page.click("#chat-threads")?;
     empty(page)?;
@@ -52,9 +73,12 @@ pub(super) fn workspace(page: &mut Page, app: &Path, dir: &Path, downloads: &Pat
         "e===document.activeElement && !e.hidden && e.scrollHeight>e.clientHeight",
     )?;
     page.until("#thread-dialog", "e.scrollWidth===e.clientWidth")?;
-    page.text("#archive-status", "本地只读存档")?;
+    page.text("#archive-status", "工作区只读存档")?;
     page.text("#archive-detail", "quartzprobe report")?;
     page.count("#archive-detail section", 2)?;
+    page.count("#archive-detail [data-action=copy-question]", 2)?;
+    page.count("#archive-detail [data-action=draft-question]", 2)?;
+    page.until("#archive-detail", "e.scrollWidth===e.clientWidth")?;
     page.count("#archive-detail .chat-math-view math", 2)?;
     page.count(
         "#archive-detail img, #archive-detail [data-chat], #archive-detail textarea",
@@ -97,7 +121,7 @@ pub(super) fn workspace(page: &mut Page, app: &Path, dir: &Path, downloads: &Pat
     }
     for item in [
         "归档样例 &lt;img&gt; · 100%_A",
-        "本地对话存档",
+        "工作区对话存档",
         "## 问答 2",
         "quartzprobe report",
         "$x^2$",
@@ -125,6 +149,46 @@ pub(super) fn workspace(page: &mut Page, app: &Path, dir: &Path, downloads: &Pat
     page.until("#archive-list .thread-select", "e===document.activeElement")?;
     page.value("#archive-search", "已找到日期")?;
     page.click("#archive-list .thread-select")?;
+    let before = page.chat_requests;
+    let new_draft = "#archive-detail [data-action=draft-question][data-question='1']";
+    page.click(new_draft)?;
+    page.text(".app-dialog", "当前工作区的新对话")?;
+    page.text(".app-dialog", "样本工作区")?;
+    page.text(".app-dialog", "quartzprobe report")?;
+    page.text(".app-dialog", "不会自动发送")?;
+    page.click(".app-dialog .btn-secondary")?;
+    page.text("#archive-detail", title)?;
+    page.value("#chat-input", "保留的草稿")?;
+    page.count("#messages .chat-turn", 2)?;
+    page.click(new_draft)?;
+    page.click(".app-dialog .btn-primary")?;
+    page.until("#chat-input", "e===document.activeElement")?;
+    page.value("#chat-input", "quartzprobe report")?;
+    page.count("#messages .chat-turn", 0)?;
+    page.until("#chat-editing", "e.hidden")?;
+    page.text("#chat-context .context-turns", "暂无历史问答")?;
+    page.until(
+        "#chat-context .context-preview",
+        "!e.textContent.includes('quartzprobe')",
+    )?;
+    page.mobile_viewport(None)?;
+    page.until("html", "innerWidth > 900")?;
+    restore_original(
+        page,
+        "#chat-threads",
+        "#chat-input",
+        "保留的草稿",
+        "quartzprobe report",
+    )?;
+    if before != page.chat_requests
+        || cli(app, dir, "archive", &["show", "-w", "demo", &id])? != saved
+    {
+        return Err("An archive draft changed its source or contacted chat".into());
+    }
+    page.click("#chat-threads")?;
+    page.click("#thread-archives")?;
+    page.click("#archive-list .thread-select")?;
+    page.text("#archive-detail", title)?;
     page.click("#archive-delete")?;
     page.text(".app-dialog", title)?;
     page.click(".app-dialog .btn-secondary")?;
@@ -165,8 +229,45 @@ pub(super) fn paper(page: &mut Page) -> Result<()> {
         "#archive-detail",
         "!e.textContent.includes('Verified report issued') && !e.textContent.includes('论文草稿')",
     )?;
-    page.click("#thread-close")?;
+    let before = page.chat_requests;
+    let new_draft = "#archive-detail [data-action=draft-question]";
+    page.click(new_draft)?;
+    page.text(".app-dialog", "当前论文的新对话")?;
+    page.text(".app-dialog", "report")?;
+    page.text(".app-dialog", "第 1 页")?;
+    page.stale_archive_paper()?;
+    page.text("#archive-status", "仍可复制问题")?;
+    page.until(
+        "#archive-detail [data-action=copy-question]",
+        "!e.disabled && !e.closest('[inert]')",
+    )?;
+    page.value("#reader-question", "论文草稿")?;
+    page.text("#reader-scope", "选文")?;
+    page.click(new_draft)?;
+    page.click(".app-dialog .btn-primary")?;
     page.until("#archive-detail", "e.hidden && !e.childElementCount")?;
+    page.until("#reader-question", "e===document.activeElement")?;
+    page.value("#reader-question", "quartzprobe")?;
+    page.until("#reader-quoted", "e.hidden")?;
+    page.until("#reader-editing", "e.hidden")?;
+    page.text("#reader-scope", "本文 · 第 1 页")?;
+    page.count("#reader-messages .reader-turn", 0)?;
+    page.text("#reader-context .context-turns", "暂无历史问答")?;
+    restore_original(
+        page,
+        "#reader-threads",
+        "#reader-question",
+        "论文草稿",
+        "quartzprobe",
+    )?;
+    page.until("#reader-editing", "!e.hidden")?;
+    page.count("#reader-messages .reader-turn", 1)?;
+    if before != page.chat_requests {
+        return Err("A reader draft submitted a model or context request".into());
+    }
+    println!(
+        "[INFO]BROWSER_SCENARIO_PASSED: archive draft destination, cancellation, reimport rejection, preserved edits and zero chat requests"
+    );
     page.value("#reader-question", "论文草稿")?;
     page.text("#reader-excerpt", "quartzprobe")?;
     page.text("#reader-scope", "选文")?;

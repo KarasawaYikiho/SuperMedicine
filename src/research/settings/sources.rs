@@ -171,6 +171,13 @@ impl External {
 }
 
 impl Research {
+    pub(crate) fn agent_limits(&self) -> (u32, u32) {
+        (
+            self.external.max_steps.unwrap_or(External::DEFAULT_STEPS),
+            self.external.retry_limit(),
+        )
+    }
+
     pub(crate) fn config_diagnostics(&self) -> Result<Value> {
         let (providers, selection) = self.providers_with_source()?;
         let active = providers.iter().find(|provider| provider.selected);

@@ -74,11 +74,11 @@ pub(super) fn workspace(page: &mut Page, parent: &str) -> Result<()> {
         "e.scrollTop === 0 && e.scrollHeight > e.clientHeight",
     )?;
     page.click("#chat-threads")?;
-    page.click("[data-thread='2'] [data-action=options]")?;
-    page.click("[data-thread='2'] [data-action=delete]")?;
+    page.click("#thread-list .thread-row:not(.active) [data-action=options]")?;
+    page.click("#thread-list .thread-row:not(.active) [data-action=delete]")?;
     page.click(".app-dialog .btn-secondary")?;
     page.count(".thread-row", 2)?;
-    page.click("[data-thread='2'] [data-action=delete]")?;
+    page.click("#thread-list .thread-row:not(.active) [data-action=delete]")?;
     page.click(".app-dialog .btn-danger")?;
     page.text("#chat-hint", "已删除对话")?;
     page.value("#chat-input", "保留原问题及分支")?;

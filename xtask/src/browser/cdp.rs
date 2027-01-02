@@ -34,6 +34,7 @@ pub(super) struct Page {
     expect_provider_conflict: bool,
     expect_access_denied: Option<ExpectedDenial>,
     workspace_creates: usize,
+    pub(super) chat_requests: usize,
     origin: String,
     cancel_reload: Option<bool>,
     held_request: Option<String>,
@@ -143,6 +144,7 @@ impl Page {
             expect_provider_conflict: false,
             expect_access_denied: None,
             workspace_creates: 0,
+            chat_requests: 0,
             origin: origin.to_owned(),
             cancel_reload: None,
             held_request: None,
@@ -338,17 +340,21 @@ impl Page {
                                 && params["request"]["url"]
                                     == format!("{}{}", self.origin, expected.path)
                         }));
-                let notes = params["request"]["method"] == "GET"
-                    && params["request"]["url"]
-                        .as_str()
-                        .is_some_and(|url| url.ends_with("/experiences?include_general=true"));
+                let note_or_paper = params["request"]["method"] == "GET"
+                    && params["request"]["url"].as_str().is_some_and(|url| {
+                        url.ends_with("/experiences?include_general=true")
+                            || url.starts_with(&format!(
+                                "{}/api/v1/workspaces/demo/papers/",
+                                self.origin
+                            ))
+                    });
                 let chat_status = self.origin.starts_with("https://127.0.0.1:")
                     && params.get("responseStatusCode").is_none()
                     && params["request"]["method"] == "GET"
                     && params["request"]["url"] == format!("{}/api/v1/status", self.origin);
                 if self.held_request.is_some()
                     || request.is_empty()
-                    || (!chat_status && !notes && params["request"]["method"] != "POST")
+                    || (!chat_status && !note_or_paper && params["request"]["method"] != "POST")
                     || (!chat_status && !request_stage && params["responseStatusCode"] != 200)
                 {
                     return Err("Unexpected intercepted request".into());
@@ -405,6 +411,13 @@ impl Page {
                     }
                 }
                 let path = url.split('?').next().unwrap_or_default();
+                if params["request"]["method"] == "POST"
+                    && (path.ends_with("/api/v1/chat")
+                        || path.ends_with("/ask")
+                        || path.contains("/chat/context"))
+                {
+                    self.chat_requests += 1;
+                }
                 if path.ends_with("/api/v1/workspaces") && params["request"]["method"] == "POST" {
                     self.workspace_creates += 1;
                 }
@@ -888,6 +901,40 @@ impl Page {
         self.until("#btn-save-paper", "e && !e.disabled")?;
         self.text("#btn-cancel-paper", "取消")?;
         self.until("#paper-file", "e?.files.length===1")
+    }
+
+    /// Return the same paper, page count and title with a changed import
+    /// timestamp, without replacing the fixture file or changing the library.
+    pub(super) fn stale_archive_paper(&mut self) -> Result<()> {
+        let path = format!("{}/api/v1/workspaces/demo/papers/*", self.origin);
+        self.call(
+            "Fetch.enable",
+            json!({"patterns":[{"urlPattern":path,"requestStage":"Response"}]}),
+        )?;
+        self.click(".app-dialog .btn-primary")?;
+        self.wait_for_intercept("No paper recheck before creating an archive draft")?;
+        let id = self.held_request.take().ok_or("Missing paper request")?;
+        let reply = self.call("Fetch.getResponseBody", json!({"requestId":id}))?;
+        let body = reply["body"].as_str().ok_or("Missing paper metadata")?;
+        let mut paper: Value = if reply["base64Encoded"] == true {
+            serde_json::from_slice(&STANDARD.decode(body)?)?
+        } else {
+            serde_json::from_str(body)?
+        };
+        if !paper["imported_at"].is_string() || !paper["id"].is_string() {
+            return Err("Expected paper metadata".into());
+        }
+        paper["imported_at"] = json!("replacement-import");
+        self.call(
+            "Fetch.fulfillRequest",
+            json!({
+                "requestId":id, "responseCode":200,
+                "responseHeaders":[{"name":"Content-Type","value":"application/json"}],
+                "body":STANDARD.encode(serde_json::to_vec(&paper)?)
+            }),
+        )?;
+        self.call("Fetch.disable", json!({}))?;
+        Ok(())
     }
 
     pub(super) fn hold_note_save(&mut self, workspace: &str) -> Result<()> {

@@ -161,7 +161,7 @@ mod tests {
         assert!(!doc.valid(&"1".repeat(32)));
         let text = doc.markdown();
         for item in [
-            "本地对话存档",
+            "工作区对话存档",
             "结论是什么？",
             "**结果** $x^2$ [1]",
             "示例论文 · 第 6 页",

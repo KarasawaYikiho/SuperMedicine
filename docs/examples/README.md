@@ -22,6 +22,15 @@ supermedicine -w demo collection export markers | Set-Content -Encoding utf8 .\m
 
 运行 `supermedicine diagnose config` 查看当前配置。程序按 `--data-dir`、`SM_DATA_DIR`、系统默认目录的顺序选择数据目录。模型服务可从本机设置、`SM_CONFIG` 指向的 YAML 或进程环境读取。报告列出来源，隐藏实际路径、模型地址和密钥。
 
+要检查单个设置，可按环境变量名查询。键名忽略大小写，允许省略 `SM_`，连字符和下划线等价。运行 `supermedicine diagnose --help` 查看支持的键。
+
+```powershell
+supermedicine diagnose config --key rag-top-k
+supermedicine diagnose config --key SM_LLM_API_KEY
+```
+
+`source` 表示实际来源，`applied` 表示查询的环境变量是否生效，`reason` 解释未生效原因。只有下表五项返回 `effective_value`。例如配置文件限制为 3 段、环境变量指定 9 段时，报告仍显示 3，原因为 `would_relax_limit`。
+
 以下选项可临时收紧配置文件或默认值中的限制。无效输入会报错。设置相同或更宽松的值时，报告的 `ignored_env` 会列出原因。
 
 | 环境变量 | 默认值 | 可调整方向 |

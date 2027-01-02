@@ -886,30 +886,29 @@
     {
       "feature_id": "config_env:SM_",
       "category": "config_env",
-      "entrypoint": "SM_DATA_DIR | SM_CONFIG | SM_LLM_* | SM_RAG_* | SM_AGENTS_*",
-      "expected_result": "Resolve the data directory, model and supported restrictions. Report the origin of each setting and why a restriction was ignored.",
+      "entrypoint": "supermedicine diagnose config [--key KEY]",
+      "expected_result": "Resolve named directory, configuration, model and limit settings from the startup snapshot. Accept documented key aliases and explain ignored values. The historical prefix is not a setting and does not expose arbitrary environment entries.",
       "rust": {
-        "status": "partial",
+        "status": "replacement",
         "evidence": [
           "cli",
           "settings",
           "config_sources"
-        ],
-        "gap": "There is no generic mapping for arbitrary configuration keys."
+        ]
       }
     },
     {
       "feature_id": "config_env:SM_* environment variables",
       "category": "config_env",
-      "entrypoint": "SM_LLM_PROVIDER | SM_LLM_MODEL | SM_LLM_BASE_URL | SM_LLM_API_KEY | SM_LLM_API_FORMAT | supermedicine init --import-llm-env",
-      "expected_result": "Resolve recognized provider settings in memory. Save and select a complete environment profile only on explicit import, without changing project YAML.",
+      "entrypoint": "SM_DATA_DIR | SM_CONFIG | SM_MODEL_KEY_FILE | SM_LLM_* | SM_RAG_* | SM_AGENTS_* | supermedicine init --import-llm-env",
+      "expected_result": "Apply validated settings by name without enumerating unknown variables or accepting arbitrary overrides. Keep process settings temporary. Save a complete model profile only on explicit import and leave project YAML unchanged.",
       "rust": {
-        "status": "partial",
+        "status": "replacement",
         "evidence": [
           "settings",
+          "config_sources",
           "credential_storage"
-        ],
-        "gap": "Unrecognized SM_ keys do not override the configuration."
+        ]
       }
     },
     {
@@ -4937,7 +4936,20 @@
       "feature_id": "conversation:archives",
       "category": "conversation",
       "entrypoint": "Web / Desktop > 对话列表 > 工作区存档",
-      "expected_result": "Opt in to read-only local copies of completed turns. Search, review branches and starred answers, download Markdown and confirm deletions independently of live conversations.",
+      "expected_result": "Save read-only workspace copies of completed turns. Search, review branches and starred answers, download Markdown and confirm deletions independently of live conversations.",
+      "rust": {
+        "status": "implemented",
+        "evidence": [
+          "browser",
+          "chat_archives"
+        ]
+      }
+    },
+    {
+      "feature_id": "conversation:archive-question",
+      "category": "conversation",
+      "entrypoint": "Web / Desktop > 工作区存档 > 复制问题 | 用此问题新建对话",
+      "expected_result": "Copy one question or confirm a new unsent draft for the current workspace or open paper. Check the workspace instance, saved record and target paper again. Keep the original thread and drafts intact and exclude old answers, context and selections.",
       "rust": {
         "status": "implemented",
         "evidence": [
@@ -5032,6 +5044,19 @@
       "rust": {
         "status": "implemented",
         "evidence": [
+          "config_sources"
+        ]
+      }
+    },
+    {
+      "feature_id": "cli:diagnose config --key",
+      "category": "cli",
+      "entrypoint": "supermedicine diagnose config --key KEY",
+      "expected_result": "Return the canonical field, source, application status and rule for one supported setting. Include effective values only for the five numeric limits. Reject unknown selectors and incompatible topics before opening data.",
+      "rust": {
+        "status": "implemented",
+        "evidence": [
+          "cli",
           "config_sources"
         ]
       }
@@ -5764,6 +5789,8 @@
       "config_sources": {
         "files": [
           "src/app.rs",
+          "src/app/config_key.rs",
+          "src/cli.rs",
           "src/research/settings/environment.rs",
           "src/research/settings/sources.rs",
           "shared/config_sources.rs",
@@ -5771,7 +5798,7 @@
           "src/terminal/diagnostics.rs",
           "xtask/src/browser/diagnostics.rs"
         ],
-        "verify": "Compare the CLI, terminal and browser with environment overrides, rejected relaxations, a local proxy and a saved provider. Verify only recognized labels are shown."
+        "verify": "Compare all three views with environment overrides, rejected relaxations, a local proxy and a saved provider. Compare named selectors with the same startup sources. Reject unknown names before creating files. Exclude credentials, paths and route details."
       },
       "credential_storage": {
         "files": [
@@ -5816,10 +5843,11 @@
           "src/terminal/chat/archives.rs",
           "src/web/chat_archives.rs",
           "web-ui/src/chat/switcher/archives.rs",
+          "web-ui/src/chat/switcher/archives/draft.rs",
           "web-ui/src/chat/switcher/archives/record.rs",
           "xtask/src/browser/scenario/archives.rs"
         ],
-        "verify": "Save a branched conversation, compare CLI and browser exports and reject credentials and damaged branches. Delete a terminal archive in another client before paging. A recreated workspace must not show earlier archives."
+        "verify": "Save a branched conversation and compare CLI and browser exports. Copy a question into a separate draft in each picker, preserve the original draft and check that no model request was sent. Reject stale papers, removed archives and recreated workspaces. Remove a terminal archive in another client before paging."
       },
       "bookmarks": {
         "files": [

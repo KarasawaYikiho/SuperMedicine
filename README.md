@@ -3,7 +3,7 @@
 [简体中文](README.zh-CN.md) · [Installation and migration](docs/guides/INSTALL.md) · [Changes](CHANGELOG.md)
 
 <!-- BEGIN GENERATED: release-metadata -->
-Source version **Beta0.6.16** · [Downloads](https://github.com/KarasawaYikiho/SuperMedicine/releases)
+Source version **Beta0.6.17** · [Downloads](https://github.com/KarasawaYikiho/SuperMedicine/releases)
 <!-- END GENERATED: release-metadata -->
 
 <a id="product"></a>
@@ -37,7 +37,7 @@ For an older project, back it up and [migrate its papers, confirmed notes and co
 3. Configure Ollama, LM Studio or another provider under **设置 → 模型服务**. For the default Ollama address, click **选择已安装模型** to pick an installed model. Keep the port and path prefix in the BaseURL of a reverse proxy.
 4. Select a passage, choose **引用选文** and ask which evidence supports the claim. Follow the page links before saving a note.
 
-Click the conversation title or enter `/chats` to search and switch conversations. Use `/new` to explore another question. The current window keeps your earlier draft and reading position. Choose **··· → 保存到存档** to revisit the answers in your workspace after closing the window. Use `/export` to download the full conversation and citations.
+Click the conversation title or enter `/chats` to search and switch conversations. Use `/new` to explore another question. The current window keeps your earlier draft and reading position. Choose **··· → 保存到存档** to revisit answers later. You can start a fresh draft from any question in a [workspace archive](docs/guides/WEB.md#对话存档). Use `/export` to download the full conversation and citations.
 
 Click the ring beside the editor or enter `/context` to set a history budget. Use `/compact` to summarize earlier turns. Adjust the accent, background and opacity under **设置 → 外观**.
 

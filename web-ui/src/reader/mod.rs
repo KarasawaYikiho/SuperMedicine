@@ -152,6 +152,19 @@ pub fn has_pages() -> bool {
     active(|r| r.pages > 0).unwrap_or(false)
 }
 
+/// A fresh conversation has no quote. Its target is the loaded page even
+/// when the previous conversation still has a quote from a different page.
+pub fn draft_page(id: &str, imported: &str) -> Option<u32> {
+    active(|r| {
+        (r.key.id == id
+            && !imported.is_empty()
+            && r.position.imported == imported
+            && r.content.as_ref().is_some_and(|s| !s.trim().is_empty()))
+        .then_some(r.position.page)
+    })
+    .flatten()
+}
+
 pub fn question_scope() -> Option<(String, u32, Option<String>)> {
     active(|r| {
         if r.position.imported.is_empty() {

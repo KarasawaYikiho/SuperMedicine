@@ -1,5 +1,6 @@
 //! The application owns retrieval and binds the user's consent to a model and
 //! workspace snapshot. UI clients never supply evidence or storage locations.
+mod config_key;
 mod conversation;
 mod pdf_preview;
 mod permissions;
@@ -11,6 +12,7 @@ use crate::{
     },
     research::{Answer, AskOptions, Evidence, Research, ResearchError},
 };
+pub use config_key::ConfigKey;
 pub use conversation::{Context, Conversation};
 pub use pdf_preview::PdfPreview;
 #[doc(hidden)]

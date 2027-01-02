@@ -107,7 +107,7 @@ fn plain(value: &str) -> String {
 impl Archive {
     pub fn markdown(&self) -> String {
         let mut md = format!(
-            "# {}\n\n> 本地对话存档 · {}\n\n",
+            "# {}\n\n> 工作区对话存档 · {}\n\n",
             plain(&self.summary.title),
             self.summary.created_at
         );

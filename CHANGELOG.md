@@ -1,6 +1,14 @@
 # Changelog
 
-Source version **Beta0.6.16**.
+Source version **Beta0.6.17**.
+
+## [Beta0.6.17]
+
+- 可从工作区存档复制一个问题，或用它在当前工作区、当前论文中新建草稿。确认后可先编辑再发送，原对话和已有草稿保留。
+- `diagnose config --key rag-top-k` 可单独核对一项配置的来源和未生效原因。检索与任务限制还会显示生效数值。
+- 跨设备查看和导出对话时，统一标明存档属于工作区。
+
+[复用存档问题](docs/guides/WEB.md#对话存档) · [核对配置来源](docs/examples/README.md#核对配置来源)
 
 ## [Beta0.6.16]
 

@@ -20,7 +20,7 @@ use std::{
 };
 use supermedicine::{
     analysis::{Analysis, parameters},
-    app::{App, Error, Result, source_options},
+    app::{App, ConfigKey, Error, Result, source_options},
     artifacts, citation, desktop, install,
     journal::{self, NoteEdit, NoteExport, NoteFormat, Scope},
     library::{Library, Metadata},
@@ -35,6 +35,13 @@ fn help_color() -> clap::ColorChoice {
     } else {
         clap::ColorChoice::Auto
     }
+}
+
+fn config_key_help() -> String {
+    format!(
+        "用 diagnose config --key rag-top-k 查询单项来源。忽略大小写和可选前缀 SM_，连字符与下划线等价。\n支持 {}。\napplied 表示该变量是否生效。只有检索和任务限制显示生效数值。",
+        ConfigKey::names().collect::<Vec<_>>().join("、")
+    )
 }
 
 #[derive(Parser)]
@@ -73,6 +80,9 @@ enum Command {
         /// config 显示配置来源。data 在启动前只读检查 --data-dir 指定的两份数据库
         #[arg(default_value = "all", value_parser = ["all", "config", "install", "llm", "data"])]
         topic: String,
+        /// 仅用于 config。查询一个配置来源，例如 --key rag-top-k
+        #[arg(long, value_name = "KEY", long_help = config_key_help())]
+        key: Option<ConfigKey>,
     },
     /// 离线备份、验证或恢复全部工作区的两份原生数据库
     #[command(subcommand)]
@@ -701,7 +711,13 @@ pub fn run() -> Result<()> {
                 .map_err(|_| Error::Internal);
         }
         Command::Test => return print_data(supermedicine::app::self_test()?),
-        Command::Diagnose { topic } if topic == "data" => {
+        Command::Diagnose {
+            ref topic,
+            key: Some(_),
+        } if topic != "config" => {
+            return Err(Error::Invalid("--key 仅用于 diagnose config。"));
+        }
+        Command::Diagnose { topic, .. } if topic == "data" => {
             backup::require_all_workspaces(cli.workspace.as_deref())?;
             let root = backup::explicit_root(cli.data_dir.as_deref())?;
             return print_outcome(Library::inspect_native_data(root));
@@ -769,7 +785,8 @@ pub fn run() -> Result<()> {
                 print_data(status)
             }
         }
-        Command::Diagnose { topic } => print_data(app.diagnostics_for(&topic)?),
+        Command::Diagnose { key: Some(key), .. } => print_data(app.diagnose_config_key(key)?),
+        Command::Diagnose { topic, key: None } => print_data(app.diagnostics_for(&topic)?),
         Command::Init { import_llm_env } => {
             library.health()?;
             app.research.health()?;

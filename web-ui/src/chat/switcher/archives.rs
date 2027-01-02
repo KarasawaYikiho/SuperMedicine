@@ -1,5 +1,6 @@
-//! Opt-in workspace storage for the two conversation pickers. Archive records
-//! have no path back into an editor, a live thread, or a model request.
+//! Opt-in workspace storage for the two conversation pickers. Only a selected
+//! question can be copied into a separate, unsent draft.
+mod draft;
 mod record;
 
 use super::{OPEN, Thread, dialog};
@@ -20,8 +21,13 @@ use web_sys::HtmlElement;
 // Every change of owner, dialog, tab or request retires the previous callback.
 thread_local! {
     static GENERATION: Cell<u64> = const { Cell::new(0) };
-    static DETAIL: RefCell<Option<Archive>> = const { RefCell::new(None) };
+    static DETAIL: RefCell<Option<Detail>> = const { RefCell::new(None) };
     static LIST: RefCell<Option<Page>> = const { RefCell::new(None) };
+}
+
+struct Detail {
+    doc: Archive,
+    revision: u64,
 }
 
 struct Request {
@@ -296,7 +302,17 @@ fn show(id: String) {
             );
             for (i, turn) in doc.turns.iter().enumerate() {
                 let section = child(&root, "section", "", "");
-                child(&section, "small", "", &turn.heading(i));
+                let bar = child(&section, "div", "archive-turn", "");
+                child(&bar, "small", "", &turn.heading(i));
+                for (action, label) in [
+                    ("copy-question", "复制问题"),
+                    ("draft-question", "用此问题新建对话"),
+                ] {
+                    let trigger = button(&bar, action, label);
+                    trigger.set_class_name("text-button");
+                    attr(&trigger, "data-question", &i.to_string());
+                    attr(&trigger, "aria-label", &format!("{label}，第 {} 轮", i + 1));
+                }
                 child(&section, "p", "archive-question", &turn.question);
                 let answer = child(&section, "div", "chat-prose", "");
                 if markdown::render(&answer, &turn.answer, false).is_err() {
@@ -311,8 +327,11 @@ fn show(id: String) {
                     );
                 }
             }
-            DETAIL.set(Some(doc));
-            status("本地只读存档", false);
+            DETAIL.set(Some(Detail {
+                doc,
+                revision: crate::access::revision(),
+            }));
+            status("工作区只读存档", false);
             root.set_scroll_top(0);
             let _ = root.focus();
         }
@@ -421,8 +440,9 @@ pub(super) fn mount() -> Ui {
             }
         }
     })?;
+    on("archive-detail", "click", draft::handle)?;
     click("archive-back", || {
-        let id = DETAIL.with_borrow(|doc| doc.as_ref().map(|d| d.summary.id.clone()));
+        let id = DETAIL.with_borrow(|doc| doc.as_ref().map(|d| d.doc.summary.id.clone()));
         detail_mode(false);
         LIST.with_borrow(|page| {
             if let Some(page) = page {
@@ -438,7 +458,7 @@ pub(super) fn mount() -> Ui {
     })?;
     click("archive-download", || {
         DETAIL.with_borrow(|doc| {
-            if let Some(doc) = doc {
+            if let Some(Detail { doc, .. }) = doc {
                 let name = format!("chat-archive-{}.md", doc.summary.id);
                 if let Err(error) = download(
                     &name,
@@ -452,7 +472,7 @@ pub(super) fn mount() -> Ui {
     })?;
     click("archive-delete", || {
         DETAIL.with_borrow(|doc| {
-            if let Some(doc) = doc {
+            if let Some(Detail { doc, .. }) = doc {
                 remove(doc.summary.id.clone(), doc.summary.title.clone());
             }
         })
