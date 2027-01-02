@@ -433,6 +433,57 @@ mod tests {
     }
 
     #[test]
+    fn native_ollama_checks_provenance_on_json_and_every_ndjson_record() {
+        let native = |mime: &str, body: &str| {
+            let data = decode("ollama", mime, body.as_bytes())?;
+            super::super::parse("ollama", &data)
+        };
+        let mut part = json!({
+            "model":"my-cloud-model:latest","cloud":false,"details":{"is_remote":false},
+            "message":{"role":"assistant","content":"public"},"done":false
+        });
+        let end = json!({"done":true,"done_reason":"stop"});
+        let mut full = part.clone();
+        full["done"] = true.into();
+        full["done_reason"] = "stop".into();
+        let stream = |first: &Value, last: &Value| {
+            native("application/x-ndjson", &format!("{first}\n{last}"))
+        };
+        assert_eq!(
+            native("application/json", &full.to_string()).unwrap(),
+            "public"
+        );
+        assert_eq!(stream(&part, &end).unwrap(), "public");
+        for marker in [
+            json!({"remote":true}),
+            json!({"is_remote":true}),
+            json!({"cloud":true}),
+            json!({"is_cloud":true}),
+            json!({"parent_model":"model:70b-cloud"}),
+            json!({"details":{"is_remote":true}}),
+            json!({"details":{"remote_host":"private.invalid"}}),
+            json!({"details":{"parent_model":"model:cloud"}}),
+            json!({"details":{"model":"other:cloud"}}),
+        ] {
+            let marked = |mut record: Value| {
+                record
+                    .as_object_mut()
+                    .unwrap()
+                    .extend(marker.as_object().unwrap().clone());
+                record
+            };
+            assert_eq!(
+                native("application/json", &marked(full.clone()).to_string()),
+                Err(E::Incomplete)
+            );
+            assert_eq!(stream(&marked(part.clone()), &end), Err(E::Incomplete));
+            assert_eq!(stream(&part, &marked(end.clone())), Err(E::Incomplete));
+        }
+        part["details"] = json!({"parent_model":"cloud-team/model:latest"});
+        assert_eq!(stream(&part, &end).unwrap(), "public");
+    }
+
+    #[test]
     fn comments_metadata_and_multiline_data_are_not_model_text() {
         let body = concat!(
             "\u{feff}: keepalive\r\nid: 1\r\nretry: 2000\r\n",

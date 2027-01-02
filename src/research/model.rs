@@ -218,7 +218,7 @@ fn ollama_part(data: &Value) -> Result<&str> {
     if rejected(data)
         || !data["remote_model"].is_null()
         || !data["remote_host"].is_null()
-        || data["model"].as_str().is_some_and(ollama_cloud)
+        || super::ollama::reports_remote(data)
     {
         return Err(E::Incomplete);
     }

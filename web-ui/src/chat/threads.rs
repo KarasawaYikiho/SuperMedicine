@@ -117,16 +117,24 @@ impl Threads {
         }
         Some(self.current())
     }
-    pub(super) fn visible(&self, query: &str) -> Vec<Thread> {
+    pub(super) fn visible(&self, query: &str, active_quote: Option<&str>) -> Vec<Thread> {
         let query = query.trim().to_lowercase();
         let mut list: Vec<_> = self
             .recent
             .iter()
             .filter(|thread| {
                 let state = thread.borrow();
+                // The reader owns the active quote. Switching parks it with
+                // the old draft, independently of any previously sent quote.
+                let quote = if Rc::ptr_eq(thread, &self.recent[0]) {
+                    active_quote
+                } else {
+                    state.parked_quote.as_ref().map(|(_, text)| text.as_str())
+                };
                 query.is_empty()
                     || state.name().to_lowercase().contains(&query)
                     || state.draft.to_lowercase().contains(&query)
+                    || quote.is_some_and(|text| text.to_lowercase().contains(&query))
                     || state
                         .history
                         .log
@@ -196,7 +204,7 @@ mod tests {
             old.history.auto = false;
             old.draft = "草稿".into();
             old.editing = Some(0);
-            old.parked_quote = Some((3, "选文".into()));
+            old.parked_quote = Some((3, "未发送的引用".into()));
             old.pinned = true;
             old.mode = "multi".into();
         }
@@ -211,11 +219,18 @@ mod tests {
             assert!(next.mode.is_empty());
             assert_eq!(next.id, 2);
         }
-        for query in ["Example", "example", "选文", "记录", " 草稿 "] {
-            assert!(Rc::ptr_eq(&book.visible(query)[0], &original));
+        for query in [
+            "Example",
+            "example",
+            "选文",
+            "未发送的引用",
+            "记录",
+            " 草稿 ",
+        ] {
+            assert!(Rc::ptr_eq(&book.visible(query, None)[0], &original));
         }
-        assert!(book.visible("accepted").is_empty());
-        assert!(Rc::ptr_eq(&book.visible("")[0], &original));
+        assert!(book.visible("accepted", None).is_empty());
+        assert!(Rc::ptr_eq(&book.visible("", None)[0], &original));
         assert!(Rc::ptr_eq(&book.current(), &other));
         assert!(Rc::ptr_eq(&book.select(1).unwrap(), &original));
         assert_eq!(
@@ -224,6 +239,26 @@ mod tests {
         );
         assert_eq!(original.borrow().editing, Some(0));
         assert!(Rc::ptr_eq(&book.remove(&other).unwrap(), &original));
+    }
+
+    #[test]
+    fn unsent_quotes_match_only_their_own_conversation_even_when_pinned() {
+        let mut book = list("first");
+        let old = book.current();
+        old.borrow_mut().pinned = true;
+        let current = book.create().unwrap();
+        old.borrow_mut().parked_quote = Some((3, "旧摘录 Beta".into()));
+        let active = Some("新摘录 Alpha");
+        for (query, expected) in [(" alpha ", &current), ("BETA", &old)] {
+            let found = book.visible(query, active);
+            assert_eq!(found.len(), 1);
+            assert!(Rc::ptr_eq(&found[0], expected));
+        }
+        let both = book.visible("摘录", active);
+        assert_eq!(both.len(), 2);
+        assert!(Rc::ptr_eq(&both[0], &old));
+        assert!(book.visible("alpha", None).is_empty());
+        assert!(Rc::ptr_eq(&book.current(), &current));
     }
 
     #[test]
@@ -260,7 +295,7 @@ mod tests {
         assert_eq!(oldest.borrow().name().chars().count(), 64);
         book.retitle("已更新");
         assert!(
-            book.visible("")
+            book.visible("", None)
                 .iter()
                 .all(|s| s.borrow().title == "已更新")
         );

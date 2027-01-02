@@ -164,7 +164,9 @@ async fn native_replies_and_diagnostics_cannot_bypass_review_or_pollute_a_summar
         json!({"message":{"role":"assistant","content":"Answer [2]"},"done":true,"done_reason":"stop"}),
         json!({"message":{"role":"assistant","content":"api_key=untrusted [1]"},"done":true,"done_reason":"stop"}),
         json!({"error":"untrusted diagnostic","done":true,"done_reason":"stop"}),
+        json!({"message":{"role":"assistant","content":"untrusted [1]"},"done":true,"done_reason":"stop","details":{"is_cloud":true}}),
         json!({"message":{"role":"assistant","content":"<think>untrusted</think>"},"done":true,"done_reason":"stop"}),
+        json!({"message":{"role":"assistant","content":"untrusted summary"},"done":true,"done_reason":"stop","remote":true}),
     ].into_iter()));
     let router = Router::new().route(
         "/api/chat",
@@ -175,7 +177,7 @@ async fn native_replies_and_diagnostics_cannot_bypass_review_or_pollute_a_summar
     );
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let options = AskOptions::default();
-    for expected in [E::Citation, E::Incomplete, E::Incomplete] {
+    for expected in [E::Citation, E::Incomplete, E::Incomplete, E::Incomplete] {
         let error = app
             .ask("w", "q", &sample(), options.clone())
             .await
@@ -184,13 +186,15 @@ async fn native_replies_and_diagnostics_cannot_bypass_review_or_pollute_a_summar
         assert_eq!(error, expected);
         assert!(!error.to_string().contains("untrusted"));
     }
-    let result = app
-        .summarize_conversation("w", &json!({"turns":[]}), 64, &options, &|| true)
-        .await
-        .unwrap();
-    assert_eq!(result, None);
-    let runs = app.runs("w", 5).unwrap();
-    assert_eq!(runs.len(), 4);
+    for _ in 0..2 {
+        let result = app
+            .summarize_conversation("w", &json!({"turns":[]}), 64, &options, &|| true)
+            .await
+            .unwrap();
+        assert_eq!(result, None);
+    }
+    let runs = app.runs("w", 10).unwrap();
+    assert_eq!(runs.len(), 6);
     assert!(runs.iter().all(|run| run.state == "failed"));
     assert!(!serde_json::to_string(&runs).unwrap().contains("untrusted"));
     server.abort();

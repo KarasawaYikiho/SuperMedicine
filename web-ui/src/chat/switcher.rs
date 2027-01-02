@@ -140,7 +140,12 @@ pub(super) fn removed(view: Surface, target: &Thread) {
 
 fn draw(view: Surface) {
     let query = value("thread-search");
-    let Some(list) = in_owner(view, |list| list.visible(&query)) else {
+    let active_quote = match view {
+        Paper => reader::question_scope().and_then(|(_, page, quote)| quote.map(|s| (page, s))),
+        Workspace => None,
+    };
+    let active_text = active_quote.as_ref().map(|(_, text)| text.as_str());
+    let Some(list) = in_owner(view, |list| list.visible(&query, active_text)) else {
         return;
     };
     let root = reset("thread-list");
@@ -167,6 +172,14 @@ fn draw(view: Surface) {
         }
         if !state.draft.trim().is_empty() {
             info.push("草稿".into());
+        }
+        let quote = if selected {
+            &active_quote
+        } else {
+            &state.parked_quote
+        };
+        if let Some((page, _)) = quote {
+            info.push(format!("第 {page} 页选文"));
         }
         if selected {
             info.push("当前".into());
@@ -215,6 +228,9 @@ pub(super) fn open(view: Surface) {
     // A close event may still be queued when the picker is reopened.
     archives::clear();
     set("thread-search", "");
+    let hint = view.name("搜索标题、草稿和问答", "搜索标题、草稿、选文和问答");
+    input("thread-search").set_placeholder(hint);
+    attr(&el("thread-search"), "aria-label", hint);
     text(
         "thread-heading",
         &format!("切换对话 · {}", current.borrow().title),

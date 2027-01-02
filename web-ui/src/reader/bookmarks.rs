@@ -173,6 +173,31 @@ fn render(items: &[Item], notice: &str) {
     );
 }
 
+// A failed refresh cannot undo an acknowledged write. Only a fresh list
+// for this import may supply targets for subsequent jumps or removals.
+fn refreshed_list(
+    response: Result<Value, String>,
+    paper: &str,
+    imported: &str,
+    notice: &str,
+) -> Result<List, String> {
+    let list = response.and_then(|value| {
+        serde_json::from_value::<List>(value)
+            .map_err(|_| "无法读取书签列表，请重新打开书签。".to_owned())
+    });
+    let message = match list {
+        Ok(list) if list.paper_id == paper && list.imported_at == imported => return Ok(list),
+        Ok(_) => "原论文已变化，请重新打开论文。",
+        Err(error) if notice.is_empty() => return Err(error),
+        Err(_) => "列表未更新，请重新打开书签。",
+    };
+    Err(if notice.is_empty() {
+        message.into()
+    } else {
+        format!("书签{notice}。{message}")
+    })
+}
+
 fn request(action: Action) {
     show();
     // The close button stays mounted while the rows are being replaced.
@@ -227,11 +252,10 @@ fn request(action: Action) {
                 }
                 Action::Load => "",
             };
-            let value = api::controlled("GET", &path, None, Some(&signal)).await?;
-            let list = serde_json::from_value::<List>(value)
-                .ok()
-                .filter(|l| l.paper_id == key.id && l.imported_at == imported)
-                .ok_or("原论文已变化，请重新打开。")?;
+            let response = api::controlled("GET", &path, None, Some(&signal))
+                .await
+                .map_err(|error| api::reason(&error));
+            let list = refreshed_list(response, &key.id, &imported, notice)?;
             Ok((list, notice))
         }
         .await;
@@ -411,6 +435,28 @@ pub(super) fn mount() -> Ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_refresh_preserves_the_write_receipt_but_never_exposes_stale_rows() {
+        for notice in ["已保存", "已移除"] {
+            for response in [Err("请重试。".into()), Ok(json!({"items":[]}))] {
+                let Err(message) = refreshed_list(response, "paper", "v1", notice) else {
+                    panic!("an unavailable list cannot supply bookmark targets");
+                };
+                assert!(message.contains(notice) && message.contains("列表未更新"));
+                assert!(!message.contains("请重试"));
+            }
+        }
+        let failure = refreshed_list(Err("无法连接。".into()), "paper", "v1", "");
+        assert_eq!(failure.err().as_deref(), Some("无法连接。"));
+        let list = json!({"paper_id":"paper","imported_at":"v1","items":[]});
+        assert!(refreshed_list(Ok(list.clone()), "paper", "v1", "已移除").is_ok());
+        for (id, stamp) in [("other", "v1"), ("paper", "v2")] {
+            let stale = refreshed_list(Ok(list.clone()), id, stamp, "已移除");
+            assert!(stale.is_err_and(|msg| msg.contains("已移除") && msg.contains("论文已变化")));
+        }
+    }
+
     #[test]
     fn bookmark_highlight_requires_an_exact_utf8_range() {
         let text = "🧭相同\n相同";

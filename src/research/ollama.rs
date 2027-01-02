@@ -144,20 +144,27 @@ async fn fetch(request: reqwest::RequestBuilder) -> Result<Vec<OllamaModel>> {
     parse(&bytes)
 }
 
-fn remote(item: &Value) -> bool {
-    [
-        "remote_model",
-        "remote_host",
-        "remote",
-        "is_remote",
-        "cloud",
-        "is_cloud",
-    ]
-    .iter()
-    .any(|field| {
-        item.get(field)
-            .is_some_and(|v| !v.is_null() && v != false && v != "")
-    }) || item["parent_model"].as_str().is_some_and(ollama_cloud)
+// Apply the same provenance checks to installed names and every native chat
+// record. An alias can look local while its parent or details report a cloud model.
+pub(super) fn reports_remote(item: &Value) -> bool {
+    [item, &item["details"]].into_iter().any(|entry| {
+        [
+            "remote_model",
+            "remote_host",
+            "remote",
+            "is_remote",
+            "cloud",
+            "is_cloud",
+        ]
+        .iter()
+        .any(|field| {
+            entry
+                .get(field)
+                .is_some_and(|v| !v.is_null() && v != false && v != "")
+        }) || ["model", "parent_model"]
+            .iter()
+            .any(|field| entry[*field].as_str().is_some_and(ollama_cloud))
+    })
 }
 
 fn parse(bytes: &[u8]) -> Result<Vec<OllamaModel>> {
@@ -172,10 +179,7 @@ fn parse(bytes: &[u8]) -> Result<Vec<OllamaModel>> {
         let Some(name) = item["name"].as_str().filter(|s| local_name(s)) else {
             continue;
         };
-        if remote(item)
-            || remote(&item["details"])
-            || item.get("model").is_some_and(|model| model != name)
-        {
+        if reports_remote(item) || item.get("model").is_some_and(|model| model != name) {
             // Conflicting entries cannot turn a remote alias into a local one,
             // regardless of the order returned by a gateway.
             excluded.insert(name);

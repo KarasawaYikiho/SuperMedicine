@@ -12,6 +12,8 @@ fn tag_names_must_be_public_local_identifiers() {
         {"name":"local","model":"other:cloud"},
         {"name":"remote","remote_model":"remote-name"},
         {"name":"hidden","details":{"remote_host":"private.invalid"}},
+        {"name":"hidden-parent","details":{"parent_model":"local:7b-cloud"}},
+        {"name":"hidden-model","details":{"model":"other:cloud"}},
         {"name":"alias"},{"name":"alias","remote_host":"private.invalid"},
         {"name":"../../not-a-model"},{"name":"http://private.invalid"},
         {"name":"user@name"},{"name":"one two"},{"name":"<secret>"},

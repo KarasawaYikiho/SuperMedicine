@@ -485,6 +485,13 @@ fn reader_chat(page: &mut Page) -> Result<()> {
     page.select_text("#reader-text")?;
     page.click("#reader-quote")?;
     page.text("#reader-scope", "选文")?;
+    // No turn or draft contains this phrase yet. Only the pending quote matches.
+    page.click("#reader-threads")?;
+    page.fill("#thread-search", "verified report issued")?;
+    page.text("#thread-list .thread-row.active", "第 1 页选文")?;
+    page.key("Escape", 0)?;
+    page.until("#thread-dialog", "!e.open")?;
+    page.text("#reader-excerpt", "Verified report issued")?;
     page.fill("#reader-question", "quartzprobe")?;
     page.click("#reader-send")?;
     page.count("#reader-messages .chat-tools", 1)?;

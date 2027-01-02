@@ -14,6 +14,7 @@ pub(super) fn paper(page: &mut Page) -> Result<()> {
     page.count(".thread-row", 2)?;
     page.fill("#thread-search", "论文草稿")?;
     page.count(".thread-row", 1)?;
+    page.text("#thread-list .thread-row:not(.active)", "第 1 页选文")?;
     page.key("Enter", 0)?;
     page.until("#thread-dialog", "!e.open")?;
     page.value("#reader-question", "论文草稿")?;
