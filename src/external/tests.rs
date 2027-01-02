@@ -8,6 +8,7 @@ use tempfile::TempDir;
 mod discovery;
 mod examples;
 mod interpreters;
+mod lifecycle;
 
 #[test]
 fn output_must_match_the_requested_format() {

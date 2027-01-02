@@ -1,12 +1,15 @@
 //! Local manifest review, confirmed import, and argument validation.
 //! Preflight never invokes a script and returns no executable approval.
-use super::{
-    App, Error, Focus, Library, Result, Runtime, Screen, Workspace, field, tool_list, tool_preview,
-    tools,
-};
+mod native;
+use super::{App, Error, Focus, Library, Result, Runtime, Screen, Workspace, field};
 use crate::external::{self, Invocation};
+use crate::tools;
+#[cfg(test)]
 use serde_json::json;
 use std::path::PathBuf;
+#[path = "../../shared/tool_state.rs"]
+mod state;
+use state::ToolState;
 
 #[cfg(test)]
 mod tests;
@@ -20,7 +23,59 @@ pub(super) enum Filter {
     R,
 }
 
-const HELP: &str = "list all · list rust · list python · list r\n+ID 启用内置工具，输入 ID 预检。\ninspect 工具目录 核对本机脚本，手动确认后才导入。\nshow python ID 查看参数，python ID 或 r ID 后可附加 JSON 请求。\n终端不会执行脚本。";
+const HELP: &str = concat!(
+    "list all · list rust · list python · list r\n",
+    "+ID 添加内置工具，show rust ID 查设置，rust ID [JSON] 预检。\n",
+    "set rust ID on/off 启用或停用，preview/normal 设为仅预检或解除限制。\n",
+    "history rust [ID] 查变更。终端不会执行工具或脚本。\n",
+    "inspect 工具目录 核对本机脚本，手动确认后才导入。\n",
+    "show python ID 查看清单和修订号，python ID 或 r ID 后可附加 JSON 请求。\n",
+    "外部工具的启用、停用和替换请在本机命令行操作。"
+);
+const STALE: Error =
+    Error::Invalid("工具已更改或移除。请用 list 刷新，再用 show 核对当前清单和修订号。");
+const DISABLED: Error = Error::Invalid("工具已停用。请先在本机命令行启用，再用 show 重新核对。");
+
+#[derive(Default)]
+pub(super) struct Catalog {
+    native: native::Observed,
+    seen: std::collections::BTreeMap<(String, String), ToolState>,
+    pub(super) pending: Option<Check>,
+}
+
+#[derive(Clone)]
+pub(super) struct Check {
+    lang: String,
+    id: String,
+    state: ToolState,
+}
+
+impl Check {
+    fn current(lib: &Library, ws: &str, lang: &str, id: &str) -> Result<ToolState> {
+        let list = external::list(lib, ws)?;
+        if list["workspace_id"] != ws {
+            return Err(STALE);
+        }
+        list["tools"]
+            .as_array()
+            .ok_or(Error::Internal)?
+            .iter()
+            .find(|tool| tool["language"] == lang && tool["id"] == id)
+            .and_then(ToolState::read)
+            .ok_or(STALE)
+    }
+
+    pub(super) fn verify(&self, lib: &Library, ws: &str) -> Result<()> {
+        let now = Self::current(lib, ws, &self.lang, &self.id)?;
+        if !now.enabled {
+            return Err(DISABLED);
+        }
+        if self.state != now {
+            return Err(STALE);
+        }
+        Ok(())
+    }
+}
 const BAD: Error = Error::Invalid("请用 list rust、list python、list r 或 list all 筛选。");
 const INVALID_REQUEST: Error =
     Error::Invalid("请输入有效的 JSON 预检请求。不得指定脚本、路径或执行授权。");
@@ -43,13 +98,29 @@ impl Filter {
             Self::R => "r",
         }
     }
-    pub(super) fn list(self, lib: &Library, ws: &str) -> Result<String> {
+    pub(super) fn list(
+        self,
+        lib: &Library,
+        ws: &str,
+        catalog: Option<&mut Catalog>,
+    ) -> Result<String> {
+        // Only replace observed revisions once every requested section is
+        // valid. A failed list must not silently authorize a newer policy.
+        let mut native = native::Observed::default();
+        let mut seen = Vec::new();
         let mut sections = vec![HELP.to_owned()];
         if matches!(self, Self::All | Self::Rust) {
-            sections.push(format!("Rust · {}", tool_list(lib, ws)?));
+            sections.push(native::list(
+                lib,
+                ws,
+                catalog.is_some().then_some(&mut native),
+            )?);
         }
         if self != Self::Rust {
             let imported = external::list(lib, ws)?;
+            if imported["workspace_id"] != ws {
+                return Err(STALE);
+            }
             let rows = imported["tools"].as_array().ok_or(Error::Internal)?;
             for (lang, label) in [(Self::Python, "Python"), (Self::R, "R")] {
                 if self != Self::All && self != lang {
@@ -57,7 +128,15 @@ impl Filter {
                 }
                 let mut items = Vec::new();
                 for tool in rows.iter().filter(|v| v["language"] == lang.language()) {
-                    items.push(format!("  {} {}", lang.language(), field(tool, "id")?));
+                    let id = field(tool, "id")?;
+                    let state = ToolState::read(tool).ok_or(STALE)?;
+                    items.push(format!(
+                        "  {} {id}   ·   {}   ·   修订 {}…",
+                        lang.language(),
+                        state.label(),
+                        &state.revision[..12]
+                    ));
+                    seen.push(((lang.language().into(), id.into()), state));
                 }
                 sections.push(format!(
                     "{label} · 已导入 {} 项\n{}",
@@ -66,18 +145,34 @@ impl Filter {
                 ));
             }
         }
+        if let Some(catalog) = catalog {
+            if matches!(self, Self::All | Self::Rust) {
+                catalog.native = native;
+            }
+            catalog.seen.extend(seen);
+        }
         Ok(sections.join("\n\n"))
     }
 }
 
-fn details(lib: &Library, ws: &str, lang: &str, id: &str) -> Result<String> {
+fn details(lib: &Library, ws: &str, lang: &str, id: &str, catalog: &mut Catalog) -> Result<String> {
     let tool = external::show(lib, ws, lang, id)?;
     let manifest = &tool["manifest"];
+    if tool["workspace_id"] != ws || manifest["language"] != lang || manifest["id"] != id {
+        return Err(STALE);
+    }
+    let state = ToolState::read(&tool).ok_or(STALE)?;
     let mut lines = vec![format!(
         "{}   ·   {lang} {id}\n{}\n",
         field(manifest, "name")?,
         field(manifest, "description")?
     )];
+    lines.push(format!(
+        "状态   {}\n内容摘要（SHA-256）   {}\n修订号   {}\n启用、停用和替换请在本机命令行操作。",
+        state.label(),
+        state.digest,
+        state.revision
+    ));
     for (field_name, label) in [("inputs", "输入"), ("outputs", "输出")] {
         for item in manifest[field_name].as_array().ok_or(Error::Internal)? {
             let required = if item["required"] == true {
@@ -92,19 +187,30 @@ fn details(lib: &Library, ws: &str, lang: &str, id: &str) -> Result<String> {
             ));
         }
     }
-    lines.push(format!("\n预检格式    {lang} {id} {{\"parameters\":{{}}}}\n有需要时另填 input、input_format 或 output_format。\n终端只做预检，不执行脚本。"));
+    if state.enabled {
+        lines.push(format!("\n预检格式    {lang} {id} {{\"parameters\":{{}}}}\n有需要时另填 input、input_format 或 output_format。\n终端只做预检，不执行脚本。"));
+    } else {
+        lines.push(DISABLED.to_string());
+    }
+    catalog.seen.insert((lang.into(), id.into()), state);
     Ok(lines.join("\n"))
 }
 
-fn preflight(app: &App, ws: &str, lang: &str, id: &str, request: Invocation) -> Result<String> {
-    let plan = external::prepare(app, ws, lang, id, &request)?;
-    if plan["status"] != "prepared"
-        || plan["dry_run"] != true
-        || plan["workspace_id"] != ws
-        || plan["language"] != lang
-        || plan["tool_id"] != id
-    {
-        return Err(Error::Internal);
+fn preflight(app: &App, ws: &str, check: Check, request: Invocation) -> Result<String> {
+    let (lang, id) = (check.lang.as_str(), check.id.as_str());
+    let plan = external::prepare_selected(
+        app,
+        ws,
+        lang,
+        id,
+        &request,
+        external::Expected {
+            digest: &check.state.digest,
+            revision: &check.state.revision,
+        },
+    )?;
+    if !check.state.matches_plan(&plan, ws, lang, id) {
+        return Err(STALE);
     }
     let status = match field(&plan, "dependency_status")? {
         "none_declared" => "未声明依赖",
@@ -119,7 +225,8 @@ fn preflight(app: &App, ws: &str, lang: &str, id: &str, request: Invocation) -> 
         .map(|v| v.as_str().ok_or(Error::Internal))
         .collect::<Result<Vec<_>>>()?;
     Ok(format!(
-        "{lang} {id}\n参数校验通过，未执行脚本。\n{status}\n{}\n\n启动外部工具需要单独在命令行审核和授权。",
+        "{lang} {id}   ·   已启用\n修订号   {}\n参数校验通过，未执行脚本。\n{status}\n{}\n\n启动外部工具需要单独在命令行审核和授权。",
+        check.state.revision,
         deps.join("、")
     ))
 }
@@ -131,7 +238,21 @@ fn part(command: &str) -> (&str, &str) {
         .unwrap_or((command, ""))
 }
 
-pub(super) struct Review {
+pub(super) enum Review {
+    Import(ImportReview),
+    Native(native::Change),
+}
+
+impl Review {
+    pub(super) fn hint(&self) -> &'static str {
+        match self {
+            Self::Import(_) => "确认本机导入 · 手动输入 YES · Esc 取消",
+            Self::Native(_) => "确认工具设置 · 手动输入 YES · Esc 取消",
+        }
+    }
+}
+
+pub(super) struct ImportReview {
     folder: PathBuf,
     instance: String,
     workspace: String,
@@ -140,7 +261,7 @@ pub(super) struct Review {
     id: String,
 }
 
-impl Review {
+impl ImportReview {
     fn inspect(input: &str, ws: &Workspace) -> Result<(Self, String)> {
         let path = input
             .strip_prefix('"')
@@ -192,12 +313,22 @@ impl Review {
 }
 
 impl Screen {
-    fn confirm_tool_import(&mut self, app: &App, lib: &Library, ws: &Workspace) -> Result<()> {
+    fn confirm_tool_review(&mut self, app: &App, lib: &Library, ws: &Workspace) -> Result<()> {
         if self.query != "YES" {
-            return Err(Error::Invalid("请手动输入 YES 确认导入，或按 Esc 取消。"));
+            return Err(Error::Invalid("请手动输入 YES 确认，或按 Esc 取消。"));
         }
         let reviewed = self.tool_review.take().ok_or(Error::Forbidden)?;
         self.focus(Focus::Editor);
+        let reviewed = match reviewed {
+            Review::Import(review) => review,
+            Review::Native(change) => {
+                self.body = native::STALE.to_string();
+                self.notice = change.save(lib, ws)?;
+                self.tool_filter = Filter::Rust;
+                self.refresh_after_write(app);
+                return Ok(());
+            }
+        };
         self.body = "确认已失效。请重新核对本机工具目录。".into();
         if ws.id != reviewed.workspace || ws.instance_id != reviewed.instance {
             return Err(Error::Forbidden);
@@ -221,19 +352,36 @@ impl Screen {
     pub(super) fn submit_tool(&mut self, app: &App, rt: &Runtime, value: &str) -> Result<()> {
         let (lib, ws) = self.scoped(app)?;
         if self.focus == Focus::Consent {
-            return self.confirm_tool_import(app, &lib, &ws);
+            return self.confirm_tool_review(app, &lib, &ws);
         }
         let (command, rest) = part(value);
         if command == "inspect" {
-            let (review, body) = Review::inspect(rest, &ws)?;
+            let (review, body) = ImportReview::inspect(rest, &ws)?;
             self.body = body;
-            self.tool_review = Some(review);
+            self.tool_review = Some(Review::Import(review));
             self.focus(Focus::Consent);
+            return Ok(());
+        }
+        if command == "set" {
+            let (change, body) = self
+                .catalog
+                .native
+                .review(&lib, &ws, rest)
+                .inspect_err(|error| self.body = error.to_string())?;
+            self.body = body;
+            self.tool_review = Some(Review::Native(change));
+            self.focus(Focus::Consent);
+            return Ok(());
+        }
+        if command == "history" {
+            self.body = native::history(&lib, &ws.id, rest)?;
             return Ok(());
         }
         if value == "init" {
             tools::initialize(&lib, &ws.id)?;
-            self.body = self.tool_filter.list(&lib, &ws.id)?;
+            self.body = self
+                .tool_filter
+                .list(&lib, &ws.id, Some(&mut self.catalog))?;
             self.notice = "工作区工具目录已就绪。".into();
             return Ok(());
         }
@@ -263,7 +411,7 @@ impl Screen {
             } else {
                 Filter::parse(command).unwrap_or_default()
             };
-            self.body = filter.list(&lib, &ws.id)?;
+            self.body = filter.list(&lib, &ws.id, Some(&mut self.catalog))?;
             self.tool_filter = filter;
             return Ok(());
         }
@@ -286,43 +434,48 @@ impl Screen {
         };
         let (id, raw) = part(tool);
         if matches!(mode, Filter::All | Filter::Rust) {
-            self.body = if raw.is_empty() {
-                tool_preview(&lib, &ws.id, id)?
-            } else {
-                let params = crate::analysis::parameters(id, raw).map_err(|_| INVALID_REQUEST)?;
-                let report = tools::prepare(
-                    &lib,
-                    &ws.id,
-                    "rust",
-                    id,
-                    json!({"dry_run":true,"parameters":params}),
-                )?;
-                if report["executed"] != false
-                    || report["dry_run"] != true
-                    || report["tool_id"] != id
-                {
-                    return Err(Error::Internal);
-                }
-                format!("Rust   ·   {id}\n参数预检通过，未执行工具。")
-            };
+            self.body = self
+                .catalog
+                .native
+                .display(&lib, &ws.id, id, raw, show)
+                .inspect_err(|error| self.body = error.to_string())?;
         } else if show {
             if !raw.is_empty() {
                 return Err(INVALID_REQUEST);
             }
-            self.body = details(&lib, &ws.id, mode.language(), id)?;
+            self.body.clear();
+            self.body = details(&lib, &ws.id, mode.language(), id, &mut self.catalog)?;
         } else {
             let request = if raw.is_empty() {
                 Invocation::default()
             } else {
                 serde_json::from_str(raw).map_err(|_| INVALID_REQUEST)?
             };
+            let lang = mode.language();
+            let key = (lang.to_owned(), id.to_owned());
+            self.body.clear();
+            let state = Check::current(&lib, &ws.id, lang, id)?;
+            if !state.enabled {
+                self.body = DISABLED.to_string();
+                return Err(DISABLED);
+            }
+            if self.catalog.seen.get(&key).is_some_and(|old| old != &state) {
+                self.body = STALE.to_string();
+                return Err(STALE);
+            }
+            self.catalog.seen.insert(key, state.clone());
+            let check = Check {
+                lang: lang.into(),
+                id: id.into(),
+                state,
+            };
+            self.catalog.pending = Some(check.clone());
             let mut scoped = app.clone();
             scoped.library = lib;
             let worker = scoped.clone();
-            let id = id.to_owned();
             self.start(rt, async move {
                 scoped
-                    .blocking(move || preflight(&worker, &ws.id, mode.language(), &id, request))
+                    .blocking(move || preflight(&worker, &ws.id, check, request))
                     .await
             });
         }

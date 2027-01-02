@@ -3,7 +3,7 @@
 [简体中文](README.zh-CN.md) · [Installation and migration](docs/guides/INSTALL.md) · [Changes](CHANGELOG.md)
 
 <!-- BEGIN GENERATED: release-metadata -->
-Source version **Beta0.6.11** · [Downloads](https://github.com/KarasawaYikiho/SuperMedicine/releases)
+Source version **Beta0.6.12** · [Downloads](https://github.com/KarasawaYikiho/SuperMedicine/releases)
 <!-- END GENERATED: release-metadata -->
 
 <a id="product"></a>
@@ -12,6 +12,8 @@ Source version **Beta0.6.11** · [Downloads](https://github.com/KarasawaYikiho/S
 Organize papers, notes, analyses and research records by workspace. Read the original text beside the conversation, follow a citation back to its page and save useful passages as an evidence collection. SuperMedicine checks the sources again when you export a collection.
 
 The desktop, browser, terminal and command line share Rust services. The browser client compiles from Rust to WebAssembly. You can import Python and R tools separately.
+
+Add statistical, plotting and citation tools under **分析工具**. Open **详情与设置** to allow calculations, restrict a tool to previews, disable it or review recent changes in this workspace. [See tool examples](docs/examples/README.md#使用内置工具).
 
 <a id="install"></a>
 ## Open the workbench

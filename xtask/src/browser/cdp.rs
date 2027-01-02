@@ -26,7 +26,10 @@ pub(super) struct Page {
     expect_provider_conflict: bool,
     origin: String,
     cancel_reload: Option<bool>,
-    held_note: Option<String>,
+    held_request: Option<String>,
+    reject_preflight: Option<String>,
+    pub(super) external_preflights: usize,
+    pub(super) native_runs: usize,
     held_upload: bool,
 }
 
@@ -100,7 +103,10 @@ impl Page {
             expect_provider_conflict: false,
             origin: origin.to_owned(),
             cancel_reload: None,
-            held_note: None,
+            held_request: None,
+            reject_preflight: None,
+            external_preflights: 0,
+            native_runs: 0,
             held_upload: false,
         };
         page.call(
@@ -188,14 +194,22 @@ impl Page {
                     self.held_upload = true;
                     return Ok(());
                 }
-                if self.held_note.is_some()
+                let request_stage = self.reject_preflight.as_ref().is_some_and(|url| {
+                    params["request"]["url"] == url.as_str()
+                        && params.get("responseStatusCode").is_none()
+                });
+                let notes = params["request"]["method"] == "GET"
+                    && params["request"]["url"]
+                        .as_str()
+                        .is_some_and(|url| url.ends_with("/experiences?include_general=true"));
+                if self.held_request.is_some()
                     || request.is_empty()
-                    || params["request"]["method"] != "POST"
-                    || params["responseStatusCode"] != 200
+                    || (!notes && params["request"]["method"] != "POST")
+                    || (!request_stage && params["responseStatusCode"] != 200)
                 {
-                    return Err("Unexpected response while holding note save".into());
+                    return Err("Unexpected intercepted request".into());
                 }
-                self.held_note = Some(request.to_owned());
+                self.held_request = Some(request.to_owned());
             }
             "Runtime.exceptionThrown" => {
                 let detail = &params["exceptionDetails"];
@@ -237,6 +251,20 @@ impl Page {
                         }
                     }
                 }
+                let path = url.split('?').next().unwrap_or_default();
+                if path.contains("/tools/rust/") && path.ends_with("/run") {
+                    self.native_runs += 1;
+                }
+                if (path.ends_with("/external-tools") || path.contains("/external-tools/"))
+                    && params["request"]["method"] != "GET"
+                {
+                    if !path.ends_with("/prepare") || params["request"]["method"] != "POST" {
+                        return Err(
+                            "The browser attempted to manage or execute an external tool".into(),
+                        );
+                    }
+                    self.external_preflights += 1;
+                }
                 if (url.starts_with("http:") || url.starts_with("https:"))
                     && !url.starts_with(&format!("{}/", self.origin))
                 {
@@ -249,6 +277,13 @@ impl Page {
                 if let Some(path) = url.strip_prefix(&self.origin)
                     && path.starts_with("/api/")
                 {
+                    if self.reject_preflight.as_deref() == Some(url) {
+                        self.reject_preflight = None;
+                        if response["status"].as_f64() != Some(422.) {
+                            return Err("The server accepted a stale external preflight".into());
+                        }
+                        return Ok(());
+                    }
                     if self.expect_provider_conflict
                         && path.starts_with("/api/v1/llm/providers?expected_revision=")
                         && response["status"].as_f64() == Some(409.)
@@ -462,7 +497,7 @@ impl Page {
         )
     }
 
-    pub(super) fn click(&mut self, selector: &str) -> Result<()> {
+    fn click_point(&mut self, selector: &str) -> Result<Value> {
         self.until(
             selector,
             "e?.getClientRects().length && !e.matches(':disabled')",
@@ -474,16 +509,18 @@ impl Page {
             Self::locator(selector)
         );
         let until = Instant::now() + WAIT;
-        let p = loop {
+        loop {
             let pos = self.eval(&expr)?;
             if pos.is_array() {
-                break pos;
+                return Ok(pos);
             }
             if Instant::now() >= until {
                 return Err(format!("Element is occluded: {selector}").into());
             }
             thread::sleep(POLL);
-        };
+        }
+    }
+    fn dispatch_click(&mut self, p: &Value) -> Result<()> {
         for action in ["mousePressed", "mouseReleased"] {
             self.call(
                 "Input.dispatchMouseEvent",
@@ -491,6 +528,11 @@ impl Page {
             )?;
         }
         Ok(())
+    }
+
+    pub(super) fn click(&mut self, selector: &str) -> Result<()> {
+        let point = self.click_point(selector)?;
+        self.dispatch_click(&point)
     }
 
     pub(super) fn fill(&mut self, selector: &str, value: &str) -> Result<()> {
@@ -660,21 +702,82 @@ impl Page {
         )?;
         self.key("Enter", 2)?;
         self.until("#btn-save-experience", "e?.disabled")?;
+        self.wait_for_intercept("Note save started but did not reach the response stage")
+    }
+    pub(super) fn release_note(&mut self) -> Result<()> {
+        self.release_intercept()?;
+        self.until("#btn-save-experience", "e && !e.disabled")
+    }
+    /// Arrange for the note list to arrive after the pointer has settled
+    /// over Save. The original screen coordinate must still hit that button.
+    pub(super) fn resume_note_and_save(&mut self, ws: &str, text: &str, title: &str) -> Result<()> {
+        let path = format!(
+            "{}/api/v1/workspaces/{ws}/experiences?include_general=true",
+            self.origin
+        );
+        self.call(
+            "Fetch.enable",
+            json!({"patterns":[{"urlPattern":path,"requestStage":"Response"}]}),
+        )?;
+        self.fill("#exp-ws-select", ws)?;
+        self.value("#exp-summary", text)?;
+        self.until("#exp-scope", "e?.disabled")?;
+        self.wait_for_intercept("The restored editor did not reload its note list")?;
+        let selector = "#btn-save-experience";
+        let point = self.click_point(selector)?;
+        self.release_intercept()?;
+        self.text("#experience-tbody", title)?;
+        let hit = self.eval(&format!(
+            "document.elementFromPoint({},{})?.closest('button')?.id",
+            point[0], point[1]
+        ))?;
+        if hit != "btn-save-experience" {
+            let after = self.eval(
+                "document.querySelector('#btn-save-experience').getBoundingClientRect().toJSON()",
+            )?;
+            return Err(format!("Note list displaced Save from {point} to {after}").into());
+        }
+        self.dispatch_click(&point)
+    }
+    pub(super) fn hold_external_preflight(&mut self, ws: &str, stage: &str) -> Result<()> {
+        let path = format!(
+            "{}/api/v1/workspaces/{ws}/external-tools/python/chart/prepare",
+            self.origin
+        );
+        if stage == "Request" {
+            self.reject_preflight = Some(path.clone());
+        }
+        self.call(
+            "Fetch.enable",
+            json!({"patterns":[{"urlPattern":path,"requestStage":stage}]}),
+        )?;
+        self.click(".app-dialog .btn-primary")?;
+        self.wait_for_intercept("External preflight was not observed")
+    }
+    fn wait_for_intercept(&mut self, message: &'static str) -> Result<()> {
         let end = Instant::now() + WAIT;
-        while self.held_note.is_none() && Instant::now() < end {
+        while self.held_request.is_none() && Instant::now() < end {
             self.eval("document.readyState")?;
             thread::sleep(POLL);
         }
-        if self.held_note.is_none() {
-            return Err("Note save started but did not reach the response stage".into());
+        if self.held_request.is_none() {
+            return Err(message.into());
         }
         Ok(())
     }
-    pub(super) fn release_note(&mut self) -> Result<()> {
-        let id = self.held_note.take().ok_or("No note response is pending")?;
-        self.call("Fetch.continueResponse", json!({"requestId":id}))?;
+    pub(super) fn release_intercept(&mut self) -> Result<()> {
+        let id = self
+            .held_request
+            .take()
+            .ok_or("No intercepted request is pending")?;
+        let method = if self.reject_preflight.is_some() {
+            "Fetch.continueRequest"
+        } else {
+            "Fetch.continueResponse"
+        };
+        self.call(method, json!({"requestId":id}))?;
         self.call("Fetch.disable", json!({}))?;
-        self.until("#btn-save-experience", "e && !e.disabled")
+        Ok(())
     }
     pub(super) fn diagnostics(&mut self) {
         for selector in [

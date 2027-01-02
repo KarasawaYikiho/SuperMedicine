@@ -72,6 +72,31 @@ PDF 预览的响应头 `X-PDF-Preview` 取值为 `ok`、`bundled-font`（使用�
 
 响应中的 `models` 是数组。每项包含 `name` 和可选的字节数 `size`。指定提供商时还会返回顶层 `revision`。读取操作不发送密钥、不切换服务。只在用户主动打开列表时请求。
 
+## 工作区工具
+
+以下路径以 `/api/v1/workspaces/{ws}` 开头，均需 `X-Workspace-Instance`。内置工具的 `id` 可由 `GET /api/v1/tools/scan` 查询。
+
+| 方法和路径 | 用途 |
+| --- | --- |
+| `POST /tools` | 提交 `{"selections":["stats.descriptive"]}` 添加工具。已停用的工具需通过设置恢复 |
+| `GET /tools/state` | 列出全部已添加的 Rust 工具，包括停用项 |
+| `GET /tools/rust/{id}/state` | 获取当前修订号、模式、说明和示例 |
+| `POST /tools/rust/{id}/state` | 提交 `expected_revision`、`enabled` 和 `preview_only` 修改模式 |
+| `GET /tools/history?id={id}&limit=8` | 倒序读取设置变更。省略 `id` 可查看整个工作区。条数默认为 50，范围为 1 至 512 |
+| `POST /tools/rust/{id}/prepare` | 提交 `dry_run: true`、`parameters` 和 `expected_revision` 预检 |
+| `POST /tools/rust/{id}/run` | 确认后提交 `parameters`，将预检返回的 `revision` 填入 `expected_revision`。仅预检模式拒绝计算 |
+| `GET /external-tools` | 列出 Python 和 R 工具的摘要、启停状态和修订号 |
+| `GET /external-tools/{language}/{id}` | 读取工具清单和快照标识 |
+| `POST /external-tools/{language}/{id}/prepare` | 提交 `digest`、`revision` 和 `request`。其中 `request` 与命令行预检的 JSON 相同 |
+
+例如，先从设置读取 `revision`，用它填写预检的 `expected_revision`。核对预检返回的 `revision` 与工作区后，再决定是否计算。
+
+```json
+{"dry_run":true,"expected_revision":"<revision>","parameters":{"data":[7,11,15]}}
+```
+
+工具状态改变后，重新读取设置并确认输入。外部工具的网页预检不产生脚本执行确认值。
+
 ## 流式问答
 
 `POST /chat` 使用 JSON 字段 `workspace_id`、`message`、`expected_revision`。最后一项来自当前模型状态。`agent_mode` 可取 `single` 或 `multi`。远程模型需要当次明确同意 `allow_remote`。阅读器额外绑定文献、页码和选文。

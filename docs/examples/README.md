@@ -129,6 +129,16 @@ supermedicine -w demo tool add stats.descriptive
 
 `prepare` 校验本次参数。`run` 在指定工作区执行已启用的 Rust 方法。
 
+将描述统计改为仅预检，并查看最近八条变更。
+
+```powershell
+$state = supermedicine -w demo tool state stats.descriptive | ConvertFrom-Json
+supermedicine -w demo tool configure stats.descriptive --expected-revision $state.revision --enabled true --preview-only true
+supermedicine -w demo tool history --id stats.descriptive --limit 8
+```
+
+再次更改前先读取最新修订号。恢复计算用 `--enabled true --preview-only false`。停用时将 `--enabled` 设为 `false`，并明确指定保留的预检设置。`tool state` 列出全部已添加项，包括停用项。每个工作区保留最近 512 条设置变更。
+
 <a id="external"></a>
 ## 导入 Python 或 R 工具
 
@@ -164,7 +174,7 @@ $body | supermedicine -w demo external run python python-data-analysis --approva
 | UMAP | [umap-learn](../../external-tools/umap/README.md) | [R umap](../../external-tools/r_umap/README.md) |
 | 自定义表格工具 | 可复用数据分析工具的清单格式 | [R 模板](../../external-tools/r_template/README.md) |
 
-用 `tool list --all` 查看当前工作区启用的工具，或用 `tool list --language r` 按语言筛选。用 `external list` 单独查看脚本快照。移除时传入 `external remove <language> <id> --digest <digest>`。原始目录保持不变。
+用 `tool list --all` 查看已启用的 Rust 工具和已导入的脚本，或用 `tool list --language r` 按语言筛选。`external list` 显示脚本的启停状态、内容摘要和修订号。[停用、替换和移除脚本](../../external-tools/README.md#更新和移除)
 
 ## 在终端工作台操作
 
@@ -173,6 +183,8 @@ $body | supermedicine -w demo external run python python-data-analysis --approva
 输入 `ollama 名称` 新建默认本机服务，或用 `edit 名称` 编辑已保存的 Ollama 配置。在模型名称一栏按 F3，使用 ↑、↓ 或翻页键浏览。按 Enter 核对模型和地址，输入 `YES` 保存并选用。Esc 返回原输入。
 
 在「工具清单」输入 `list rust`、`list python` 或 `list r`。输入 `inspect 目录` 预览本机脚本，核对摘要后手动输入 `YES` 导入。按 Esc 取消。运行脚本仍需通过本机命令行单独授权。
+
+输入 `+stats.descriptive` 添加内置工具，`show rust stats.descriptive` 查看详情。`set rust stats.descriptive preview` 开启仅预检，`normal` 取消该限制。`off` 和 `on` 单独控制启停，保留预检设置。输入 `history rust stats.descriptive` 查看最近 20 条变更。
 
 在「证据问答」输入框中使用以下操作。
 

@@ -8,6 +8,7 @@ use tower::ServiceExt;
 mod chat_archives;
 mod conversation;
 mod logs;
+mod native_tools;
 mod notes;
 mod numeric_json;
 mod providers;

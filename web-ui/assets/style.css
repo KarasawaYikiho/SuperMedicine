@@ -281,6 +281,9 @@ select { text-overflow: ellipsis; }
 .data-table td:last-child:has(.btn), .data-table th:last-child:has(.btn) { text-align: right; }
 .data-table tbody tr:hover { background: var(--bg); }
 .data-table .empty-state { text-align: center; max-width: none; font-size: 14px; padding: 60px 16px; }
+/* Keep a loading row shorter than the first result. At the scroll limit a
+   shrinking list would move the editor's buttons just before a click. */
+.form-container:not(.hidden) + .data-table-container .empty-state { padding-block: 14px; }
 .data-table td .btn, .self-evolution-table td:last-child .btn { margin: 2px 0; }
 #experiment-list .data-table td:last-child, .self-evolution-table td:last-child { min-width: 160px; }
 #paper-list td:nth-child(2), #dialog-list td:nth-child(2) { min-width: 175px; }
@@ -632,3 +635,9 @@ pre.app-dialog-body { font-size: 14px; }
 :is(#experience-tbody, #dialog-tbody, #self-evolution-tbody) td { overflow-wrap: anywhere; }
 #dialog-tbody td:nth-child(2) { white-space: pre-wrap; }
 #exp-filter, #dialog-filter { flex: 1 1 14rem; min-width: 9rem; }
+.tool-history { border-block-start: 1px solid var(--edge); padding-block: .7rem; }
+.tool-history summary { cursor: pointer; font-weight: 600; }
+.tool-history ol { padding-inline-start: 1.4rem; margin-block: .5rem 0; }
+.tool-history li { padding-block: .25rem; overflow-wrap: anywhere; }
+.tool-history small { display: block; }
+#tool-tbody td:last-child .btn { margin: .12rem .2rem .12rem 0; }

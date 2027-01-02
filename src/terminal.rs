@@ -20,7 +20,6 @@ use crate::{
     journal::NoteEdit,
     library::{Library, Workspace},
     research::AskOptions,
-    tools,
 };
 use crossterm::{
     event::{
@@ -32,7 +31,9 @@ use crossterm::{
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
 use ratatui::{Terminal, backend::CrosstermBackend, layout::Rect};
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 use std::{
     collections::HashMap,
     io::{self, IsTerminal},
@@ -112,7 +113,9 @@ const HELP: &str = concat!(
     "search:关键词 检索 PubMed，search:crossref:关键词 检索 Crossref。\n",
     "输入 pubmed:编号 或 crossref:DOI 导入，在线操作须输入 YES 确认。\n",
     "设置与权限页可调整日志上限，multi:on 或 multi:off 切换协作。\n",
-    "工具清单输入 list python、list r 或 list rust 筛选。输入 +ID 启用内置工具。\n",
+    "工具清单输入 list python、list r 或 list rust 筛选。+ID 添加内置工具，show rust ID 查设置。\n",
+    "set rust ID on/off 启用或停用，preview/normal 调整仅预检限制，手动输入 YES 保存。\n",
+    "rust ID [JSON] 预检，history rust [ID] 查看变更。终端不执行工具或脚本。\n",
     "inspect 工具目录 核对本机脚本，手动输入 YES 可导入，按 Esc 取消。\n",
     "模型配置输入 +名称 新建，edit 名称 编辑。密钥只在隐藏输入框填写。\n",
     "输入 ollama 名称 新建本机配置，或 edit 名称 编辑。在模型名处按 F3 读取已安装模型。\n",
@@ -131,7 +134,7 @@ const HINTS: [&str; PAGES.len()] = [
     "写入消息，/help 查看筛选和跟随命令",
     "F2 配置来源 · Enter 重新检查",
     "Esc 返回",
-    "list 语言 · +ID 启用 · inspect 工具目录 · 语言 ID 预检",
+    "list 语言 · +ID 添加 · show rust ID · inspect 工具目录",
     "Enter 刷新运行监控",
     "模板编号",
     "Enter 自定义颜色",
@@ -172,11 +175,20 @@ impl Drop for Task {
         self.handle.abort();
     }
 }
+
+#[derive(Default)]
+struct ParkedInputs {
+    drafts: [String; SCOPED_INPUTS.len()],
+    // A short tool command also depends on the language filter it was typed under.
+    tools: Option<(catalog::Filter, catalog::Catalog)>,
+}
+
 struct Screen {
     logs: logs::Viewer,
     diagnostic_details: bool,
     provider: Option<providers::Form>,
     tool_filter: catalog::Filter,
+    catalog: catalog::Catalog,
     tool_review: Option<catalog::Review>,
     theme: theme::Theme,
     ws: Option<Workspace>,
@@ -185,7 +197,7 @@ struct Screen {
     drafts: [String; PAGES.len()],
     // Some inputs belong to a specific workspace generation. Never persist
     // drafts or let a newly created project inherit an old project's text.
-    parked: HashMap<String, [String; SCOPED_INPUTS.len()]>,
+    parked: HashMap<String, ParkedInputs>,
     chats: HashMap<String, ChatBook>,
     removal: Option<Removal>,
     archive_save: Option<chat::Save>,
@@ -221,6 +233,7 @@ impl Screen {
             diagnostic_details: false,
             provider: None,
             tool_filter: catalog::Filter::default(),
+            catalog: catalog::Catalog::default(),
             tool_review: None,
             theme: theme::Theme::default(),
             ws,
@@ -381,6 +394,7 @@ impl Screen {
         };
     }
     fn cancel(&mut self) {
+        self.catalog.pending = None;
         self.provider = None;
         self.tool_review = None;
         self.task = None;
@@ -426,16 +440,22 @@ impl Screen {
             {
                 self.chats.remove(&previous.instance_id);
             }
-            let saved = SCOPED_INPUTS.map(|i| std::mem::take(&mut self.drafts[i]));
-            if saved.iter().any(|draft| !draft.is_empty()) {
-                self.parked.insert(previous.instance_id, saved);
+            let tools = (!self.drafts[TOOLS].is_empty())
+                .then(|| (self.tool_filter, std::mem::take(&mut self.catalog)));
+            let drafts = SCOPED_INPUTS.map(|i| std::mem::take(&mut self.drafts[i]));
+            if drafts.iter().any(|draft| !draft.is_empty()) {
+                self.parked
+                    .insert(previous.instance_id, ParkedInputs { drafts, tools });
             }
         }
         let restored = self
             .parked
             .remove(&workspace.instance_id)
             .unwrap_or_default();
-        for (i, text) in SCOPED_INPUTS.into_iter().zip(restored) {
+        (self.tool_filter, self.catalog) = restored
+            .tools
+            .unwrap_or((self.tool_filter, catalog::Catalog::default()));
+        for (i, text) in SCOPED_INPUTS.into_iter().zip(restored.drafts) {
             self.drafts[i] = text;
         }
         self.ws = Some(workspace);
@@ -564,7 +584,15 @@ impl Screen {
                             ));
                         }
                     }
-                    TOOLS => return self.tool_filter.list(&scoped, &w.id),
+                    TOOLS => {
+                        // Esc and navigation refresh the visible table, but must
+                        // never silently rebind a retained draft to a new version.
+                        let catalog = self.drafts[TOOLS]
+                            .trim()
+                            .is_empty()
+                            .then_some(&mut self.catalog);
+                        return self.tool_filter.list(&scoped, &w.id, catalog);
+                    }
                     MONITOR => {
                         let text = monitor(app, &w.instance_id)?;
                         scoped.workspace(&w.id)?;
@@ -693,15 +721,25 @@ impl Screen {
             .map(Activity::finish)
             .unwrap_or_default();
         self.task = None;
+        let check = self.catalog.pending.take();
         if !same_view {
             // A retired result has no authority to clear a newer draft or view.
             return;
         }
-        if let Err(error) = self.scoped(app) {
-            self.body.clear();
-            self.failure(error);
-            return;
-        }
+        let (lib, ws) = match self.scoped(app) {
+            Ok(scoped) => scoped,
+            Err(error) => {
+                self.body.clear();
+                self.failure(error);
+                return;
+            }
+        };
+        let result = result.and_then(|value| {
+            if let Some(check) = check {
+                check.verify(&lib, &ws.id)?;
+            }
+            Ok(value)
+        });
         match result {
             Ok(completed) => {
                 self.body = match completed {
@@ -733,6 +771,7 @@ impl Screen {
         self.notice = error.to_string();
     }
     fn retire_workspace(&mut self) {
+        self.catalog = catalog::Catalog::default();
         if let Some(workspace) = self.ws.take() {
             self.parked.remove(&workspace.instance_id);
             self.chats.remove(&workspace.instance_id);
@@ -1282,78 +1321,6 @@ impl Screen {
 
 fn field<'a>(record: &'a Value, key: &str) -> Result<&'a str> {
     record[key].as_str().ok_or(Error::Internal)
-}
-
-fn tool_list(lib: &Library, ws: &str) -> Result<String> {
-    let enabled = tools::list(lib, ws, Some("rust"))?;
-    let current = enabled["rust"].as_array().ok_or(Error::Internal)?;
-    let catalog = tools::scan(Some("rust"))?;
-    let mut lines = vec![format!("已启用 {} 项", current.len())];
-    for item in current {
-        lines.push(format!(
-            "  {}   {}",
-            field(item, "id")?,
-            field(item, "name")?
-        ));
-    }
-    lines.push("\n可用工具".into());
-    for item in catalog["rust"].as_array().ok_or(Error::Internal)? {
-        if !current.iter().any(|selected| selected["id"] == item["id"]) {
-            lines.push(format!(
-                "  {}   {}",
-                field(item, "id")?,
-                field(item, "name")?
-            ));
-        }
-    }
-    Ok(lines.join("\n"))
-}
-
-// Only the built-in example parameters are formatted. User input never
-// becomes a command, and a successful preview is not an execution result.
-fn parameter(v: &Value) -> String {
-    match v {
-        Value::String(s) => s.clone(),
-        Value::Null => "缺失".into(),
-        Value::Bool(b) => if *b { "是" } else { "否" }.into(),
-        Value::Number(n) => n.to_string(),
-        Value::Array(a) => format!(
-            "[{}]",
-            a.iter().map(parameter).collect::<Vec<_>>().join(", ")
-        ),
-        Value::Object(m) => m
-            .iter()
-            .map(|(k, v)| format!("{k} = {}", parameter(v)))
-            .collect::<Vec<_>>()
-            .join("，"),
-    }
-}
-
-fn tool_preview(lib: &Library, ws: &str, id: &str) -> Result<String> {
-    let tool = tools::show(lib, ws, "rust", id)?;
-    let check = tools::prepare(lib, ws, "rust", id, json!({"dry_run":true,"parameters":{}}))?;
-    if check["status"] != "prepared"
-        || check["dry_run"] != true
-        || check["executed"] != false
-        || check["uses_example"] != true
-        || check["tool_id"] != id
-    {
-        return Err(Error::Internal);
-    }
-    let example = tool["example"].as_object().ok_or(Error::Internal)?;
-    let mut lines = vec![format!(
-        "{}   ·   {id}\n{}\n\n内置示例",
-        field(&tool, "name")?,
-        field(&tool, "description")?
-    )];
-    if example.is_empty() {
-        lines.push("无需参数".into());
-    }
-    for (key, value) in example {
-        lines.push(format!("  {key} = {}", parameter(value)));
-    }
-    lines.push("\n示例参数预检通过，未执行工具。按 Esc 返回清单。".into());
-    Ok(lines.join("\n"))
 }
 
 fn permission_label(mode: &str) -> &str {
@@ -2065,7 +2032,7 @@ mod tests {
         s.switch_workspace(b);
         let (lib, _) = s.scoped(&app).unwrap();
         assert!(template_detail(&lib, "b", item["id"].as_str().unwrap()).is_err());
-        assert!(tool_preview(&lib, "b", "stats.descriptive").is_err());
+        assert!(s.submit_tool(&app, &rt, "rust stats.descriptive").is_err());
         s.select(TEMPLATES, &app);
         assert!(s.template_ids.is_empty() && !s.body.contains("核对原文和引用"));
         s.switch_workspace(a);

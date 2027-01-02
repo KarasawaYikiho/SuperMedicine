@@ -3,7 +3,7 @@
 [English](README.md) · [安装与迁移](docs/guides/INSTALL.md) · [版本记录](CHANGELOG.md)
 
 <!-- BEGIN GENERATED: release-metadata -->
-源码版本 **Beta0.6.11** · [下载发布包](https://github.com/KarasawaYikiho/SuperMedicine/releases)
+源码版本 **Beta0.6.12** · [下载发布包](https://github.com/KarasawaYikiho/SuperMedicine/releases)
 <!-- END GENERATED: release-metadata -->
 
 <a id="product"></a>
@@ -12,6 +12,8 @@
 在一个工作区里收集论文、核对引用、整理笔记、分析数据和复核研究记录。阅读器把原文和对话并排放置，点击回答中的页码即可回到来源。检索结果可以保存为证据集，导出时会再次核对来源。
 
 桌面、Web、终端和命令行共用一套 Rust 服务。网页界面由 Rust 编译为 WebAssembly。导入的 Python 和 R 工具按需启用。
+
+在「分析工具」中为工作区添加统计、绘图和引用工具。打开「详情与设置」可更改计算权限或查看最近变更。[查看工具示例](docs/examples/README.md#使用内置工具)
 
 <a id="install"></a>
 ## 打开工作台

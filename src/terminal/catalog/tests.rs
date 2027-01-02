@@ -1,9 +1,12 @@
 use super::*;
 use crate::terminal::{Focus, TOOLS};
+use serde_json::Value;
 use std::{
     fs,
     time::{Duration, Instant},
 };
+
+mod settings;
 
 #[test]
 fn filtered_tool_preflight_is_workspace_bound_and_emits_no_execution_receipt() {
@@ -207,4 +210,113 @@ fn local_inspection_needs_typed_consent_and_pins_the_exact_snapshot_and_workspac
         })
         .unwrap();
     assert_eq!(events, "imported");
+}
+
+#[test]
+fn external_state_changes_retire_old_details_drafts_and_queued_preflights() {
+    let root = tempfile::tempdir().unwrap();
+    let app = App::isolated(root.path()).unwrap();
+    let rt = Runtime::new().unwrap();
+    let lib = &app.library;
+    let ws = lib.create_workspace("one", None).unwrap();
+    let second = lib.create_workspace("two", None).unwrap();
+    let folder = root.path().join("fixture");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("tool.yaml"),"id: chart\nname: Chart\nlanguage: python\ndescription: Synthetic chart\nentrypoint: runner.py\nversion: '1.0'\ndependencies: []\ninputs: []\noutputs: []\n").unwrap();
+    fs::write(folder.join("runner.py"), "# inert private fixture\n").unwrap();
+    let inspected = external::inspect(&folder).unwrap();
+    let original =
+        external::import(lib, "one", &folder, field(&inspected, "digest").unwrap()).unwrap();
+    let toggle = |v: &Value, enabled| {
+        external::set_enabled(
+            lib,
+            "one",
+            "python",
+            "chart",
+            external::Expected {
+                digest: field(v, "digest").unwrap(),
+                revision: field(v, "revision").unwrap(),
+            },
+            enabled,
+        )
+        .unwrap()
+    };
+    let mut screen = Screen::new(Some(ws.clone()));
+    screen.select(TOOLS, &app);
+    let show = |s: &mut Screen| s.submit_tool(&app, &rt, "show python chart").unwrap();
+    let check = |s: &mut Screen| s.submit_tool(&app, &rt, "python chart");
+    screen.submit_tool(&app, &rt, "list python").unwrap();
+    show(&mut screen);
+    assert!(screen.body.contains(field(&original, "revision").unwrap()));
+    let off = toggle(&original, false);
+    assert!(check(&mut screen).is_err() && screen.task.is_none());
+    assert!(screen.body.contains("已停用"));
+    show(&mut screen);
+    assert!(screen.body.contains("已停用") && !screen.body.contains("预检格式"));
+    screen.drafts[TOOLS] = "chart".into();
+    screen.switch_workspace(second);
+    assert!(screen.drafts[TOOLS].is_empty());
+    screen.submit_tool(&app, &rt, "list rust").unwrap();
+    let on = toggle(&off, true);
+    screen.switch_workspace(ws);
+    screen.select(TOOLS, &app);
+    assert!(screen.tool_filter == Filter::Python && screen.body.contains("已启用"));
+    assert_eq!(screen.drafts[TOOLS], "chart");
+    assert!(screen.submit(&app, &rt).is_err() && screen.task.is_none());
+    assert!(screen.body.contains("工具已更改"));
+    screen.drafts[TOOLS].clear();
+    show(&mut screen);
+    screen.drafts[TOOLS] = "chart".into();
+    screen.submit(&app, &rt).unwrap();
+    let end = Instant::now() + Duration::from_secs(5);
+    while !screen.task.as_ref().unwrap().handle.is_finished() {
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // The worker has finished but the user has not seen the result yet.
+    fs::write(folder.join("runner.py"), "# replacement fixture\n").unwrap();
+    let next = external::inspect(&folder).unwrap();
+    let replaced = external::replace(
+        lib,
+        "one",
+        "python",
+        "chart",
+        external::Expected {
+            digest: field(&on, "digest").unwrap(),
+            revision: field(&on, "revision").unwrap(),
+        },
+        &folder,
+        field(&next, "digest").unwrap(),
+    )
+    .unwrap();
+    screen.poll(&app);
+    assert!(screen.body.contains("工具已更改") && !screen.body.contains("校验通过"));
+    assert!(screen.catalog.pending.is_none());
+    screen.refresh_page(&app, false);
+    assert_eq!(screen.drafts[TOOLS], "chart");
+    assert!(screen.submit(&app, &rt).is_err() && screen.task.is_none());
+    screen.drafts[TOOLS].clear();
+    show(&mut screen);
+    assert!(screen.body.contains(field(&replaced, "revision").unwrap()));
+    assert!(!screen.body.contains("replacement fixture"));
+    check(&mut screen).unwrap();
+    while screen.task.is_some() {
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(5));
+        screen.poll(&app);
+    }
+    assert!(screen.body.contains("参数校验通过") && !screen.body.contains("approval"));
+    let events = lib
+        .transaction(Some("one"), false, |tx| {
+            Ok(tx.query_row(
+                "SELECT group_concat(event) FROM (SELECT event FROM external_tool_events ORDER BY seq)",
+                [],
+                |r| r.get::<_, String>(0),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(
+        events,
+        "imported,disabled,enabled,prepared,replaced,prepared"
+    );
 }

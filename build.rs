@@ -25,11 +25,9 @@ fn browser_target(out: &Path) -> Result<(PathBuf, Option<File>), Box<dyn Error>>
     env::var_os("CARGO_MANIFEST_DIR")
         .ok_or("missing workspace path")?
         .hash(&mut checkout);
-    let target = directory.join(format!(
-        "{}-{:016x}",
-        env!("CARGO_PKG_VERSION"),
-        checkout.finish()
-    ));
+    // Cargo already fingerprints package versions and toolchains. Keep the
+    // dependencies warm across patch releases in this same checkout.
+    let target = directory.join(format!("web-{:016x}", checkout.finish()));
     fs::create_dir_all(&target)?;
     // A second host build must not replace the module between the nested
     // Cargo exiting and wasm-bindgen reading it.

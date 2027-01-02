@@ -145,9 +145,25 @@ async fn round_trip(language: &str, runner: &str, script: &str) {
     assert!(!source.join("output.txt").exists());
     assert!(!source.join("input.tsv").exists());
 
-    assert!(remove(lib, "demo", language, "chart", "wrong").is_err());
+    let expected = Expected {
+        digest,
+        revision: plan["revision"].as_str().unwrap(),
+    };
+    assert!(
+        remove(
+            lib,
+            "demo",
+            language,
+            "chart",
+            Expected {
+                digest: "wrong",
+                ..expected
+            }
+        )
+        .is_err()
+    );
     assert_eq!(
-        remove(lib, "demo", language, "chart", digest).unwrap()["status"],
+        remove(lib, "demo", language, "chart", expected).unwrap()["status"],
         "removed"
     );
     assert_eq!(list(lib, "demo").unwrap()["tools"], json!([]));

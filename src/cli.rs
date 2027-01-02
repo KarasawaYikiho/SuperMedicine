@@ -261,6 +261,27 @@ enum Tools {
     Init,
     /// 默认列出已启用的 Rust 工具。可按语言查看已导入的脚本
     List(tools::List),
+    /// 查看已添加的 Rust 工具设置，包括已停用项
+    State {
+        id: Option<String>,
+    },
+    /// 修改当前工作区内置工具状态，两个开关都须明确指定
+    Configure {
+        id: String,
+        #[arg(long)]
+        expected_revision: String,
+        #[arg(long, action=clap::ArgAction::Set,required=true)]
+        enabled: bool,
+        #[arg(long, action=clap::ArgAction::Set,required=true)]
+        preview_only: bool,
+    },
+    /// 按时间倒序查看内置工具状态变更，不包含调用参数
+    History {
+        #[arg(long)]
+        id: Option<String>,
+        #[arg(long,default_value_t=50,value_parser=clap::value_parser!(u16).range(1..=512))]
+        limit: u16,
+    },
     Add {
         #[arg(required = true)]
         selections: Vec<String>,
@@ -846,6 +867,27 @@ pub fn run() -> Result<()> {
             let result = match cmd {
                 Tools::Init => native::initialize(&lib, &ws)?,
                 Tools::List(options) => options.list(&lib, &ws)?,
+                Tools::State { id: Some(id) } => native::state(&lib, &ws, "rust", &id)?,
+                Tools::State { id: None } => native::states(&lib, &ws)?,
+                Tools::History { id, limit } => {
+                    native::history(&lib, &ws, id.as_deref(), usize::from(limit))?
+                }
+                Tools::Configure {
+                    id,
+                    expected_revision,
+                    enabled,
+                    preview_only,
+                } => native::configure(
+                    &lib,
+                    &ws,
+                    "rust",
+                    &id,
+                    native::Configuration {
+                        expected_revision,
+                        enabled,
+                        preview_only,
+                    },
+                )?,
                 Tools::Add { selections } => native::enable(&lib, &ws, &selections)?,
                 Tools::Show { id } => native::show(&lib, &ws, "rust", &id)?,
                 Tools::Prepare { id } | Tools::Run { id, dry_run: true } => native::prepare(

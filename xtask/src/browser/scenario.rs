@@ -458,10 +458,7 @@ fn notes(page: &mut Page, downloads: &Path) -> Result<()> {
     page.click("[data-action=edit-experience]")?;
     page.fill("#exp-summary", "保留的修改")?;
     page.fill("#exp-ws-select", "second")?;
-    page.fill("#exp-ws-select", "demo")?;
-    page.value("#exp-summary", "保留的修改")?;
-    page.until("#exp-scope", "e?.disabled")?;
-    page.click("#btn-save-experience")?;
+    page.resume_note_and_save("demo", "保留的修改", "第一份记录")?;
     page.until("#experience-form", "e && !e.getClientRects().length")?;
     page.click("[data-action=view-experience]")?;
     page.text(".app-dialog", "保留的修改")?;

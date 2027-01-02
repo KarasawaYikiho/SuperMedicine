@@ -2,7 +2,7 @@ use super::{Result, UNKNOWN, Value, json};
 
 pub(super) struct Tool {
     pub id: &'static str,
-    name: &'static str,
+    pub(super) name: &'static str,
     category: &'static str,
     description: &'static str,
 }

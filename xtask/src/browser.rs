@@ -3,10 +3,12 @@
 mod cdp;
 mod conversations;
 mod diagnostics;
+mod external_tools;
 mod figures;
 mod fixture;
 mod lifecycle;
 mod logs;
+mod native_tools;
 mod navigation;
 mod permissions;
 mod providers;
@@ -235,6 +237,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
         outcome
             .and_then(|()| permissions::check(&mut page, &app, dir))
             .and_then(|()| lifecycle::editor(&mut page))
+            .and_then(|()| external_tools::check(&mut page, &app, dir))
             .and_then(|()| logs::check(&mut page, &app, dir))
             .and_then(|()| scenario::check(&mut page, &app, dir, &downloads, &model))
             .and_then(|()| providers::conflict(&mut page, &app, dir, &model))

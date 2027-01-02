@@ -1015,16 +1015,15 @@
     {
       "feature_id": "database_table:plugins",
       "category": "database_table",
-      "entrypoint": "workspace_tools | external_tools",
-      "expected_result": "Stores enabled native tool IDs and per-workspace snapshots of explicitly imported scripts.",
+      "entrypoint": "workspace_tools | workspace_tool_settings | workspace_tool_events | external_tools | external_tool_events",
+      "expected_result": "Stores the tool identity, version, typed workspace settings, activation state and dated changes. Imported script manifests and source are separate snapshots. Existing legacy plugin rows stay in the original database.",
       "rust": {
-        "status": "partial",
+        "status": "replacement",
         "evidence": [
           "schema",
           "tools",
           "external"
-        ],
-        "gap": "There is no general plugin installation and configuration table."
+        ]
       }
     },
     {
@@ -3574,10 +3573,140 @@
       }
     },
     {
+      "feature_id": "cli:tool state",
+      "category": "cli",
+      "entrypoint": "supermedicine tool state [id]",
+      "expected_result": "Lists installed Rust actions and their current revision and mode, including disabled actions. One ID also returns its catalog example.",
+      "rust": {
+        "status": "implemented",
+        "evidence": [
+          "cli",
+          "tools"
+        ]
+      }
+    },
+    {
+      "feature_id": "cli:tool configure",
+      "category": "cli",
+      "entrypoint": "supermedicine tool configure <id> --expected-revision <revision> --enabled <bool> --preview-only <bool>",
+      "expected_result": "Changes the two workspace switches together. A stale revision leaves both settings and history unchanged.",
+      "rust": {
+        "status": "implemented",
+        "evidence": [
+          "cli",
+          "tools"
+        ]
+      }
+    },
+    {
+      "feature_id": "cli:tool history",
+      "category": "cli",
+      "entrypoint": "supermedicine tool history [--id <id>] [--limit <count>]",
+      "expected_result": "Lists up to 512 recent workspace settings changes, newest first, without calculation inputs or results.",
+      "rust": {
+        "status": "implemented",
+        "evidence": [
+          "cli",
+          "tools"
+        ]
+      }
+    },
+    {
+      "feature_id": "cli:external enable",
+      "category": "cli",
+      "entrypoint": "supermedicine external enable <language> <id> --digest <digest> --revision <revision>",
+      "expected_result": "Enables the reviewed installation. A state change invalidates the previous approval, including after reactivation.",
+      "rust": {
+        "status": "implemented",
+        "evidence": [
+          "cli",
+          "external"
+        ]
+      }
+    },
+    {
+      "feature_id": "cli:external disable",
+      "category": "cli",
+      "entrypoint": "supermedicine external disable <language> <id> --digest <digest> --revision <revision>",
+      "expected_result": "Disables the reviewed installation. A state change invalidates the previous approval, including after reactivation.",
+      "rust": {
+        "status": "implemented",
+        "evidence": [
+          "cli",
+          "external"
+        ]
+      }
+    },
+    {
+      "feature_id": "cli:external replace",
+      "category": "cli",
+      "entrypoint": "supermedicine external replace <language> <id> <folder> --expected-digest <old> --revision <revision> --digest <new>",
+      "expected_result": "Atomically switches to the inspected replacement of the same tool and preserves its enabled state. A mismatch retains the old snapshot.",
+      "rust": {
+        "status": "implemented",
+        "evidence": [
+          "cli",
+          "external"
+        ]
+      }
+    },
+    {
+      "feature_id": "web:GET /api/v1/workspaces/{workspace_id}/tools/state",
+      "category": "web",
+      "entrypoint": "GET /api/v1/workspaces/{workspace_id}/tools/state",
+      "expected_result": "Includes disabled Rust actions alongside their current mode and revision.",
+      "rust": {
+        "status": "implemented",
+        "evidence": [
+          "web",
+          "tools"
+        ]
+      }
+    },
+    {
+      "feature_id": "web:GET /api/v1/workspaces/{workspace_id}/tools/rust/{tool_id}/state",
+      "category": "web",
+      "entrypoint": "GET /api/v1/workspaces/{workspace_id}/tools/rust/{tool_id}/state",
+      "expected_result": "Shows current mode, revision and catalog details for an installed Rust action even when disabled.",
+      "rust": {
+        "status": "implemented",
+        "evidence": [
+          "web",
+          "tools"
+        ]
+      }
+    },
+    {
+      "feature_id": "web:POST /api/v1/workspaces/{workspace_id}/tools/rust/{tool_id}/state",
+      "category": "web",
+      "entrypoint": "POST /api/v1/workspaces/{workspace_id}/tools/rust/{tool_id}/state",
+      "expected_result": "Changes enabled and preview-only flags for the reviewed workspace installation. Rejects stale revisions.",
+      "rust": {
+        "status": "implemented",
+        "evidence": [
+          "web",
+          "tools"
+        ]
+      }
+    },
+    {
+      "feature_id": "web:GET /api/v1/workspaces/{workspace_id}/tools/history",
+      "category": "web",
+      "entrypoint": "GET /api/v1/workspaces/{workspace_id}/tools/history",
+      "expected_result": "Shows the most recent workspace settings changes and supports a bounded limit and a tool ID filter.",
+      "rust": {
+        "status": "implemented",
+        "evidence": [
+          "web",
+          "tools"
+        ]
+      }
+    },
+    {
       "feature_id": "cli:external remove",
       "category": "cli",
-      "entrypoint": "supermedicine external remove <language> <id> --digest <digest>",
-      "expected_result": "Removes the matching workspace snapshot while retaining its source files.",
+      "entrypoint": "supermedicine external remove <language> <id> --digest <digest> --revision <revision>",
+      "expected_result": "Removes only the reviewed installation. Reimporting identical bytes invalidates the earlier revision. The original files are preserved.",
       "rust": {
         "status": "implemented",
         "evidence": [
@@ -4057,7 +4186,7 @@
       "feature_id": "web:POST /api/v1/workspaces/{workspace_id}/tools/{language}/{tool_id}/run",
       "category": "web",
       "entrypoint": "POST /api/v1/workspaces/{workspace_id}/tools/{language}/{tool_id}/run",
-      "expected_result": "Executes an enabled native action using validated input. Only the Rust catalog is accepted.",
+      "expected_result": "Executes a validated Rust action if it is enabled for calculation. Reviewed requests must match the installation revision.",
       "rust": {
         "status": "implemented",
         "evidence": [
@@ -4096,7 +4225,7 @@
       "feature_id": "web:POST /api/v1/workspaces/{workspace_id}/external-tools/{language}/{tool_id}/prepare",
       "category": "web",
       "entrypoint": "POST /api/v1/workspaces/{workspace_id}/external-tools/{language}/{tool_id}/prepare",
-      "expected_result": "Checks the submitted invocation without issuing a local execution approval or running user code.",
+      "expected_result": "Checks a nested request against the enabled snapshot's digest and revision without issuing a local execution approval or running user code.",
       "rust": {
         "status": "implemented",
         "evidence": [
@@ -5155,14 +5284,19 @@
         "files": [
           "src/tools.rs",
           "src/tools/catalog.rs",
+          "src/tools/lifecycle.rs",
+          "src/terminal/catalog/native.rs",
           "src/web/tools.rs",
+          "web-ui/src/tools/native.rs",
           "web-ui/src/tools/mod.rs"
         ],
-        "verify": "Validate catalog requests and preview their effects without executing analyses or echoing private measurements."
+        "verify": "Disable and re-enable a tool between preview and confirmation. Reject stale submissions, retain editable parameters and log settings changes without inputs. Confirm preview-only mode blocks calculation."
       },
       "external": {
         "files": [
           "src/external.rs",
+          "src/external/lifecycle.rs",
+          "shared/tool_state.rs",
           "src/external/process.rs",
           "src/cli/external.rs",
           "src/web/tools.rs",
@@ -5173,7 +5307,7 @@
           "src/external/discovery.rs",
           "src/cli/tools.rs"
         ],
-        "verify": "Scan and inspect a tool, change its script or workspace, and reject the stale approval. Check missing and unusable packages separately."
+        "verify": "Scan and inspect a tool, replace its snapshot or change its activation, and reject stale approvals and preflight responses. Check missing and unusable packages separately."
       },
       "statistics": {
         "files": [

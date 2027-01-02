@@ -1,7 +1,77 @@
 use super::{Tool, report};
 use crate::{api, dialog::Dialog, dom::*};
 use serde_json::{Value, json};
+use std::{cell::RefCell, collections::BTreeMap};
 use web_sys::HtmlTextAreaElement;
+
+// Ephemeral, scoped to the current workspace generation. Do not persist
+// pasted research data in browser storage or send it to a new installation.
+#[derive(Clone)]
+struct Draft {
+    revision: String,
+    text: String,
+    table: String,
+    format: String,
+}
+type Key = (String, String, String);
+fn key(tool: &Tool) -> Key {
+    (
+        tool.project.instance_id.clone(),
+        tool.lang.clone(),
+        tool.id.clone(),
+    )
+}
+thread_local! {
+    static DRAFTS: RefCell<BTreeMap<Key, Draft>> = const { RefCell::new(BTreeMap::new()) };
+}
+
+pub(super) fn clear_drafts() {
+    DRAFTS.with_borrow_mut(|all| all.clear());
+}
+
+impl Draft {
+    fn show(&self, dialog: &Dialog) {
+        dialog.line("草稿原修订号", &self.revision);
+        for (name, value) in [
+            ("原参数（JSON）", &self.text),
+            ("原输入表格", &self.table),
+            ("原输出格式", &self.format),
+        ] {
+            if !value.is_empty() {
+                dialog.field(name, value, 3).set_read_only(true);
+            }
+        }
+    }
+}
+
+pub(super) fn show_saved(tool: &Tool, dialog: &Dialog) {
+    DRAFTS.with_borrow(|all| {
+        if let Some(draft) = all.get(&key(tool)) {
+            dialog.line(
+                "草稿已保留",
+                "重新选择工具后，可核对并载入原输入。切换工作区或重载窗口会清除草稿。",
+            );
+            draft.show(dialog);
+        }
+    });
+}
+
+async fn recover(tool: &Tool, meta: &Value) -> Option<Draft> {
+    let draft = DRAFTS.with_borrow(|all| all.get(&key(tool)).cloned())?;
+    let dialog = Dialog::new("核对上次的工具草稿");
+    dialog.line("当前修订号", tool.revision());
+    if tool.native() {
+        dialog.line("用途", field(meta, "description"));
+    } else {
+        dialog.line("当前工具清单", &options(meta));
+    }
+    draft.show(&dialog);
+    dialog.line(
+        "恢复方式",
+        "载入后请自行核对参数并重新预检。取消则使用当前工具的初始参数，草稿仍保留。",
+    );
+    dialog.show("载入草稿", false).await.then_some(draft)
+}
 
 pub(super) fn guide(id: &str) -> &'static str {
     if id.starts_with("data.") {
@@ -13,7 +83,7 @@ pub(super) fn guide(id: &str) -> &'static str {
     } else if id.starts_with("standard.") {
         "请提供真实书目信息或待检查的文本。工具只检查所提供的内容，引用与原文是否相符仍需人工核对。"
     } else {
-        "各数组元素需要是数值。请核对分组、样本独立性与缺失值处理方式。示例仅用于演示。"
+        "各数组元素需要是数值。请核对分组、样本独立性与缺失值处理方式。"
     }
 }
 
@@ -132,12 +202,14 @@ fn extra(
             .flatten()
             .any(|p| p["name"] == name)
     };
-    let input = has("inputs", "input").then(|| {
+    // A manifest change may remove a field. Keep restored values visible
+    // so that an old table or format can never be sent from a hidden field.
+    let input = (has("inputs", "input") || !table.is_empty()).then(|| {
         let field = dlg.field("输入表格（CSV 或 TSV 文本）", table, 5);
         field.set_placeholder("直接粘贴表格，请勿填写本地路径。");
         field
     });
-    let output = has("outputs", "output").then(|| {
+    let output = (has("outputs", "output") || !format.is_empty()).then(|| {
         let field = dlg.field("输出格式（按清单填写扩展名）", format, 1);
         field.set_placeholder("例如 json、txt 或 png，可选项可留空");
         field
@@ -157,6 +229,12 @@ async fn preflight_report(name: &str, result: &Value) {
         _ => "尚未检查依赖是否可用",
     };
     dialog.line("依赖状态", status);
+    dialog.line("预检修订号", field(result, "revision"));
+    dialog.line(
+        "有效范围",
+        "结果只对应本次预检的修订。工具替换或停用后，请刷新清单并重新预检。",
+    );
+    dialog.line("内容摘要（SHA-256）", field(result, "digest"));
     dialog.line("缺少的运行环境", field(result, "missing_runtime"));
     dialog.line("清单声明的依赖", &strings(result, "dependencies"));
     dialog.line("传入参数", &strings(result, "arguments"));
@@ -175,6 +253,11 @@ pub(super) async fn prepare(tool: &Tool, meta: &Value) -> Ui {
     let mut text = pretty(&example);
     let mut table = String::new();
     let mut format = String::new();
+    if let Some(draft) = recover(tool, meta).await {
+        text = draft.text;
+        table = draft.table;
+        format = draft.format;
+    }
     let mut error = String::new();
     let endpoint = format!("{}/prepare", tool.route);
     while tool.current() {
@@ -183,6 +266,8 @@ pub(super) async fn prepare(tool: &Tool, meta: &Value) -> Ui {
         if native {
             editor.line("填写方法", guide(&tool.id));
         } else {
+            let state = tool.external().ok_or("请重新选择工具。")?;
+            editor.line("当前修订号", &state.revision);
             editor.line("仅检查参数","仅按已导入的工具清单校验。请填写标量参数，输入表格和输出格式请在下方单独填写。不支持路径、脚本或命令。");
             editor.line("工具清单", &options(meta));
         }
@@ -228,9 +313,36 @@ pub(super) async fn prepare(tool: &Tool, meta: &Value) -> Ui {
                 continue;
             }
         };
-        let req = request(native, &params, &table, &format);
+        let mut req = request(native, &params, &table, &format);
+        if native {
+            req["expected_revision"] = json!(tool.revision());
+        } else {
+            let state = tool.external().ok_or("请重新选择工具。")?;
+            req = json!({"digest":state.digest,"revision":state.revision,"request":req});
+        }
+        DRAFTS.with_borrow_mut(|all| {
+            all.insert(
+                key(tool),
+                Draft {
+                    revision: tool.revision().to_owned(),
+                    text: text.clone(),
+                    table: table.clone(),
+                    format: format.clone(),
+                },
+            );
+        });
+        // The local CLI can replace an installation while this dialog is
+        // open. Never resubmit the previous edit to a changed snapshot.
+        if tool.latest().await?.is_none() {
+            return Ok(());
+        }
         let response = tool.project.request("POST", &endpoint, Some(&req)).await;
         if !tool.current() {
+            return Ok(());
+        }
+        // Also guard a late reply, including parameter errors from the
+        // replacement. Only an unchanged preflight may reopen the editor.
+        if tool.latest().await?.is_none() {
             return Ok(());
         }
         let preview = match response {
@@ -240,19 +352,41 @@ pub(super) async fn prepare(tool: &Tool, meta: &Value) -> Ui {
                 continue;
             }
         };
+        if !native
+            && !tool
+                .external()
+                .is_some_and(|s| s.matches_plan(&preview, &tool.project.id, &tool.lang, &tool.id))
+        {
+            tool.changed().await;
+            return Ok(());
+        }
         if !valid(&preview, &tool.id, &tool.lang, example == json!({})) {
             error = "预检结果与输入不符。请核对示例并填写待计算的数据。".into();
             continue;
         }
         if !native {
+            DRAFTS.with_borrow_mut(|all| all.remove(&key(tool)));
             preflight_report(name, &preview).await;
             return Ok(());
         }
+        if preview["revision"] != tool.revision() || !preview["preview_only"].is_boolean() {
+            super::refresh();
+            return Err("工具设置已更新，请重新选择工具。".into());
+        }
         let review = Dialog::new(&format!("{name} · 参数检查通过"));
         review.line("工作区", &tool.project.display_name);
+        if preview["preview_only"] == true {
+            DRAFTS.with_borrow_mut(|all| all.remove(&key(tool)));
+            review.line("仅预检", "如需计算，请先在「详情与设置」中更改工作区模式。");
+            review
+                .field("检查过的参数", &pretty(&params), 7)
+                .set_read_only(true);
+            review.show("", false).await;
+            return Ok(());
+        }
         review.line(
             "计算方式",
-            "本机 Rust 内置工具。请确认使用的数据、列顺序和所选方法。",
+            "Rust 内置工具。请确认使用的数据、列顺序和所选方法。",
         );
         if params == example && example != json!({}) {
             review.line(
@@ -268,18 +402,23 @@ pub(super) async fn prepare(tool: &Tool, meta: &Value) -> Ui {
             error.clear();
             continue;
         }
-        if !tool.current() {
+        if !tool.current() || tool.latest().await?.is_none() {
             return Ok(());
         }
+        let reviewed = json!({"expected_revision":tool.revision(), "parameters":params});
         let result = tool
             .project
-            .request("POST", &format!("{}/run", tool.route), Some(&params))
+            .request("POST", &format!("{}/run", tool.route), Some(&reviewed))
             .await;
-        if !tool.current() {
+        if !tool.current() || tool.latest().await?.is_none() {
             return Ok(());
         }
         match result {
-            Ok(data) => return report::present(tool, name, &data).await,
+            Ok(data) if data["revision"] == tool.revision() => {
+                DRAFTS.with_borrow_mut(|all| all.remove(&key(tool)));
+                return report::present(tool, name, &data).await;
+            }
+            Ok(_) => return Err("工具修订号已更改，请重新预检。".into()),
             Err(e) => error = api::reason(&e),
         }
     }

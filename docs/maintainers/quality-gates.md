@@ -22,7 +22,7 @@ cargo deny --workspace --all-features --locked check advisories sources
 
 Windows x64 可直接运行 `cargo run --locked -p supermedicine-xtask -- plot-check`。先将工作流指定的 Python 和 R 放入 PATH。此命令并行准备 Python 虚拟环境与 R 副本，检查缺包提示后并行下载固定版本的 Python 二进制包和指定日期的 R 仓库快照。两侧使用独立的缓存和临时目录。依赖检查全部通过后依次验证正常绘图和依赖损坏。
 
-CI 的各平台测试在任务临时目录设置 `SM_WASM_BUILD_DIR`。同一源码路径、同一版本的不同原生配置会复用浏览器目标目录，每次仍通过 Cargo 核验锁文件和源文件变化。生成的绑定写入各配置自己的 `OUT_DIR`。默认本地构建保持完全隔离。
+CI 的各平台测试在任务临时目录设置 `SM_WASM_BUILD_DIR`。同一源码路径的不同原生配置和补丁版本会复用浏览器目标目录。Cargo 逐次核对工具链、锁文件、版本和源文件变化。生成的绑定写入各配置自己的 `OUT_DIR`。默认本地构建保持隔离。
 
 ## 无头浏览器
 

@@ -89,9 +89,21 @@ $request = @{
 
 ## 更新和移除
 
-导入会保存清单和脚本的快照。修改原目录不会更新工作区副本。用 `external show` 核对旧摘要后移除快照，再按上文检查并导入新版本。移除保留磁盘上的脚本和保存的结果。
+工作区保存清单和脚本的快照。修改原目录后，先查看当前快照，再检查新目录。核对工具编号、版本和内容摘要后，执行替换。
 
 ```powershell
 $old = supermedicine -w demo external show $lang $id | ConvertFrom-Json
-supermedicine -w demo external remove $lang $id --digest $old.digest
+$new = supermedicine external inspect $dir | ConvertFrom-Json
+$old.manifest
+$new.manifest
+supermedicine -w demo external replace $lang $id $dir --expected-digest $old.digest --revision $old.revision --digest $new.digest
 ```
+
+替换保持原来的启停状态。更换失败时旧快照仍然可用。停用、启用和移除也要同时核对摘要和修订号。
+
+```powershell
+$tool = supermedicine -w demo external show $lang $id | ConvertFrom-Json
+supermedicine -w demo external disable $lang $id --digest $tool.digest --revision $tool.revision
+```
+
+重新读取当前快照后，将 `disable` 换成 `enable` 可启用，换成 `remove` 可移除。移除会保留原目录和已保存的结果。已启动的任务继续使用原快照。工具内容或启停状态发生变化后，原确认值失效，请重新预检。

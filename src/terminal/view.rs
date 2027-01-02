@@ -298,9 +298,7 @@ pub(super) fn render(frame: &mut Frame, state: &mut Screen) {
             _ if let Some(form) = &state.provider => form.hint(),
             Focus::Consent if state.page == 1 => "确认永久删除 · 手动输入完整 ID",
             Focus::Consent if state.page == super::SETTINGS => "确认调整日志上限",
-            Focus::Consent if state.page == super::TOOLS => {
-                "确认本机导入 · 手动输入 YES · Esc 取消"
-            }
+            Focus::Consent if let Some(review) = &state.tool_review => review.hint(),
             Focus::Consent if state.removal.is_some() => "确认移除 · 手动输入 YES",
             Focus::Consent if state.archive_save.is_some() => "确认本地存档 · 手动输入 YES",
             Focus::Consent => "确认远程发送",

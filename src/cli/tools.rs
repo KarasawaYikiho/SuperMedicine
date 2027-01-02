@@ -101,6 +101,27 @@ mod tests {
     }
 
     #[test]
+    fn native_configuration_requires_both_switches_and_a_revision() {
+        let base = ["sm", "tool", "configure", "stats.descriptive"];
+        let args = [
+            "--expected-revision",
+            "rev",
+            "--enabled",
+            "true",
+            "--preview-only",
+            "false",
+        ];
+        assert!(Cli::try_parse_from(base.into_iter().chain(args)).is_ok());
+        for i in [0, 2, 4] {
+            let mut missing = args.to_vec();
+            missing.drain(i..i + 2);
+            assert!(Cli::try_parse_from(base.into_iter().chain(missing)).is_err());
+        }
+        assert!(Cli::try_parse_from(["sm", "tool", "history", "--limit", "513"]).is_err());
+        assert!(matches!(command(&["state"]), Tools::State { id: None }));
+    }
+
+    #[test]
     fn scans_keep_the_native_default_and_only_search_a_selected_folder() {
         let run = |args: &[&str]| {
             let Tools::Scan(opts) = command(args) else {
