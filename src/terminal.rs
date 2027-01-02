@@ -6,6 +6,7 @@ mod diagnostics;
 mod logs;
 mod papers;
 mod providers;
+mod reader;
 mod restore;
 mod studies;
 mod theme;
@@ -18,7 +19,7 @@ use crate::{
     app::{App, Error, Result},
     artifacts,
     journal::NoteEdit,
-    library::{Library, Workspace},
+    library::{Library, ReaderTarget, Workspace},
     research::AskOptions,
 };
 use crossterm::{
@@ -109,7 +110,9 @@ const HELP: &str = concat!(
     "opacity 0 使用终端背景，1–100 设置混色强度。reset 恢复默认。\n",
     "问答中可直接输入 /theme light、/theme dark 或 /theme system。\n\n",
     "工作区与工具\n+ID 名称 新建，导航时按 Delete 并输入完整 ID 删除工作区。\n",
-    "论文库输入文件路径导入，或输入 #编号 页码 查看。\n",
+    "论文库输入文件路径导入，或输入 #编号 [页码] 阅读。检索原文后输入 #编号 打开命中。\n",
+    "阅读时 ←/→ 翻页，↑↓ 或 PageUp/PageDown 滚动，Esc 返回原位置。\n",
+    "B 添加或删除本页书签，M 查看整页书签，↑↓ 选择后按 Enter 跳转。\n",
     "search:关键词 检索 PubMed，search:crossref:关键词 检索 Crossref。\n",
     "输入 pubmed:编号 或 crossref:DOI 导入，在线操作须输入 YES 确认。\n",
     "设置与权限页可调整日志上限，multi:on 或 multi:off 切换协作。\n",
@@ -125,8 +128,8 @@ const HELP: &str = concat!(
 const HINTS: [&str; PAGES.len()] = [
     "Enter 刷新概览",
     "工作区 ID 或 +ID 名称",
-    "文件路径、#编号 页码 或 search:关键词",
-    "检索词",
+    "文件路径、#编号 [页码] 或 search:关键词",
+    "检索词 · #编号 打开原文",
     "输入问题 · F3 对话 · /archives 存档",
     "标题 | 笔记内容",
     "Enter 刷新最近记录",
@@ -202,7 +205,8 @@ struct Screen {
     removal: Option<Removal>,
     archive_save: Option<chat::Save>,
     transcript: Transcript,
-    paper_ids: Vec<String>,
+    reader_targets: Vec<ReaderTarget>,
+    reader: Option<reader::Reader>,
     template_ids: Vec<String>,
     previous_page: usize,
     query: String,
@@ -245,7 +249,8 @@ impl Screen {
             removal: None,
             archive_save: None,
             transcript: Transcript::default(),
-            paper_ids: Vec::new(),
+            reader_targets: Vec::new(),
+            reader: None,
             template_ids: Vec::new(),
             previous_page: 0,
             query: String::new(),
@@ -394,6 +399,12 @@ impl Screen {
         };
     }
     fn cancel(&mut self) {
+        // The next list may assign the same number to another source.
+        if matches!(self.page, 2 | 3) && self.reader_request() {
+            self.drafts[self.page].clear();
+        }
+        self.reader = None;
+        self.reader_targets.clear();
         self.catalog.pending = None;
         self.provider = None;
         self.tool_review = None;
@@ -429,7 +440,6 @@ impl Screen {
         self.cancel();
         self.transcript = Transcript::default();
         self.drafts[1].clear();
-        self.paper_ids.clear();
         self.template_ids.clear();
         if let Some(previous) = self.ws.take() {
             if self.drafts[4].is_empty()
@@ -552,7 +562,7 @@ impl Screen {
                 match self.page {
                     STUDIES => return studies::dispatch(&scoped, &w.id, "list"),
                     2 => {
-                        self.paper_ids.clear();
+                        self.reader_targets.clear();
                         for (i, p) in scoped.papers(&w.id)?.into_iter().enumerate() {
                             lines.push(format!(
                                 "#{}   {}   ·   {} 页   {}",
@@ -565,10 +575,13 @@ impl Screen {
                                     _ => "未索引",
                                 }
                             ));
-                            self.paper_ids.push(p.id);
+                            self.reader_targets.push(p.into());
                         }
                     }
-                    3 => lines.push(format!("当前工作区共 {} 篇文献。", w.paper_count)),
+                    3 => {
+                        self.reader_targets.clear();
+                        lines.push(format!("当前工作区共 {} 篇文献。", w.paper_count));
+                    }
                     4 => return Ok(self.chat_body()),
                     5 => {
                         for n in scoped.notes(&w.id, true)? {
@@ -734,6 +747,13 @@ impl Screen {
                 return;
             }
         };
+        if let Ok(Completion::Search { targets, .. }) = &result
+            && let Err(error) = lib.check_reader_targets(&ws.id, targets)
+        {
+            self.body.clear();
+            self.failure(error.into());
+            return;
+        }
         let result = result.and_then(|value| {
             if let Some(check) = check {
                 check.verify(&lib, &ws.id)?;
@@ -744,6 +764,10 @@ impl Screen {
             Ok(completed) => {
                 self.body = match completed {
                     Completion::Page(body) => body,
+                    Completion::Search { body, targets } => {
+                        self.reader_targets = targets;
+                        body
+                    }
                     Completion::Chat { context, turn } => self.commit_chat(context, turn, steps),
                 };
                 self.scroll = 0;
@@ -767,6 +791,13 @@ impl Screen {
         self.quit_after_import = false;
         if error.code() == "workspace_changed" {
             self.retire_workspace();
+        } else if matches!(self.page, 2 | 3)
+            && matches!(
+                error.code(),
+                "paper_changed" | "paper_not_found" | "library_integrity"
+            )
+        {
+            self.discard_reader();
         }
         self.notice = error.to_string();
     }
@@ -778,7 +809,6 @@ impl Screen {
         }
         self.body.clear();
         self.transcript = Transcript::default();
-        self.paper_ids.clear();
         self.template_ids.clear();
         for i in SCOPED_INPUTS {
             self.drafts[i].clear();
@@ -851,6 +881,9 @@ impl Screen {
             self.select(page, app);
             return Ok(());
         }
+        if self.focus == Focus::Editor && matches!(self.page, 2 | 3) && self.reader_request() {
+            return self.open_reader(app);
+        }
         self.scroll = 0;
         if self.provider.is_some() {
             return self.submit_provider(app);
@@ -902,54 +935,13 @@ impl Screen {
                 let lib = app.library.for_workspace(&w.id, &w.instance_id);
                 let id = w.id;
                 match self.page {
-                    2 if value.starts_with('#') => {
-                        let (index, page) = value[1..]
-                            .split_once(' ')
-                            .ok_or(Error::Invalid("请输入 #编号 页码。"))?;
-                        let pos = index
-                            .parse::<usize>()
-                            .ok()
-                            .and_then(|i| i.checked_sub(1))
-                            .ok_or(Error::Missing)?;
-                        let paper_id = self
-                            .paper_ids
-                            .get(pos)
-                            .ok_or(Error::Invalid("编号不可用，请先刷新文献列表。"))?;
-                        let p = lib.paper(&id, paper_id)?;
-                        let text = lib.page(
-                            &id,
-                            &p.id,
-                            page.trim()
-                                .parse()
-                                .map_err(|_| Error::Invalid("页码应为正整数。"))?,
-                        )?;
-                        self.body = format!("{}   第 {} 页\n\n{}", p.title, page, text);
+                    2 => {
+                        self.submit_paper(app, rt, lib, id, value)?;
+                        self.reader_targets.clear();
+                        return Ok(());
                     }
-                    2 => return self.submit_paper(app, rt, lib, id, value),
                     3 => {
-                        let worker = app.clone();
-                        self.start(rt, async move {
-                            let hits = worker
-                                .blocking(move || Ok(lib.search(&id, &value, 12)?))
-                                .await?;
-                            if hits.is_empty() {
-                                return Ok("未找到匹配证据，请尝试缩短检索词。".into());
-                            }
-                            Ok(hits
-                                .iter()
-                                .enumerate()
-                                .map(|(i, s)| {
-                                    format!(
-                                        "[{}] {}   ·   第 {} 页\n{}",
-                                        i + 1,
-                                        s.title,
-                                        s.page,
-                                        s.text
-                                    )
-                                })
-                                .collect::<Vec<_>>()
-                                .join("\n\n"))
-                        });
+                        self.search_reader(app, rt, lib, id, value);
                         return Ok(());
                     }
                     4 => {
@@ -1059,6 +1051,13 @@ impl Screen {
                 self.notice = "导入完成后退出，按 Esc 留在终端。".into();
             }
             Key::Char('c') if ctrl => return Ok(true),
+            _ if self.reader.is_some()
+                && nav
+                && !matches!(k.code, Key::F(1) | Key::Char('?' | 'q'))
+                && !(ctrl && matches!(k.code, Key::Char('k' | 't'))) =>
+            {
+                self.reader_key(k, app)?
+            }
             Key::Esc if self.picking_model() => self.close_models(),
             Key::Esc if nav && self.page == DIAGNOSTICS && self.diagnostic_details => {
                 self.diagnostic_details = false;
@@ -1275,6 +1274,22 @@ impl Screen {
                 return self.key(KeyEvent::new(Key::F(2), Mod::NONE), app, rt);
             }
             Event::Mouse(m) if self.focus != Focus::Palette => match m.kind {
+                MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+                    if self.body_area.contains((m.column, m.row).into())
+                        && self.reader.as_ref().is_some_and(|r| {
+                            r.menu_open()
+                                || (m.kind == MouseEventKind::ScrollUp && self.scroll == 0)
+                                || (m.kind == MouseEventKind::ScrollDown
+                                    && self.scroll == self.max_scroll)
+                        }) =>
+                {
+                    let key = if m.kind == MouseEventKind::ScrollUp {
+                        Key::Up
+                    } else {
+                        Key::Down
+                    };
+                    self.reader_key(KeyEvent::new(key, Mod::NONE), app)?;
+                }
                 MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
                     if self.body_area.contains((m.column, m.row).into()) =>
                 {

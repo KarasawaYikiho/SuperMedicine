@@ -72,7 +72,31 @@ fn focused(page: &mut Page, slot: usize) -> Result<()> {
     )
 }
 
+fn resize_focus(page: &mut Page) -> Result<()> {
+    let focused = "e === document.activeElement && e.getClientRects().length";
+    let selected = "e.getAttribute('aria-pressed') === 'true'";
+    page.value("#reader-question", "")?;
+    page.fill("#reader-question", "单栏保留草稿")?;
+    page.mobile_viewport(Some((360, 650)))?;
+    page.until("#reader-chat-tab", selected)?;
+    page.until("#reader-question", focused)?;
+    page.value("#reader-question", "单栏保留草稿")?;
+    page.focus("#reader-chat-tab")?;
+    page.mobile_viewport(None)?;
+    page.until("#reader-question", focused)?;
+    page.fill("#reader-question", "")?;
+    page.focus("#reader-scroll")?;
+    page.mobile_viewport(Some((360, 650)))?;
+    page.until("#reader-read-tab", selected)?;
+    page.until("#reader-scroll", focused)?;
+    page.mobile_viewport(None)?;
+    page.focus("#reader-grip")?;
+    page.mobile_viewport(Some((360, 650)))?;
+    page.until("#reader-scroll", focused)
+}
+
 pub(super) fn check(page: &mut Page) -> Result<()> {
+    resize_focus(page)?;
     page.mobile_viewport(Some((320, 568)))?;
     page.click("#reader-search")?;
     let phrases = ["quartzprobe", "Verified", "report", "issued", "May"];
@@ -124,8 +148,19 @@ pub(super) fn check(page: &mut Page) -> Result<()> {
     page.value("#reader-query", "May")?;
     page.text("#reader-count", "1/1")?;
     page.click("#reader-find-close")?;
+    page.mobile_viewport(Some((320, 410)))?;
+    page.key("Escape", 0)?;
+    page.until(
+        ".reader-link",
+        "e === document.activeElement && (() => {
+            const r = e.getBoundingClientRect();
+            return e.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+        })()",
+    )?;
     page.mobile_viewport(None)?;
     page.until("html", "innerWidth > 900")?;
+    page.key("Enter", 0)?;
+    page.text("#reader-text", "quartzprobe")?;
     println!("[INFO]BROWSER_SCENARIO_PASSED: reader rotation, bookmark focus and search resume");
     Ok(())
 }

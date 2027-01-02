@@ -50,14 +50,25 @@ pub(super) struct EditorRows {
 
 impl EditorRows {
     pub(super) fn new(text: &str, cursor: usize, width: u16) -> Self {
+        let ranges = Self::wrap(text, width, Some(cursor));
+        let row = ranges
+            .partition_point(|r| r.start <= cursor)
+            .saturating_sub(1);
+        let col = text[ranges[row].start..cursor].width() as u16;
+        Self { ranges, row, col }
+    }
+
+    // A read-only line that fills the last cell needs no extra caret row.
+    fn wrap(text: &str, width: u16, cursor: Option<usize>) -> Vec<Range<usize>> {
         let mut ranges = Vec::new();
         let mut end = 0;
+        let width = usize::from(width);
         for line in text.split('\n') {
             let mut start = end;
             let mut cols = 0;
             let span = Span::raw(line);
             for cluster in span.styled_graphemes(Style::default()) {
-                let size = cluster.symbol.width() as u16;
+                let size = cluster.symbol.width();
                 if cols > 0 && cols + size > width {
                     ranges.push(start..end);
                     start = end;
@@ -67,16 +78,12 @@ impl EditorRows {
                 cols += size;
             }
             ranges.push(start..end);
-            if cols == width && cursor == end {
+            if cols == width && cursor == Some(end) {
                 ranges.push(end..end);
             }
             end += 1;
         }
-        let row = ranges
-            .partition_point(|r| r.start <= cursor)
-            .saturating_sub(1);
-        let col = text[ranges[row].start..cursor].width() as u16;
-        Self { ranges, row, col }
+        ranges
     }
 
     fn first(&self, height: u16) -> usize {
@@ -124,6 +131,81 @@ impl EditorRows {
         };
         self.offset(text, target, self.col)
     }
+}
+
+// Keep table columns and legacy line endings separate without ever passing
+// terminal control sequences through to the renderer.
+fn paper_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\r' if chars.peek() == Some(&'\n') => {}
+            '\r' | '\n' | '\u{2028}' | '\u{2029}' => out.push('\n'),
+            '\t' => out.push(' '),
+            _ if printable(c) => out.push(c),
+            _ => {}
+        }
+    }
+    out
+}
+
+// Keep the same source character in view when the sidebar or terminal changes
+// width. Both offsets refer to sanitized UTF-8, never to the terminal's cells.
+pub(super) fn paper_scroll(text: &str, from: u16, to: u16, scroll: u16) -> u16 {
+    if from == to || from == 0 || to == 0 || matches!(scroll, 0 | u16::MAX) {
+        return scroll;
+    }
+    let text = paper_text(text);
+    let Some(at) = EditorRows::wrap(&text, from, None)
+        .get(usize::from(scroll))
+        .map(|row| row.start)
+    else {
+        return scroll;
+    };
+    EditorRows::wrap(&text, to, None)
+        .partition_point(|row| row.start <= at)
+        .saturating_sub(1)
+        .min(usize::from(u16::MAX)) as u16
+}
+
+fn draw_paper(frame: &mut Frame, state: &mut Screen, mut area: Rect, previous: Rect) {
+    let colors = state.theme.palette();
+    if let Some(reader) = &state.reader
+        && reader.menu_open()
+    {
+        // The selected row must remain visible after a resize or a palette overlay.
+        state.body = reader.render(area.height);
+        state.scroll = 0;
+        state.max_scroll = 0;
+        frame.render_widget(Paragraph::new(state.body.as_str()).fg(colors.ink), area);
+        return;
+    }
+    let text = paper_text(&state.body);
+    let content = if state.reader.is_some()
+        && let Some((heading, content)) = text.split_once("\n\n")
+    {
+        let [bar, body] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
+        frame.render_widget(Paragraph::new(heading).fg(colors.accent).bold(), bar);
+        area = body;
+        content
+    } else {
+        text.as_str()
+    };
+    state.scroll = paper_scroll(content, previous.width, area.width, state.scroll);
+    let rows = EditorRows::wrap(content, area.width, None);
+    state.max_scroll = rows
+        .len()
+        .saturating_sub(usize::from(area.height))
+        .min(usize::from(u16::MAX)) as u16;
+    state.scroll = state.scroll.min(state.max_scroll);
+    let lines = rows
+        .into_iter()
+        .skip(usize::from(state.scroll))
+        .take(usize::from(area.height))
+        .map(|range| Line::raw(&content[range]))
+        .collect::<Vec<_>>();
+    frame.render_widget(Paragraph::new(lines).fg(colors.ink), area);
 }
 
 fn visible(text: &str, at: usize, width: u16) -> (&str, u16) {
@@ -189,7 +271,7 @@ pub(super) fn render(frame: &mut Frame, state: &mut Screen) {
         return;
     }
     let chat = state.page == 4 && state.ws.is_some();
-    let show_editor = state.editable() || state.focus != Focus::Nav;
+    let show_editor = state.focus != Focus::Nav || (state.reader.is_none() && state.editable());
     state.editor_width = area.width.saturating_sub(2);
     let rows = (chat && matches!(state.focus, Focus::Nav | Focus::Editor)).then(|| {
         EditorRows::new(
@@ -253,7 +335,12 @@ pub(super) fn render(frame: &mut Frame, state: &mut Screen) {
             Rect::new(top.x, top.y + 1, top.width, 1),
         );
     }
-    let mut title = Line::from(format!("  {}  ", PAGES[state.page]));
+    let heading = if state.reader.is_some() {
+        "阅读原文"
+    } else {
+        PAGES[state.page]
+    };
+    let mut title = Line::from(format!("  {heading}  "));
     state.stage_area = Rect::default();
     if let Some(label) = state.stage_title() {
         let left = doc.x + 1 + title.width() as u16;
@@ -265,11 +352,16 @@ pub(super) fn render(frame: &mut Frame, state: &mut Screen) {
         .title(title)
         .border_style(Style::default().fg(colors.muted));
     let inner = block.inner(doc);
+    let previous = state.body_area;
     state.body_area = inner;
     frame.render_widget(block, doc);
     if state.draw_models(frame, inner) {
         state.max_scroll = 0;
         state.scroll = 0;
+    } else if state.reader.is_some()
+        || (matches!(state.page, 2 | 3) && !state.reader_targets.is_empty())
+    {
+        draw_paper(frame, state, inner, previous);
     } else {
         let mut text = clean(state.visible_body());
         if let Some(steps) = state.active_steps() {
@@ -350,7 +442,11 @@ pub(super) fn render(frame: &mut Frame, state: &mut Screen) {
         }
     }
     let message = if state.notice.is_empty() {
-        if state.revealing() {
+        if let Some(reader) = &state.reader
+            && state.focus == Focus::Nav
+        {
+            reader.hint()
+        } else if state.revealing() {
             " 引用已校验，仍需人工复核   空格显示全文"
         } else if state.picking_model() && state.focus == Focus::Editor {
             " ↑↓ 选择  Enter 核对  Esc 返回"
@@ -424,6 +520,10 @@ pub(super) fn render(frame: &mut Frame, state: &mut Screen) {
 
 #[test]
 fn unicode_cursor_and_clipping() {
+    assert_eq!(
+        paper_text("甲\t乙\r\n丙\r丁\u{2028}戊\u{1b}\u{202e}"),
+        "甲 乙\n丙\n丁\n戊"
+    );
     let s = "a字🙂b";
     let (part, pos) = visible(s, s.len(), 4);
     assert_eq!(part, "🙂b");

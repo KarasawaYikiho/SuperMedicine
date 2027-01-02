@@ -87,7 +87,51 @@ fn paper(page: &mut Page, dir: &Path, name: &str, data: &[u8], count: usize) -> 
     page.text("#paper-import-status", "已导入")
 }
 
-fn reader(page: &mut Page, dir: &Path, downloads: &Path) -> Result<()> {
+fn reimport_evidence(page: &mut Page, app: &Path, dir: &Path, downloads: &Path) -> Result<()> {
+    page.click("#evidence-results [data-hit]")?;
+    page.click("#collection-save")?;
+    page.fill(".app-dialog[open] textarea", "markers")?;
+    page.click(".app-dialog[open] .btn-primary")?;
+    page.text("#collection-list", "markers")?;
+    let export = || {
+        super::cli(
+            app,
+            dir,
+            "collection",
+            &["--workspace", "demo", "export", "markers"],
+        )
+    };
+    let original = export()?;
+    if original["segments"] != 1
+        || original["data"][0]["text"] != "quartzprobe. Verified report issued in May."
+    {
+        return Err("Saved evidence does not match the selected paragraph".into());
+    }
+    let id = original["id"].as_str().ok_or("Missing collection ID")?;
+    let copy = dir.join("renamed.txt");
+    fs::copy(dir.join("report.txt"), &copy)?;
+    page.click("#btn-add-paper")?;
+    page.upload("#paper-file", &copy)?;
+    page.click("#btn-save-paper")?;
+    page.text("#paper-import-status", "已有文献《report")?;
+    page.count("#paper-tbody .reader-link", 2)?;
+    if export()? != original {
+        return Err("Reimport changed the saved evidence coordinates".into());
+    }
+    page.click("#collection-list [data-operation=export]")?;
+    let downloaded: Value =
+        serde_json::from_slice(&download(downloads, &format!("evidence-{id}.json"))?)?;
+    if downloaded != original {
+        return Err("Web and CLI evidence exports differ after reimport".into());
+    }
+    page.click("#evidence-collections > summary")?;
+    println!(
+        "[INFO]BROWSER_SCENARIO_PASSED: duplicate upload, evidence coordinates and matching Web and CLI exports"
+    );
+    Ok(())
+}
+
+fn reader(page: &mut Page, app: &Path, dir: &Path, downloads: &Path) -> Result<()> {
     page.click("[data-tab=papers]")?;
     let bytes = fixture::pdf();
     let pdf = dir.join("tiny.pdf");
@@ -112,6 +156,7 @@ fn reader(page: &mut Page, dir: &Path, downloads: &Path) -> Result<()> {
     page.until("#evidence-results .activity-detail", "e && !e.open")?;
     page.click("#evidence-results .activity-detail summary")?;
     page.text("#evidence-results .activity-detail", "命中 1/2 个检索词")?;
+    reimport_evidence(page, app, dir, downloads)?;
     page.fill("#evidence-query", "nonexistentterm")?;
     page.click("#evidence-form button")?;
     page.text("#evidence-results", "未找到相关段落")?;
@@ -608,7 +653,7 @@ pub(super) fn check(
     println!(
         "[INFO]BROWSER_SCENARIO_PASSED: workspace, record revisions, export, theme persistence"
     );
-    reader(page, dir, downloads)?;
+    reader(page, app, dir, downloads)?;
     super::studies::check(page, downloads)?;
     println!(
         "[INFO]BROWSER_SCENARIO_PASSED: paper upload, original download, cross-page find, bookmarks and resume"

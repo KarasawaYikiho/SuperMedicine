@@ -2,7 +2,7 @@
 //! Dynamic rows and conversation actions use delegated events.
 use js_sys::{Array, Uint8Array};
 use serde_json::Value;
-use std::future::Future;
+use std::{cell::Cell, future::Future, rc::Rc};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::spawn_local;
 use web_sys::{
@@ -166,6 +166,30 @@ pub fn listen(node: &EventTarget, name: &str, callback: impl Fn(Event) + 'static
 pub fn on(id: &str, name: &str, callback: impl Fn(Event) + 'static) -> Ui {
     listen(&el(id), name, callback)
 }
+
+/// Chromium can blur a hidden control before or after the media query event.
+/// Handle the transition once, while the outgoing control is still known.
+pub fn on_layout_change(query: &str, callback: impl Fn(bool, Option<Element>) + 'static) -> Ui {
+    let Some(media) = window().match_media(query)? else {
+        return Ok(());
+    };
+    let previous = Cell::new(media.matches());
+    let layout = media.clone();
+    let update = Rc::new(move |active| {
+        let matches = layout.matches();
+        if previous.replace(matches) != matches {
+            callback(matches, active);
+        }
+    });
+    let blur = update.clone();
+    listen(&document(), "focusout", move |event| {
+        blur(event.target().and_then(|node| node.dyn_into().ok()))
+    })?;
+    listen(&media, "change", move |_| {
+        update(document().active_element())
+    })
+}
+
 pub fn click(id: &str, callback: impl Fn() + 'static) -> Ui {
     on(id, "click", move |event| {
         event.prevent_default();

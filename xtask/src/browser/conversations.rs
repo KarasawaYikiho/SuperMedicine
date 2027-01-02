@@ -84,7 +84,23 @@ pub(super) fn workspace(page: &mut Page, parent: &str) -> Result<()> {
     page.value("#chat-input", "保留原问题及分支")?;
     page.click("#chat-threads")?;
     page.count(".thread-row", 1)?;
+    page.key("ArrowDown", 0)?;
+    page.key("Tab", 0)?;
+    page.key("Enter", 0)?;
+    page.key("Tab", 0)?;
+    page.until(
+        "#thread-list [data-action=pin]",
+        "e === document.activeElement",
+    )?;
     page.key("Escape", 0)?;
+    page.until("#thread-dialog", "e.open")?;
+    page.until(
+        "#thread-list [data-action=options]",
+        "e === document.activeElement && e.getAttribute('aria-expanded') === 'false'",
+    )?;
+    page.until("#thread-list .thread-tools", "e.hidden")?;
+    page.key("Escape", 0)?;
+    page.until("#chat-threads", "e === document.activeElement")?;
     page.mobile_viewport(None)?;
     page.until("html", "innerWidth > 900")?;
     page.fill("#chat-input", "quartzprobe continued")?;

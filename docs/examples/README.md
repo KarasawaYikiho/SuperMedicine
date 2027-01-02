@@ -176,6 +176,20 @@ $body | supermedicine -w demo external run python python-data-analysis --approva
 
 用 `tool list --all` 查看已启用的 Rust 工具和已导入的脚本，或用 `tool list --language r` 按语言筛选。`external list` 显示脚本的启停状态、内容摘要和修订号。[停用、替换和移除脚本](../../external-tools/README.md#更新和移除)
 
+## 终端阅读论文
+
+运行 `supermedicine tui` 后选择工作区。在「论文库」输入 `#2` 打开列表中第二篇论文，输入 `#2 8` 直接查看第 8 页。在「检索原文」搜索后，输入 `#2` 跳到第二条命中所在段落。编号随列表变化，论文更新后请重新检索。
+
+| 按键 | 操作 |
+| --- | --- |
+| ←、→ | 上一页、下一页 |
+| ↑、↓、PageUp、PageDown、滚轮 | 滚动原文 |
+| B | 添加或移除当前页的整页书签 |
+| M | 打开整页书签列表，用 ↑、↓ 选择，Enter 跳转 |
+| Esc | 从书签返回原文，或从原文返回之前的列表位置 |
+
+终端显示论文文字。查看 PDF 原版图表、扫描件和选文书签时，请打开桌面或网页阅读器。
+
 ## 在终端工作台操作
 
 运行 `supermedicine tui`。按 Ctrl+K 搜索页面。在「模型配置」输入 `+名称` 新建，或输入 `edit 名称` 修改。需要设置密钥时先输入 `set`，等隐藏输入框出现再粘贴密钥。保存前核对服务地址。

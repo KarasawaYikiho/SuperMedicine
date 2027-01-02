@@ -158,12 +158,45 @@ mod tests {
         assert_eq!(meta["items"][0]["papers"], 1);
         assert!(!meta.to_string().contains("syntheticmarker"));
         let key = json!({"key":saved["key"],"id":saved["id"]});
+        let before = request(
+            &router,
+            &instance,
+            "POST",
+            "collections/export",
+            key.clone(),
+        )
+        .await;
+        assert_eq!(before.0, 200);
+        let duplicate = lib
+            .import_bytes("demo", "renamed.txt", b"syntheticmarker evidence")
+            .unwrap();
+        assert!(duplicate.duplicate);
         for route in ["collections/retrieve", "collections/export"] {
             let (status, found) = request(&router, &instance, "POST", route, key.clone()).await;
             assert_eq!(status, 200);
+            assert_eq!(found, before.1);
             assert_eq!(found["data"][0]["text"], "syntheticmarker evidence");
         }
         lib.delete_paper("demo", &paper.id, &paper.id).unwrap();
+        assert_eq!(
+            request(
+                &router,
+                &instance,
+                "POST",
+                "collections/export",
+                key.clone()
+            )
+            .await
+            .0,
+            409
+        );
+        lib.import_bytes("demo", "fixture.txt", b"different evidence")
+            .unwrap();
+        let replacement = lib
+            .import_bytes("demo", "fixture.txt", b"syntheticmarker evidence")
+            .unwrap();
+        assert_eq!(replacement.paper.id, paper.id);
+        assert!(!replacement.duplicate);
         let (status, changed) =
             request(&router, &instance, "POST", "collections/export", key).await;
         assert_eq!(status, 409);

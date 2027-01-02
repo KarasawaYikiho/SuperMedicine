@@ -4,7 +4,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-const LIMIT: usize = 128;
+pub(super) const LIMIT: usize = 128;
 const MAX_CHARS: usize = 4000;
 
 // Reindexing replaces the page rows, even when a file is unchanged. Bind
@@ -124,56 +124,66 @@ impl Library {
             if import::get_paper(db, ws, id)?.imported_at != input.imported_at {
                 return Err(E::StalePaper);
             }
-            let BookmarkInput {
-                page,
-                start_byte,
-                excerpt,
-                ..
-            } = input;
-            let body = Archives::default().read_page(db, ws, id, page)?;
-            let end = start_byte
-                .checked_add(excerpt.len())
-                .ok_or(E::InvalidSelection)?;
-            if fragment(&body, start_byte, end) != Some(&excerpt) {
-                return Err(E::InvalidSelection);
-            }
-            let digest = import::digest(excerpt.as_bytes());
-            let existing: Option<(String, String)> = db
-                .query_row(
-                    "SELECT id,digest FROM paper_bookmarks WHERE workspace=?1 AND paper=?2
+            let body = Archives::default().read_page(db, ws, id, input.page)?;
+            Self::save_verified_bookmark(db, ws, id, input, &body)
+        })
+    }
+
+    pub(super) fn save_verified_bookmark(
+        db: &Connection,
+        ws: &str,
+        id: &str,
+        input: BookmarkInput,
+        body: &str,
+    ) -> Result<Bookmark> {
+        let BookmarkInput {
+            page,
+            start_byte,
+            excerpt,
+            ..
+        } = input;
+        let end = start_byte
+            .checked_add(excerpt.len())
+            .ok_or(E::InvalidSelection)?;
+        if fragment(body, start_byte, end) != Some(&excerpt) {
+            return Err(E::InvalidSelection);
+        }
+        let digest = import::digest(excerpt.as_bytes());
+        let existing: Option<(String, String)> = db
+            .query_row(
+                "SELECT id,digest FROM paper_bookmarks WHERE workspace=?1 AND paper=?2
                  AND page=?3 AND start_byte=?4 AND end_byte=?5",
-                    params![ws, id, page, start_byte, end],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()?;
-            let key = if let Some((key, stored)) = existing {
-                if stored != digest {
-                    return Err(E::StalePaper);
-                }
-                key
-            } else {
-                let count: usize = db.query_row(
-                    "SELECT count(*) FROM paper_bookmarks WHERE workspace=?1 AND paper=?2",
-                    params![ws, id],
-                    |r| r.get(0),
-                )?;
-                if count >= LIMIT {
-                    return Err(E::BookmarkLimit);
-                }
-                let key = Uuid::new_v4().simple().to_string();
-                db.execute(
-                    "INSERT INTO paper_bookmarks(id,workspace,paper,page,start_byte,end_byte,digest)
+                params![ws, id, page, start_byte, end],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let key = if let Some((key, stored)) = existing {
+            if stored != digest {
+                return Err(E::StalePaper);
+            }
+            key
+        } else {
+            let count: usize = db.query_row(
+                "SELECT count(*) FROM paper_bookmarks WHERE workspace=?1 AND paper=?2",
+                params![ws, id],
+                |r| r.get(0),
+            )?;
+            if count >= LIMIT {
+                return Err(E::BookmarkLimit);
+            }
+            let key = Uuid::new_v4().simple().to_string();
+            db.execute(
+                "INSERT INTO paper_bookmarks(id,workspace,paper,page,start_byte,end_byte,digest)
                      VALUES (?1,?2,?3,?4,?5,?6,?7)",
-                    params![key, ws, id, page, start_byte, end, digest],
-                )?;
-                key
-            };
-            Ok(Bookmark {
-                id: key,
-                page,
-                start_byte,
-                excerpt: Some(excerpt),
-            })
+                params![key, ws, id, page, start_byte, end, digest],
+            )?;
+            key
+        };
+        Ok(Bookmark {
+            id: key,
+            page,
+            start_byte,
+            excerpt: Some(excerpt),
         })
     }
 

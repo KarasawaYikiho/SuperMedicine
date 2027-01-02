@@ -5,6 +5,7 @@ pub mod chat_archives;
 mod collections;
 mod import;
 mod legacy;
+mod reading;
 mod retrieval;
 mod storage;
 pub(crate) use legacy::read_log_source;
@@ -25,8 +26,11 @@ pub use bookmarks::{Bookmark, BookmarkInput, Bookmarks};
 pub use collections::CollectionInput;
 pub use import::MAX_FILE_BYTES;
 pub(crate) use import::MAX_PAGES;
+pub(crate) use reading::{PageAction, ReaderPage, ReaderTarget};
 pub(crate) use retrieval::verify_sources;
 pub use retrieval::{Evidence, PaperMatches, SearchDiagnostics, SearchReport};
+#[cfg(test)]
+pub(crate) use tests::sample_pdf;
 
 #[derive(Debug, Error)]
 pub enum LibraryError {

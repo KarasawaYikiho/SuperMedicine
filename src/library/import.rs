@@ -423,10 +423,6 @@ impl Document {
             old.status = paper.status;
             paper = old;
             db.execute(
-                "DELETE FROM pages WHERE workspace=?1 AND paper=?2",
-                params![ws, paper.id],
-            )?;
-            db.execute(
                 "UPDATE papers SET pages=?3,status=?4 WHERE workspace=?1 AND id=?2",
                 params![ws, paper.id, paper.pages, paper.status],
             )?;
@@ -452,7 +448,7 @@ impl Document {
             _ if empty_pages > 0 => warnings.push(format!("有 {empty_pages} 页未提取到文字。")),
             _ => (),
         }
-        let indexed = retrieval::index(db, ws, &paper.id, &self.pages)?;
+        let indexed = retrieval::index(db, ws, &paper.id, &self.pages, duplicate)?;
         if !indexed && paper.status == "imported" {
             paper.status = "imported_with_index_error".into();
             db.execute(

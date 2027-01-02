@@ -4702,6 +4702,19 @@
       }
     },
     {
+      "feature_id": "reader:terminal",
+      "category": "reader",
+      "entrypoint": "supermedicine tui | 论文库 | 检索原文",
+      "expected_result": "Open the numbered paper or search match, navigate the verified text, toggle whole-page bookmarks and return to the previous list position. Reject replaced papers and changed search offsets.",
+      "rust": {
+        "status": "implemented",
+        "evidence": [
+          "reader",
+          "terminal"
+        ]
+      }
+    },
+    {
       "feature_id": "reader:pdf-preview",
       "category": "reader",
       "entrypoint": "Web / Desktop > 论文库 > 论文阅读器 > 原版",
@@ -5129,6 +5142,7 @@
       "reader": {
         "files": [
           "src/web/library.rs",
+          "src/library/reading.rs",
           "src/library/retrieval.rs",
           "web-ui/src/reader/mod.rs",
           "src/app/reader.rs"
@@ -5381,9 +5395,10 @@
       "terminal": {
         "files": [
           "src/terminal.rs",
+          "src/terminal/reader.rs",
           "src/terminal/view.rs"
         ],
-        "verify": "Resize the terminal, navigate with keys and the mouse, and check that scrolling affects the focused pane."
+        "verify": "Open a numbered search match, resize the terminal, toggle a page bookmark and reopen it from another client. Return to the search results and check the scroll position. Changing the paper must invalidate the old match."
       },
       "term_chat": {
         "files": [
@@ -5572,11 +5587,15 @@
       "collections": {
         "files": [
           "src/library/collections.rs",
+          "src/library/collections/tests.rs",
+          "src/library/import.rs",
+          "src/library/retrieval.rs",
           "src/cli/collections.rs",
           "src/web/collections.rs",
-          "web-ui/src/papers/collections.rs"
+          "web-ui/src/papers/collections.rs",
+          "xtask/src/browser/scenario.rs"
         ],
-        "verify": "Save selected evidence, reopen the original pages, then reject stale passages after the source or workspace changes."
+        "verify": "Save selected evidence, reimport the same file under a new name, and compare Web and CLI exports. Reject stale passages after a source revision, removal or workspace change."
       },
       "role_checkpoints": {
         "files": [

@@ -3,7 +3,7 @@
 [English](README.md) · [安装与迁移](docs/guides/INSTALL.md) · [版本记录](CHANGELOG.md)
 
 <!-- BEGIN GENERATED: release-metadata -->
-源码版本 **Beta0.6.12** · [下载发布包](https://github.com/KarasawaYikiho/SuperMedicine/releases)
+源码版本 **Beta0.6.13** · [下载发布包](https://github.com/KarasawaYikiho/SuperMedicine/releases)
 <!-- END GENERATED: release-metadata -->
 
 <a id="product"></a>
@@ -23,7 +23,7 @@
 | Windows 直接使用 | [核对并解压](docs/guides/INSTALL.md#verify)应用 ZIP，打开 `SuperMedicineGUI.exe`。桌面需要 Microsoft Edge WebView2。 |
 | Windows 安装或更新 | 从解压目录打开 `SuperMedicineInstaller.exe`，选择安装目录。 |
 | 浏览器 | 在终端运行 `supermedicine web`，打开 <http://127.0.0.1:8000>。 |
-| 终端 | 运行 `supermedicine tui`，按 Ctrl+K 搜索功能。 |
+| 终端 | 运行 `supermedicine tui`，按 Ctrl+K 搜索功能。在论文库输入 `#1` [阅读原文](docs/examples/README.md#终端阅读论文)。 |
 | 从源码运行 | 安装 [rustup](https://rustup.rs/)，在仓库根目录运行 `cargo run --locked -- web`。 |
 
 从旧版升级时，先备份项目，再按[迁移指南](docs/guides/INSTALL.md#native)导入文献、已确认的笔记和历史摘要。

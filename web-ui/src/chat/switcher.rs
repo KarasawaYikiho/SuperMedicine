@@ -312,6 +312,18 @@ pub(super) fn mount() -> Ui {
         }
     })?;
     on("thread-dialog", "keydown", navigate)?;
+    on("thread-dialog", "cancel", |event| {
+        if let Some(toggle) = query(
+            "#thread-window:not([hidden]) #thread-list [data-action=options][aria-expanded=true]",
+        )
+        .first()
+        {
+            event.prevent_default();
+            let trigger = toggle.unchecked_ref::<HtmlElement>();
+            trigger.click();
+            let _ = trigger.focus();
+        }
+    })?;
     click("thread-close", || dialog().close())?;
     click("thread-create", || {
         if let Some(view) = OPEN.get() {

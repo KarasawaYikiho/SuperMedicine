@@ -10,7 +10,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Library, LibraryError, Result,
+    Library, LibraryError, ReaderTarget, Result,
     import::{MAX_FILE_BYTES, digest, get_paper, text_page},
 };
 
@@ -174,25 +174,59 @@ fn chunks(text: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
     })
 }
 
-pub(super) fn index(db: &Connection, ws: &str, paper: &str, pages: &[String]) -> Result<bool> {
-    let mut insert_page = db
-        .prepare("INSERT INTO pages(workspace,paper,number,body,digest) VALUES (?1,?2,?3,?4,?5)")?;
-    let mut insert_chunk = db.prepare(
-        "INSERT INTO chunks(workspace,paper,page,start,end_offset,words) VALUES (?1,?2,?3,?4,?5,?6)",
+pub(super) fn index(
+    db: &Connection,
+    ws: &str,
+    paper: &str,
+    pages: &[String],
+    duplicate: bool,
+) -> Result<bool> {
+    // A verified duplicate may repair the index. Deleting all pages would
+    // cascade through chunks to saved evidence, even for an unchanged file.
+    // Keep each surviving chunk ID and rebuild its postings in this transaction.
+    // Collection revisions, offsets and digests are never rewritten here.
+    let mut obsolete = BTreeSet::new();
+    if duplicate {
+        db.execute(
+            "DELETE FROM pages WHERE workspace=?1 AND paper=?2 AND number>?3",
+            params![ws, paper, pages.len()],
+        )?;
+        let mut old = db.prepare("SELECT id FROM chunks WHERE workspace=?1 AND paper=?2")?;
+        obsolete = old
+            .query_map(params![ws, paper], |row| row.get::<_, i64>(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        db.execute(
+            "DELETE FROM postings WHERE workspace=?1 AND chunk IN
+             (SELECT id FROM chunks WHERE workspace=?1 AND paper=?2)",
+            params![ws, paper],
+        )?;
+    }
+    let mut upsert_page = db.prepare(
+        "INSERT INTO pages(workspace,paper,number,body,digest) VALUES (?1,?2,?3,?4,?5)
+         ON CONFLICT(workspace,paper,number) DO UPDATE SET body=excluded.body,digest=excluded.digest",
+    )?;
+    let mut upsert_chunk = db.prepare(
+        "INSERT INTO chunks(workspace,paper,page,start,end_offset,words) VALUES (?1,?2,?3,?4,?5,?6)
+         ON CONFLICT(workspace,paper,page,start) DO UPDATE SET end_offset=excluded.end_offset,words=excluded.words
+         RETURNING id",
     )?;
     let mut insert_word =
         db.prepare("INSERT INTO postings(workspace,term,chunk,frequency) VALUES (?1,?2,?3,?4)")?;
     let mut indexed = false;
     for (offset, body) in pages.iter().enumerate() {
         let page = offset + 1;
-        insert_page.execute(params![ws, paper, page, body, digest(body.as_bytes())])?;
+        upsert_page.execute(params![ws, paper, page, body, digest(body.as_bytes())])?;
         for (start, end) in chunks(body) {
             let words = tokens(&body[start..end]);
             if words.is_empty() {
                 continue;
             }
             indexed = true;
-            let chunk = insert_chunk.insert(params![ws, paper, page, start, end, words.len()])?;
+            let chunk = upsert_chunk
+                .query_row(params![ws, paper, page, start, end, words.len()], |row| {
+                    row.get::<_, i64>(0)
+                })?;
+            obsolete.remove(&chunk);
             let mut frequencies = BTreeMap::<String, usize>::new();
             for word in words {
                 *frequencies.entry(word).or_default() += 1;
@@ -200,6 +234,13 @@ pub(super) fn index(db: &Connection, ws: &str, paper: &str, pages: &[String]) ->
             for (term, count) in frequencies {
                 insert_word.execute(params![ws, term, chunk, count])?;
             }
+        }
+    }
+    if !obsolete.is_empty() {
+        let mut delete =
+            db.prepare("DELETE FROM chunks WHERE workspace=?1 AND paper=?2 AND id=?3")?;
+        for chunk in obsolete {
+            delete.execute(params![ws, paper, chunk])?;
         }
     }
     Ok(indexed)
@@ -330,6 +371,16 @@ impl Archives {
         id: &str,
         page: u32,
     ) -> Result<String> {
+        Ok(self.read_page_with_digest(db, ws, id, page)?.0)
+    }
+
+    pub(super) fn read_page_with_digest(
+        &mut self,
+        db: &Connection,
+        ws: &str,
+        id: &str,
+        page: u32,
+    ) -> Result<(String, String)> {
         self.verify(db, ws, id)?;
         let (count, expected) = self.0.get(id).ok_or(LibraryError::Integrity)?;
         if page == 0 || page > *count {
@@ -347,7 +398,7 @@ impl Archives {
         {
             return Err(LibraryError::Integrity);
         }
-        Ok(body)
+        Ok((body, hash))
     }
 }
 
@@ -444,7 +495,20 @@ impl Library {
     }
 
     pub fn search_report(&self, ws: &str, query: &str, limit: usize) -> Result<SearchReport> {
-        self.search_report_within(ws, query, limit, None)
+        self.search_report_within(ws, query, limit, None, None)
+    }
+
+    // Keep the source coordinates private. The public search payload remains
+    // unchanged and no second lookup can rebind an old hit to a new import.
+    pub(crate) fn reader_search(
+        &self,
+        ws: &str,
+        query: &str,
+        limit: usize,
+    ) -> Result<(Vec<Evidence>, Vec<ReaderTarget>)> {
+        let mut targets = Vec::new();
+        let report = self.search_report_within(ws, query, limit, None, Some(&mut targets))?;
+        Ok((report.hits, targets))
     }
 
     /// Restrict score statistics and top-K selection together. Filtering a
@@ -456,7 +520,9 @@ impl Library {
         limit: usize,
         papers: Option<&BTreeSet<String>>,
     ) -> Result<Vec<Evidence>> {
-        Ok(self.search_report_within(ws, query, limit, papers)?.hits)
+        Ok(self
+            .search_report_within(ws, query, limit, papers, None)?
+            .hits)
     }
 
     fn search_report_within(
@@ -465,6 +531,7 @@ impl Library {
         query: &str,
         limit: usize,
         papers: Option<&BTreeSet<String>>,
+        targets: Option<&mut Vec<ReaderTarget>>,
     ) -> Result<SearchReport> {
         if !(1..=100).contains(&limit) || query.trim().is_empty() || query.len() > 64 * 1024 {
             return Err(LibraryError::InvalidQuery);
@@ -475,7 +542,7 @@ impl Library {
             .transpose()
             .map_err(|_| LibraryError::InvalidQuery)?;
         self.transaction(Some(ws), false, |db| {
-            Archives::default().retrieve(db, ws, papers.as_deref(), &terms, limit)
+            Archives::default().retrieve(db, ws, papers.as_deref(), &terms, limit, targets)
         })
     }
 
@@ -525,7 +592,7 @@ impl Library {
                 // crowd the selected paper out of a workspace-wide top K.
                 let papers =
                     serde_json::to_string(&[id]).map_err(|_| LibraryError::InvalidQuery)?;
-                let report = archives.retrieve(db, ws, Some(&papers), &terms, 10)?;
+                let report = archives.retrieve(db, ws, Some(&papers), &terms, 10, None)?;
                 for hit in report.hits {
                     if hit.page != page || !sources[0].text.contains(&hit.text) {
                         sources.push(hit);
@@ -548,13 +615,14 @@ impl Archives {
         papers: Option<&str>,
         terms: &BTreeSet<String>,
         limit: usize,
+        mut targets: Option<&mut Vec<ReaderTarget>>,
     ) -> Result<SearchReport> {
         let Ranking {
             scores,
             diagnostics,
         } = rank(db, ws, papers, terms, limit)?;
         let mut source = db.prepare(
-            "SELECT p.id,p.title,c.page,p.doi,p.pmid,c.start,c.end_offset FROM chunks c
+            "SELECT p.id,p.title,c.page,p.doi,p.pmid,c.start,c.end_offset,p.imported_at,p.updated_at FROM chunks c
                  JOIN papers p ON c.workspace=p.workspace AND c.paper=p.id
                  WHERE c.workspace=?1 AND c.id=?2 AND p.status='imported'
                        AND (?3 IS NULL OR c.paper IN (SELECT value FROM json_each(?3)))",
@@ -565,6 +633,16 @@ impl Archives {
         let mut pages = BTreeMap::<(String, u32), Vec<(usize, usize, usize)>>::new();
         for (chunk, score) in scores {
             let (hit, start, end) = source.query_row(params![ws, chunk, papers], |row| {
+                if let Some(ref mut targets) = targets {
+                    targets.push(ReaderTarget {
+                        id: row.get(0)?,
+                        page: row.get(2)?,
+                        start: row.get(5)?,
+                        page_digest: None,
+                        imported_at: row.get(7)?,
+                        updated_at: row.get(8)?,
+                    });
+                }
                 Ok((
                     Evidence {
                         paper_id: row.get(0)?,
@@ -586,7 +664,12 @@ impl Archives {
             hits.push(hit);
         }
         for ((paper_id, page), ranges) in pages {
-            let body = self.read_page(db, ws, &paper_id, page)?;
+            let (body, checksum) = self.read_page_with_digest(db, ws, &paper_id, page)?;
+            if let Some(ref mut targets) = targets {
+                for &(index, _, _) in &ranges {
+                    targets[index].page_digest = Some(checksum.clone());
+                }
+            }
             for (index, start, end) in ranges {
                 let slice = body.get(start..end).ok_or(LibraryError::Integrity)?;
                 if slice.chars().count() > CHUNK_CHARS

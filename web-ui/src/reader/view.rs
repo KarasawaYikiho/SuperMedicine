@@ -20,10 +20,14 @@ pub fn pane(name: &str) {
     if chat {
         active(remember_top);
     }
-    attr(&dialog(), "data-pane", if chat { "chat" } else { "read" });
+    mark_pane(chat);
     if chat {
         chat::show_reader();
     }
+}
+
+fn mark_pane(chat: bool) {
+    attr(&dialog(), "data-pane", if chat { "chat" } else { "read" });
     for (tab, pressed) in [("reader-chat-tab", chat), ("reader-read-tab", !chat)] {
         attr(
             &el(tab),
@@ -295,6 +299,30 @@ pub fn mount() -> Ui {
     preview::mount()?;
     bookmarks::mount()?;
     mount_grip()?;
+    // A narrow layout hides one pane immediately. Remember the focused side
+    // while both are visible without re-rendering the conversation or draft.
+    on("paper-reader", "focusin", |event| {
+        if let Some(side) = target(&event, "#reader-conversation, #reader-document") {
+            mark_pane(side.id() == "reader-conversation");
+        }
+    })?;
+    on_layout_change("(max-width: 800px)", |narrow, active| {
+        let Some(active) = active else { return };
+        let chat = match (narrow, active.id().as_str()) {
+            (true, "reader-grip") => data(&dialog(), "pane") == "chat",
+            (false, "reader-chat-tab") => true,
+            (false, "reader-read-tab") => false,
+            _ => return,
+        };
+        let next = if !chat {
+            "reader-scroll"
+        } else if el("reader-question").has_attribute("disabled") {
+            "reader-close"
+        } else {
+            "reader-question"
+        };
+        let _ = el(next).focus();
+    })?;
     click("reader-close", super::close)?;
     click("reader-theme", || {
         if let Err(error) = crate::appearance::toggle() {
@@ -323,9 +351,10 @@ pub fn mount() -> Ui {
     })?;
     on("paper-reader", "cancel", |e| {
         e.prevent_default();
-        if !el("reader-bookmarks").hidden() && data(&dialog(), "pane") == "read" {
+        let reading = el("reader-document").client_width() > 0;
+        if reading && !el("reader-bookmarks").hidden() {
             bookmarks::close(true);
-        } else if !el("reader-find").hidden() && data(&dialog(), "pane") == "read" {
+        } else if reading && !el("reader-find").hidden() {
             find::close(true);
         } else {
             super::close();
@@ -335,6 +364,14 @@ pub fn mount() -> Ui {
         // A delayed native close event can arrive after a different paper opens.
         if !dialog().open() {
             super::close();
+            // The library may have reflowed below the viewport while reading.
+            if let Some(link) = document().active_element()
+                && link.class_list().contains("reader-link")
+            {
+                let opts = ScrollIntoViewOptions::new();
+                opts.set_block(ScrollLogicalPosition::Nearest);
+                link.scroll_into_view_with_scroll_into_view_options(&opts);
+            }
         }
     })?;
     on("paper-reader", "keydown", |e| {

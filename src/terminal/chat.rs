@@ -99,6 +99,10 @@ impl Activity {
 
 pub(super) enum Completion {
     Page(String),
+    Search {
+        body: String,
+        targets: Vec<crate::library::ReaderTarget>,
+    },
     Chat {
         context: Context,
         turn: Option<Reply>,

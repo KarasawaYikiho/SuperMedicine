@@ -244,7 +244,7 @@ fn malformed_and_non_indexable_files_are_never_evidence() {
 
 // A text-bearing, three-page PDF. The empty middle page must not renumber
 // page three or cause the extractor to skip the final page.
-fn sample_pdf() -> Vec<u8> {
+pub(crate) fn sample_pdf() -> Vec<u8> {
     let mut pdf = "%PDF-1.4\n".to_owned();
     let mut positions = Vec::new();
     let mut objects = vec![

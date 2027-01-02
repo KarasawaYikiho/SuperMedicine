@@ -1,7 +1,9 @@
 use crate::{dom::*, projects, statistics};
 use std::cell::{Cell, RefCell};
 use wasm_bindgen::JsCast;
-use web_sys::{HtmlDialogElement, KeyboardEvent};
+use web_sys::{Element, HtmlDialogElement, KeyboardEvent};
+
+const DRAWER_LAYOUT: &str = "(max-width: 900px)";
 
 thread_local! {
     static PAGE: RefCell<String> = RefCell::new("dashboard".to_owned());
@@ -53,13 +55,36 @@ fn drawer_tab(key: &KeyboardEvent) {
 }
 fn compact() -> bool {
     window()
-        .match_media("(max-width: 900px)")
+        .match_media(DRAWER_LAYOUT)
         .ok()
         .flatten()
         .is_some_and(|m| m.matches())
 }
 pub fn close_drawer() {
     drawer(false);
+}
+
+fn focus_navigation() {
+    if compact() {
+        let _ = el("hamburger-btn").focus();
+    } else if let Some(active) = query(".drawer-nav [aria-current=page]").first() {
+        let _ = active.unchecked_ref::<web_sys::HtmlElement>().focus();
+    }
+}
+
+fn resize_drawer(mobile: bool, active: Option<Element>) {
+    // Capture the old focus before making the collapsed drawer inert.
+    let losing_focus = active.is_some_and(|active| {
+        if mobile {
+            el("drawer-menu").contains(Some(&active))
+        } else {
+            matches!(active.id().as_str(), "drawer-close-btn" | "hamburger-btn")
+        }
+    });
+    close_drawer();
+    if losing_focus {
+        focus_navigation();
+    }
 }
 
 pub fn settings(name: &str) {
@@ -330,9 +355,17 @@ pub fn mount() -> Ui {
     })?;
     click("drawer-close-btn", close_drawer)?;
     click("drawer-overlay", close_drawer)?;
-    if let Some(media) = window().match_media("(max-width: 900px)")? {
-        listen(&media, "change", |_| close_drawer())?;
-    }
+    on_layout_change(DRAWER_LAYOUT, resize_drawer)?;
+    on("statistics-dialog", "close", |_| {
+        // When the launcher became inert, Chromium can leave focus on the
+        // shadow host until after the dialog's close event.
+        if document().active_element().is_some_and(|active| {
+            active.tag_name() == "BODY" || el("statistics-dialog").contains(Some(&active))
+        }) && query("dialog[open]").is_empty()
+        {
+            focus_navigation();
+        }
+    })?;
     click("open-finder", open_finder)?;
     on("navigation-search", "input", |_| render_options())?;
     on("finder-options", "focusin", |event| {

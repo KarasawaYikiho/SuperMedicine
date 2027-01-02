@@ -27,6 +27,27 @@ fn finder(page: &mut Page) -> Result<()> {
     page.until("#tab-chat.active #chat-input", "e?.getClientRects().length")
 }
 
+fn resize_focus(page: &mut Page) -> Result<()> {
+    let focused = "e === document.activeElement && e.getClientRects().length";
+    page.focus("#drawer-menu [data-tab=settings]")?;
+    page.mobile_viewport(Some((355, 650)))?;
+    page.until("#hamburger-btn", focused)?;
+    page.key("Enter", 0)?;
+    page.until("#drawer-close-btn", focused)?;
+    page.mobile_viewport(None)?;
+    page.until("#drawer-menu [aria-current=page]", focused)?;
+    page.focus("#open-statistics")?;
+    page.key("Enter", 0)?;
+    page.until("#statistics-dialog", "e.open")?;
+    page.mobile_viewport(Some((355, 650)))?;
+    page.until("#drawer-menu", "e.inert")?;
+    page.key("Escape", 0)?;
+    page.until("#statistics-dialog", "!e.open")?;
+    page.until("#hamburger-btn", focused)?;
+    page.mobile_viewport(None)?;
+    page.until("#drawer-menu [aria-current=page]", focused)
+}
+
 fn drawer(page: &mut Page) -> Result<()> {
     let focused = "e === document.activeElement";
     page.click("#hamburger-btn")?;
@@ -96,6 +117,7 @@ pub(super) fn options_keys(page: &mut Page) -> Result<()> {
 
 pub(super) fn check(page: &mut Page) -> Result<()> {
     finder(page)?;
+    resize_focus(page)?;
     page.mobile_viewport(Some((390, 844)))?;
     page.until("#drawer-menu", "e.inert")?;
     drawer(page)?;
