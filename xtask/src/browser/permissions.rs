@@ -1,9 +1,8 @@
 //! A local CLI issues the one-time grant. The browser cannot enumerate or
 //! read host files. None of the command output is printed, even on failure.
-use super::{cdp::Page, isolated};
+use super::cdp::Page;
 use crate::Result;
-use serde_json::Value;
-use std::{fs, path::Path, process::Stdio};
+use std::{fs, path::Path};
 
 pub(super) fn check(page: &mut Page, app: &Path, dir: &Path) -> Result<()> {
     let external = dir.join("external-review");
@@ -14,25 +13,7 @@ pub(super) fn check(page: &mut Page, app: &Path, dir: &Path) -> Result<()> {
     fs::write(&file, b"hello")?;
     let name = external.to_str().ok_or("Test path requires UTF-8")?;
     let path = file.to_str().ok_or("Test path requires UTF-8")?;
-    let cli = |args: &[&str]| -> Result<Value> {
-        let mut command = isolated(app, dir);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x0800_0000);
-        }
-        let out = command
-            .current_dir(dir)
-            .env("SM_DATA_DIR", dir.join("data"))
-            .arg("permission")
-            .args(args)
-            .stdin(Stdio::null())
-            .output()?;
-        if !out.status.success() {
-            return Err("Permission CLI failed".into());
-        }
-        Ok(serde_json::from_slice(&out.stdout)?)
-    };
+    let cli = |args: &[&str]| super::cli(app, dir, "permission", args);
     page.text("#status-text", "已连接")?;
     page.click("[data-tab=settings]")?;
     page.click("[data-settings=permissions]")?;

@@ -174,6 +174,7 @@ impl External {
         // to a local YAML proxy. Such proxies can bind api_key_env explicitly.
         // A complete environment-only route can supply its own local key.
         let key = api_key
+            .filter(|_| profile.api_format != "ollama")
             .filter(|_| (profile.remote && same_route.is_some()) || complete_route)
             .or_else(|| same_route.map(|p| p.api_key.clone()));
         if let Some(key) = key {
@@ -274,6 +275,9 @@ impl External {
             // OPENAI_API_KEY unless the operator explicitly selected it.
             let env_name = string(item, "api_key_env")?;
             let explicit_key_env = env_name.is_some();
+            if profile.api_format == "ollama" && explicit_key_env {
+                return Err(E::Config);
+            }
             let valid_variable =
                 |key: &str| key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
             let key = match (string(item, "api_key")?, env_name) {

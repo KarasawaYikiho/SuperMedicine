@@ -12,18 +12,63 @@ const CONNECTION: &str = "服务连接失败，请检查连接后重试。";
 const FORMAT: &str = "返回数据不完整，请重试。";
 const STALE: &str = "工作区已更换，请重新选择。";
 
+// Only recognized service errors drive recovery UI. Never infer a state
+// transition from localized prose or pass a control code to the renderer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Problem {
+    ContextExpired,
+    ModelChanged,
+}
+impl Problem {
+    fn parse(data: &Value) -> Option<Self> {
+        match data["error"]["code"].as_str()? {
+            "context_expired" => Some(Self::ContextExpired),
+            "model_changed" => Some(Self::ModelChanged),
+            _ => None,
+        }
+    }
+    fn name(self) -> &'static str {
+        match self {
+            Self::ContextExpired => "SuperMedicineContextExpired",
+            Self::ModelChanged => "SuperMedicineModelChanged",
+        }
+    }
+    pub fn matches(self, error: &JsValue) -> bool {
+        error
+            .dyn_ref::<js_sys::Error>()
+            .is_some_and(|e| e.name() == self.name())
+    }
+}
+
+fn failure(problem: Option<Problem>, text: &str) -> JsValue {
+    match problem {
+        Some(problem) => {
+            let error = js_sys::Error::new(text);
+            error.set_name(problem.name());
+            error.into()
+        }
+        None => text.into(),
+    }
+}
+
 pub fn reason(error: &JsValue) -> String {
+    if [Problem::ContextExpired, Problem::ModelChanged]
+        .into_iter()
+        .any(|p| p.matches(error))
+    {
+        return error.unchecked_ref::<js_sys::Error>().message().into();
+    }
     error
         .as_string()
         .unwrap_or_else(|| "操作失败，请重试。".into())
 }
 
 fn message(data: &Value) -> JsValue {
-    data["error"]["message"]
+    let text = data["error"]["message"]
         .as_str()
         .filter(|s| !s.is_empty() && s.chars().count() <= 512)
-        .unwrap_or("请求未完成，请检查输入后重试。")
-        .into()
+        .unwrap_or("请求未完成，请检查输入后重试。");
+    failure(Problem::parse(data), text)
 }
 
 fn check_path(path: &str) -> Result<(), &'static str> {
@@ -224,9 +269,9 @@ pub async fn stream(
             break;
         }
         let bytes = Uint8Array::new(&js_sys::Reflect::get(&next, &"value".into())?).to_vec();
-        if let Err(failure) = frames.push(&bytes, &mut event) {
+        if let Err(reason) = frames.push(&bytes, &mut event) {
             let _ = reader.cancel();
-            return Err(failure.into());
+            return Err(failure(frames.problem, &reason));
         }
     }
     frames.finish().map_err(Into::into)
@@ -238,6 +283,7 @@ struct Frames {
     pending: Vec<u8>,
     text: String,
     result: Option<Value>,
+    problem: Option<Problem>,
 }
 impl Frames {
     fn push(&mut self, data: &[u8], event: &mut impl FnMut(&str, &str)) -> Result<(), String> {
@@ -268,6 +314,7 @@ impl Frames {
                     self.result = Some(frame["result"].clone())
                 }
                 Some("error") => {
+                    self.problem = Problem::parse(&frame);
                     return Err(frame["error"]["message"]
                         .as_str()
                         .filter(|s| s.len() <= 1536)
@@ -304,6 +351,26 @@ mod tests {
             assert!(check_path(url).is_err());
         }
         assert!(check_path("/api/v1/workspaces/test/papers?q=1").is_ok());
+    }
+    #[test]
+    fn terminal_errors_never_turn_into_text_or_trigger_recovery_by_message() {
+        for (code, problem) in [
+            ("context_expired", Some(Problem::ContextExpired)),
+            ("model_changed", Some(Problem::ModelChanged)),
+            ("invalid_input", None),
+        ] {
+            let frame = serde_json::json!({"type":"error","error":{"message":"context_expired","code":code}});
+            let mut frames = Frames::default();
+            assert!(
+                frames
+                    .push(format!("{frame}\n").as_bytes(), &mut |_, _| panic!(
+                        "unexpected display event"
+                    ))
+                    .is_err()
+            );
+            assert_eq!(frames.problem, problem);
+            assert!(frames.text.is_empty());
+        }
     }
     #[test]
     fn ndjson_reassembles_split_utf8_and_requires_one_complete_reply() {

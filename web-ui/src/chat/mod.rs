@@ -4,10 +4,13 @@ mod history;
 mod panel;
 mod render;
 mod request;
+mod switcher;
+mod threads;
 
 use crate::{api, dom::*, nav, reader};
 use history::{History, Question};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use threads::Threads;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{AbortController, HtmlTextAreaElement, KeyboardEvent};
 
@@ -28,6 +31,13 @@ struct Owner {
 struct Session {
     owner: Owner,
     title: String,
+    id: u64,
+    custom_name: String,
+    pinned: bool,
+    parked_quote: Option<(u32, String)>,
+    // None follows the latest answer. Some(0) deliberately stays at the top.
+    scroll_top: Option<i32>,
+    mode: String,
     history: History,
     draft: String,
     active: Option<AbortController>,
@@ -42,7 +52,7 @@ impl Session {
 }
 type Thread = Rc<RefCell<Session>>;
 thread_local! {
-    static ALL: RefCell<HashMap<Owner,Thread>> = RefCell::default();
+    static ALL: RefCell<HashMap<Owner,Threads>> = RefCell::default();
     static CURRENT: RefCell<[Option<Thread>;2]> = const {RefCell::new([None,None])};
 }
 impl Surface {
@@ -93,27 +103,74 @@ impl Surface {
         self.current().is_some() && (self == Workspace || reader::question_scope().is_some())
     }
     fn edit_bar(self, busy: bool) {
-        let editing = self.current().and_then(|s| s.borrow().editing);
-        hide(
-            self.name("chat-editing", "reader-editing"),
-            editing.is_none(),
-        );
-        if let Some(index) = editing {
-            let label = self.name("chat-edit-label", "reader-edit-label");
-            let hint = format!("正在编辑第 {} 轮，发送将从原问题前继续。", index + 1);
-            if el(label).text_content().as_deref() != Some(&hint) {
-                text(label, &hint);
-            }
-            disable(self.name("chat-cancel-edit", "reader-cancel-edit"), busy);
+        let bar = self.name("chat-editing", "reader-editing");
+        let Some(session) = self.current() else {
+            hide(bar, true);
+            return;
+        };
+        let state = session.borrow();
+        let editing = state.editing;
+        let branch = state
+            .history
+            .active
+            .filter(|&i| i + 1 < state.history.log.len());
+        let expired = state.history.needs_restart(editing);
+        let hint = if expired {
+            "此处的上下文已失效。".to_owned()
+        } else if let Some(index) = editing {
+            format!("正在编辑第 {} 轮，发送将从原问题前继续。", index + 1)
+        } else if let Some(index) = branch {
+            format!("将从第 {} 轮继续。", index + 1)
+        } else {
+            hide(bar, true);
+            return;
+        };
+        hide(bar, false);
+        let label = self.name("chat-edit-label", "reader-edit-label");
+        if el(label).text_content().as_deref() != Some(&hint) {
+            text(label, &hint);
         }
+        let restart = self.name("chat-restart", "reader-restart");
+        hide(restart, !expired);
+        disable(restart, busy);
+        if expired {
+            text(
+                restart,
+                if state.draft.trim().is_empty() {
+                    "新建对话"
+                } else {
+                    "带草稿新建"
+                },
+            );
+        }
+        let cancel = self.name("chat-cancel-edit", "reader-cancel-edit");
+        hide(cancel, editing.is_none() && branch.is_none());
+        text(
+            cancel,
+            if editing.is_some() {
+                "取消编辑"
+            } else {
+                "回到最新"
+            },
+        );
+        disable(cancel, busy);
     }
     fn cancel_edit(self) {
         if !self.busy()
             && let Some(session) = self.current()
         {
-            session.borrow_mut().editing = None;
-            self.feedback("已退出编辑，输入内容已保留。", false);
+            let mut state = session.borrow_mut();
+            let editing = state.editing.take().is_some();
+            if !editing {
+                state.history.active = state.history.log.len().checked_sub(1);
+            }
+            drop(state);
+            self.feedback("", false);
             self.controls();
+            panel::update(self);
+            if !editing {
+                render::scroll(self, true);
+            }
             self.focus();
         }
     }
@@ -135,7 +192,7 @@ impl Surface {
             !self.ready() || busy || field.value().trim().is_empty(),
         );
         hide(self.name("welcome", "reader-start"), !empty || busy);
-        disable(self.name("new-chat", "reader-clear"), busy || empty);
+        switcher::controls(self);
         if self == Paper {
             reader::refresh_quote();
             let scope = reader::question_scope().map(|(_, page, quote)| {
@@ -164,42 +221,49 @@ impl Surface {
         self.controls();
     }
     fn switch(self, owner: Option<Owner>, title: &str) {
+        let thread = owner.map(|key| {
+            ALL.with_borrow_mut(|all| {
+                let list = all
+                    .entry(key.clone())
+                    .or_insert_with(|| Threads::new(key, title));
+                list.retitle(title);
+                list.current()
+            })
+        });
+        self.activate(thread);
+    }
+    fn activate(self, thread: Option<Thread>) {
+        switcher::dismiss(self);
+        render::remember(self);
         let old = CURRENT.with_borrow_mut(|s| s[self as usize].take());
         if let Some(s) = old {
             s.borrow_mut().stop();
+            if self == Paper
+                && let Some(next) = &thread
+                && !Rc::ptr_eq(&s, next)
+            {
+                let quote = next.borrow_mut().parked_quote.take();
+                s.borrow_mut().parked_quote = reader::swap_quote(quote);
+            }
         }
-        let thread = owner.map(|key| {
-            ALL.with_borrow_mut(|all| {
-                let session = all
-                    .entry(key.clone())
-                    .or_insert_with(|| {
-                        Rc::new(RefCell::new(Session {
-                            owner: key,
-                            title: title.to_owned(),
-                            history: History::default(),
-                            draft: String::new(),
-                            active: None,
-                            editing: None,
-                        }))
-                    })
-                    .clone();
-                session.borrow_mut().title = title.to_owned();
-                session
-            })
-        });
-        let draft = thread
+        let (draft, mode) = thread
             .as_ref()
-            .map(|s| s.borrow().draft.clone())
+            .map(|s| {
+                let state = s.borrow();
+                (state.draft.clone(), state.mode.clone())
+            })
             .unwrap_or_default();
         CURRENT.with_borrow_mut(|s| s[self as usize] = thread);
         set(self.editor(), &draft);
         if self == Workspace {
+            set("chat-agent-mode", &mode);
             input("resume-chat").set_checked(false);
         }
         self.feedback("", false);
         render::redraw(self);
         panel::mount(self);
         self.controls();
+        render::restore(self);
     }
     fn cancel(self) {
         if let Some(session) = self.current() {
@@ -241,13 +305,14 @@ impl Surface {
         let cmd = raw.trim().to_ascii_lowercase();
         if matches!(
             cmd.as_str(),
-            "/" | "/context" | "/find" | "/compact" | "/new" | "/export"
+            "/" | "/context" | "/find" | "/compact" | "/new" | "/chats" | "/export"
         ) {
             set(self.editor(), "");
             self.update_draft();
             match cmd.as_str() {
                 "/compact" => request::manage(self, false),
-                "/new" => request::manage(self, true),
+                "/new" => switcher::new_thread(self),
+                "/chats" => switcher::open(self),
                 "/export" => panel::export(self),
                 _ => panel::open(self, cmd == "/find"),
             }
@@ -307,6 +372,9 @@ pub fn leave_paper() {
 pub fn reader_ready() {
     Paper.controls();
 }
+pub fn show_reader() {
+    render::restore(Paper);
+}
 pub fn reader_busy() -> bool {
     Paper.busy()
 }
@@ -314,7 +382,7 @@ pub fn retire_paper(instance: &str, id: &str) {
     ALL.with_borrow_mut(|all| {
         all.retain(|k, v| {
             if k.instance == instance && k.paper.as_deref() == Some(id) {
-                v.borrow_mut().stop();
+                v.stop();
                 false
             } else {
                 true
@@ -326,7 +394,7 @@ pub fn retire(instance: &str) {
     ALL.with_borrow_mut(|all| {
         all.retain(|k, v| {
             if k.instance == instance {
-                v.borrow_mut().stop();
+                v.stop();
                 false
             } else {
                 true
@@ -335,17 +403,13 @@ pub fn retire(instance: &str) {
     });
 }
 pub fn can_leave() -> bool {
-    ALL.with_borrow(|all| {
-        all.values().all(|thread| {
-            let s = thread.borrow();
-            s.active.is_none() && s.draft.trim().is_empty()
-        })
-    }) && value("chat-input").trim().is_empty()
+    ALL.with_borrow(|all| all.values().all(Threads::can_leave))
+        && value("chat-input").trim().is_empty()
 }
 pub fn show() {
     Workspace.controls();
     panel::update(Workspace);
-    render::scroll(Workspace, true);
+    render::restore(Workspace);
 }
 
 pub fn mount() -> Ui {
@@ -371,7 +435,10 @@ pub fn mount() -> Ui {
                 }
             }
         })?;
-        on(surface.thread(), "scroll", move |_| panel::latest(surface))?;
+        on(surface.thread(), "scroll", move |_| {
+            render::remember(surface);
+            panel::latest(surface);
+        })?;
         click(surface.name("cancel-chat", "reader-stop"), move || {
             surface.cancel()
         })?;
@@ -379,10 +446,11 @@ pub fn mount() -> Ui {
             surface.name("chat-cancel-edit", "reader-cancel-edit"),
             move || surface.cancel_edit(),
         )?;
-        click(surface.name("new-chat", "reader-clear"), move || {
-            request::manage(surface, true)
+        click(surface.name("chat-restart", "reader-restart"), move || {
+            switcher::restart(surface)
         })?;
     }
+    switcher::mount()?;
     on("reader-start", "click", |event| {
         if let Some(trigger) = target(&event, "button") {
             set(

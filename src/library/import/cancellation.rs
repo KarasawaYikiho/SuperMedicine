@@ -8,7 +8,7 @@ fn cancellation_interrupts_text_output_and_denies_the_commit_claim() {
     let request = ImportRequest(Some(&token));
     let mut writer = TextLimit {
         bytes: Vec::new(),
-        remaining: 12,
+        remaining: &std::cell::Cell::new(12),
         request,
     };
     writer.write_all(b"alpha").unwrap();
@@ -24,6 +24,22 @@ fn cancellation_interrupts_text_output_and_denies_the_commit_claim() {
         Document::parse_requested("x.PDF", b"%PDF-1.4\n", Metadata::default(), request),
         Err(LibraryError::ImportCancelled)
     ));
+}
+
+#[test]
+fn the_text_budget_is_shared_by_all_pages() {
+    let budget = std::cell::Cell::new(9);
+    let page = || TextLimit {
+        bytes: Vec::new(),
+        remaining: &budget,
+        request: ImportRequest::default(),
+    };
+    let (mut first, mut next) = (page(), page());
+    first.write_all("医学".as_bytes()).unwrap();
+    next.write_all(b"abc").unwrap();
+    assert_eq!(budget.get(), 0);
+    assert!(next.write(b"x").is_err());
+    assert_eq!(next.bytes, b"abc");
 }
 
 #[test]

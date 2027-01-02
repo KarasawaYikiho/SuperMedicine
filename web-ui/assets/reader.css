@@ -115,7 +115,7 @@ body:has(#paper-reader[open]) { overflow: hidden; }
 #reader-grip::before { content: ""; position: absolute; height: 42px; width: 4px; top: calc(50% - 21px); left: 2px; border-radius: 4px; background: var(--border); }
 #reader-grip:is(:hover,:focus-visible,.dragging)::before { background: var(--accent); }
 #reader-grip.dragging { background: var(--tint); }
-#reader-clear { color: var(--muted); font-size: 13px; }
+#reader-new { flex: none; font-size: 13px; gap: 4px; }
 #reader-thread { padding: 22px clamp(17px, 2vw, 35px); }
 #reader-start { max-width: 420px; margin: clamp(32px, 10vh, 145px) auto 16px; }
 #reader-start h3 { margin-bottom: 6px; font-size: 19px; }
@@ -180,6 +180,31 @@ body:has(#paper-reader[open]) { overflow: hidden; }
     .reader-input { padding: 6px 10px; }
     #reader-composer { padding-bottom: 6px; }
     #reader-question { height: 36px; }
+}
+/* In landscape, keep both navigation tabs beside the paper title and leave
+   room to read the answer while editing a question about a quotation. */
+@media (max-width: 800px) and (max-height: 420px) {
+    #paper-reader[open] {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-rows: auto minmax(0, 1fr);
+    }
+    .reader-bar { gap: 5px; padding-inline: 8px; }
+    .reader-tabs { align-items: stretch; gap: 12px; padding-inline: 4px 10px; background: var(--surface); }
+    .reader-tabs button { padding-inline: 1px; }
+    .reader-layout { grid-column: 1 / -1; }
+}
+@media (max-height: 420px) {
+    #reader-quoted { margin-bottom: 3px; }
+    #reader-excerpt { -webkit-line-clamp: 1; }
+    #reader-unquote { height: 28px; width: 30px; }
+    #reader-editing { margin-bottom: 2px; }
+    .reader-send-row { margin-top: 3px; }
+    @container (min-width: 460px) {
+        .reader-input { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 8px; }
+        #reader-quoted { grid-column: 1 / -1; }
+        .reader-send-row { margin-top: 0; }
+    }
 }
 @media (max-height: 360px) {
     #reader-bookmarks { max-height: 86px; }

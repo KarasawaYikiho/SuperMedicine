@@ -1,7 +1,10 @@
 //! A validated context cursor describes a specific branch, never the entire display log.
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, fmt::Write};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write,
+};
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Context {
@@ -91,6 +94,8 @@ pub struct History {
     pub budget: usize,
     pub auto: bool,
     pub active: Option<usize>,
+    // Expiration belongs to a snapshot. A different branch can still be used.
+    pub(super) expired: BTreeSet<String>,
 }
 impl Default for History {
     fn default() -> Self {
@@ -99,12 +104,29 @@ impl Default for History {
             budget: 4096,
             auto: true,
             active: None,
+            expired: BTreeSet::new(),
         }
     }
 }
 impl History {
     pub fn current(&self) -> Option<&Turn> {
         self.active.and_then(|index| self.log.get(index))
+    }
+    pub fn needs_restart(&self, editing: Option<usize>) -> bool {
+        if self.expired.is_empty() {
+            return false;
+        }
+        let parent = match editing {
+            Some(i) => self.log.get(i).and_then(|t| t.start.prior.as_deref()),
+            None => self.current().map(|t| t.after.cursor.as_str()),
+        };
+        parent.is_some_and(|cursor| self.expired.contains(cursor))
+    }
+    pub fn can_compact(&self) -> bool {
+        self.current().is_some_and(|turn| {
+            let info = &turn.after;
+            info.retained > 0 || (info.used >= self.budget && !info.summary.is_empty())
+        })
     }
     pub fn start(&self, retry: Option<usize>) -> Start {
         if let Some(turn) = retry.and_then(|index| self.log.get(index)) {
@@ -136,6 +158,9 @@ impl History {
             return Err("回答不完整，请重试。");
         }
         let root = start.root.clone().unwrap_or_else(|| info.cursor.clone());
+        if let Some(parent) = &start.prior {
+            self.expired.remove(parent);
+        }
         let checkpoints = if info.compacted > start.compacted {
             vec![info.clone()]
         } else {
@@ -168,6 +193,7 @@ impl History {
             return Err("上下文已更改，请重新检查。");
         }
         self.budget = info.budget;
+        self.expired.remove(&turn.after.cursor);
         turn.checkpoints.push(info.clone());
         turn.after = info;
         Ok(())
@@ -239,6 +265,64 @@ mod tests {
     use super::*;
     fn result(id: &str) -> Value {
         json!({"status":"success","text":"原文 [1]","context":{"cursor":id,"used":24,"budget":4096,"turns":1,"retained":1,"compacted":0,"method":"none","summary":""},"sources":[{"title":"示例","page":3,"text":"source text"}]})
+    }
+    #[test]
+    fn expiration_tracks_the_exact_parent_and_an_accepted_retry_restores_it() {
+        let mut h = History::default();
+        for id in ["root", "tip"] {
+            h.record(
+                Question::default(),
+                h.start(None),
+                result(id),
+                vec![],
+                false,
+            )
+            .unwrap();
+        }
+        h.expired.insert("root".into());
+        assert!(!h.needs_restart(None));
+        assert!(!h.needs_restart(Some(0)));
+        assert!(h.needs_restart(Some(1)));
+        h.active = Some(0);
+        assert!(h.needs_restart(None));
+        h.record(
+            Question::default(),
+            h.start(None),
+            result("new"),
+            vec![],
+            false,
+        )
+        .unwrap();
+        assert!(!h.needs_restart(Some(1)));
+    }
+    #[test]
+    fn reducing_the_budget_can_make_a_summary_eligible_again() {
+        let mut h = History::default();
+        assert!(!h.can_compact());
+        h.record(
+            Question::default(),
+            h.start(None),
+            result("first"),
+            vec![],
+            false,
+        )
+        .unwrap();
+        assert!(h.can_compact());
+        let mut next = result("condensed");
+        next["context"]["retained"] = json!(0);
+        next["context"]["compacted"] = json!(1);
+        next["context"]["used"] = json!(1024);
+        next["context"]["summary"] = json!("整理过的内容");
+        next["context"]["method"] = json!("model");
+        h.compact(&next).unwrap();
+        assert!(!h.can_compact());
+        h.budget = 1024;
+        assert!(h.can_compact());
+        next["context"]["budget"] = json!(1024);
+        next["context"]["used"] = json!(260);
+        next["context"]["method"] = json!("local");
+        h.compact(&next).unwrap();
+        assert!(!h.can_compact());
     }
     #[test]
     fn replay_retains_the_original_branch_and_manages_each_lineage() {

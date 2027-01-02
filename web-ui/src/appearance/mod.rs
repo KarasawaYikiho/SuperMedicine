@@ -22,12 +22,21 @@ fn document() -> Result<Document> {
     window()?.document().ok_or(JsValue::NULL)
 }
 
-// Never let a late initial read discard a user's first change. Reapply only
-// edited fields over the stored preferences, keeping preview events unsaved.
+const READ_FAILED: &str = "无法读取外观。更改仅在本页生效，请重新打开后重试。";
+
+#[derive(Default, PartialEq)]
+enum Load {
+    #[default]
+    Pending,
+    Ready,
+    Failed,
+}
+
+// Reapply early edits over the stored preferences, keeping previews unsaved.
 #[derive(Default)]
 struct Settings {
     current: Theme,
-    ready: bool,
+    load: Load,
     early: Vec<(Edit, bool)>,
     pending: VecDeque<Theme>,
     saved_image: Rc<str>,
@@ -35,16 +44,22 @@ struct Settings {
 impl Settings {
     fn edit(&mut self, edit: Edit, commit: bool) {
         self.current.apply(&edit);
-        if !self.ready {
-            self.early.push((edit, commit));
-        } else if commit {
-            self.pending.push_back(self.current.clone());
+        match self.load {
+            Load::Pending => self.early.push((edit, commit)),
+            Load::Ready if commit => self.pending.push_back(self.current.clone()),
+            _ => (),
         }
+    }
+    fn read_failed(&mut self) {
+        // A failed read is distinct from an empty store. Keep local previews
+        // but never queue a default snapshot over settings we could not read.
+        self.load = Load::Failed;
+        self.early.clear();
     }
     fn restore(&mut self, theme: Theme) {
         self.saved_image = theme.image.clone();
         self.current = theme;
-        self.ready = true;
+        self.load = Load::Ready;
         for (edit, commit) in std::mem::take(&mut self.early) {
             self.edit(edit, commit);
         }
@@ -119,6 +134,10 @@ fn update(edit: Edit, commit: bool) -> Result<()> {
     STATE.with_borrow_mut(|s| s.settings.edit(edit, commit));
     sync()?;
     if commit {
+        if STATE.with_borrow(|s| s.settings.load == Load::Failed) {
+            view::status(READ_FAILED);
+            return Ok(());
+        }
         view::status("");
         schedule();
     }
@@ -290,10 +309,11 @@ pub fn mount() -> Result<()> {
     });
     sync()?;
     spawn_local(async move {
-        let theme = storage::read(desktop).await.unwrap_or_else(|_| {
-            view::status("无法读取本机外观设置。");
-            Theme::default()
-        });
+        let Ok(theme) = storage::read(desktop).await else {
+            STATE.with_borrow_mut(|s| s.settings.read_failed());
+            view::status(READ_FAILED);
+            return;
+        };
         STATE.with_borrow_mut(|s| s.settings.restore(theme));
         report(sync());
         schedule();
@@ -304,6 +324,17 @@ pub fn mount() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn failed_initial_read_never_overwrites_an_unknown_theme_with_defaults() {
+        let mut settings = Settings::default();
+        settings.edit(Edit::Opacity(27), true);
+        settings.read_failed();
+        settings.edit(Edit::Mode("dark".into()), true);
+        assert_eq!(settings.current.mode, "dark");
+        assert_eq!(settings.current.opacity, 27);
+        assert!(settings.early.is_empty() && settings.pending.is_empty());
+    }
+
     #[test]
     fn early_interaction_preserves_unrelated_persisted_fields_and_save_order() {
         let mut s = Settings::default();

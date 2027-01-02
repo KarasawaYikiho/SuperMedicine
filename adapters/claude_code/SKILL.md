@@ -17,7 +17,7 @@ description: Check local Claude Code availability and preview or send an explici
 
 ## 发出请求之前
 
-请用户确认项目目录、当前 Claude Code 账号和允许发送的数据。外部 CLI 的账号和服务地址可能与工作台配置不同。移除可识别记录、密钥、内部地址和原始日志。OpenAI 兼容接口、Anthropic 兼容接口和 OpenRouter 的模型设置由工作台单独管理。
+请用户确认项目目录、当前 Claude Code 账号和允许发送的数据。外部 CLI 的账号和服务地址可能与工作台配置不同。移除可识别记录、密钥、内部地址和原始日志。工作台单独管理 OpenAI、Responses、Anthropic、OpenRouter 和本机 Ollama 的模型设置。
 
 获得授权后，宿主在 `tool-call claude.invoke` 之前传入 `--project-dir <项目绝对路径> --allow-claude`。向标准输入提供包含 `prompt` 或 `task` 的 JSON 对象。Claude Code 通过标准输入接收文本，内置工具和斜杠命令均禁用。默认超时 30 秒，最长 120 秒。
 

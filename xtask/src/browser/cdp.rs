@@ -23,6 +23,7 @@ pub(super) struct Page {
     requests: BTreeSet<String>,
     finished: Vec<String>,
     expect_chat_error: bool,
+    expect_provider_conflict: bool,
     origin: String,
     cancel_reload: Option<bool>,
     held_note: Option<String>,
@@ -96,6 +97,7 @@ impl Page {
             requests: BTreeSet::new(),
             finished: Vec::new(),
             expect_chat_error: false,
+            expect_provider_conflict: false,
             origin: origin.to_owned(),
             cancel_reload: None,
             held_note: None,
@@ -221,6 +223,13 @@ impl Page {
                 if let Some(path) = url.strip_prefix(&self.origin)
                     && path.starts_with("/api/")
                 {
+                    if self.expect_provider_conflict
+                        && path.starts_with("/api/v1/llm/providers?expected_revision=")
+                        && response["status"].as_f64() == Some(409.)
+                    {
+                        self.expect_provider_conflict = false;
+                        return Ok(());
+                    }
                     if response["status"].as_f64().unwrap_or(500.) >= 400. {
                         return Err(format!(
                             "Fixture API {} returned {}",
@@ -252,10 +261,27 @@ impl Page {
     }
 
     pub(super) fn reject_chat(&mut self, draft: &str, reason: &str) -> Result<()> {
+        self.rejected_message(draft, "#chat-hint", reason)
+    }
+    pub(super) fn reject_stale_provider(&mut self) -> Result<()> {
+        self.expect_provider_conflict = true;
+        self.click("#btn-save-llm")?;
+        self.text("#toast-container", "配置已在其他窗口更改")?;
+        if self.expect_provider_conflict {
+            return Err("Expected a guarded model update to return a revision conflict".into());
+        }
+        Ok(())
+    }
+    pub(super) fn rejected_message(
+        &mut self,
+        draft: &str,
+        selector: &str,
+        reason: &str,
+    ) -> Result<()> {
         self.fill("#chat-input", draft)?;
         self.expect_chat_error = true;
         self.click("#send-btn")?;
-        self.text("#chat-hint", reason)?;
+        self.text(selector, reason)?;
         if self.expect_chat_error {
             return Err("Expected a server-side chat rejection".into());
         }
@@ -472,6 +498,11 @@ impl Page {
         Ok(())
     }
     pub(super) fn key(&mut self, key: &str, modifiers: u8) -> Result<()> {
+        // A native button's default Enter activation needs a character event.
+        // rawKeyDown alone exercises handlers but never triggers the click.
+        if key == "Enter" && modifiers == 0 {
+            return self.enter();
+        }
         let code = match key {
             "Escape" => 27,
             "Enter" => 13,
@@ -483,6 +514,7 @@ impl Page {
             "3" => 51,
             "5" => 53,
             "Tab" => 9,
+            "Home" => 36,
             "ArrowUp" => 38,
             "ArrowDown" => 40,
             _ => return Err("Unknown test key".into()),
@@ -511,7 +543,7 @@ impl Page {
         self.call("Page.reload", json!({"ignoreCache":true}))?;
         self.until("#global-ws-select", "e?.options.length===2 && e.value===''")
     }
-    pub(super) fn new_line(&mut self) -> Result<()> {
+    fn enter(&mut self) -> Result<()> {
         self.call("Input.dispatchKeyEvent",json!({"type":"keyDown","key":"Enter","code":"Enter","text":"\r","windowsVirtualKeyCode":13}))?;
         self.call(
             "Input.dispatchKeyEvent",

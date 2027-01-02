@@ -216,6 +216,76 @@ end
 }
 
 #[test]
+fn page_output_resets_layout_and_font_scope_even_after_blank_pages() {
+    let (_dir, lib) = library();
+    let lines = "BT /F1 12 Tf 30 690 Td (one) Tj 0 -18 Td (two) Tj ET\n";
+    let (mut doc, _, ids) = fixture(&[
+        Some(lines),
+        Some(lines),
+        None,
+        Some("BT /F1 12 Tf 40 30 Td <0001000200030004> Tj ET\n"),
+        Some(LAST),
+    ]);
+    // F1 has a different meaning on the fourth page only.
+    let font = make_font(&mut doc);
+    doc.get_dictionary_mut(ids[3]).unwrap().set(
+        "Resources",
+        dictionary! {
+            "Font"=>dictionary!{"F1"=>font}
+        },
+    );
+    doc.compress();
+    let raw = bytes(doc);
+    let result = lib.import_bytes("sample", "pages.pdf", &raw).unwrap();
+    assert_eq!(result.paper.pages, 5);
+    let doc = Document::load_mem(&raw).unwrap();
+    for number in 1..=5 {
+        let mut expected = String::new();
+        let mut output = pdf_extract::PlainTextOutput::new(&mut expected);
+        pdf_extract::output_doc_page(&doc, &mut output, number).unwrap();
+        assert_eq!(
+            lib.page("sample", &result.paper.id, number).unwrap(),
+            expected
+        );
+    }
+    assert_eq!(lib.search("sample", "医学", 1).unwrap()[0].page, 4);
+    assert_eq!(lib.search("sample", "omega", 1).unwrap()[0].page, 5);
+}
+
+#[test]
+fn compressed_and_plain_page_streams_keep_their_order() {
+    let (_dir, lib) = library();
+    let (mut doc, _, ids) = fixture(&[None]);
+    let mut first = Stream::new(dictionary! {}, FIRST.repeat(5).into_bytes());
+    first.compress().unwrap();
+    assert!(first.dict.has(b"Filter"));
+    let left = doc.add_object(first);
+    let right = doc.add_object(Stream::new(dictionary! {}, LAST.as_bytes().to_vec()));
+    doc.get_dictionary_mut(ids[0]).unwrap().set(
+        "Contents",
+        vec![Object::Reference(left), Object::Reference(right)],
+    );
+    let raw = bytes(doc);
+    let result = lib.import_bytes("sample", "mixed.pdf", &raw).unwrap();
+    let text = lib.page("sample", &result.paper.id, 1).unwrap();
+    assert_eq!(text.matches("alpha").count(), 5);
+    assert!(text.trim_end().ends_with("omega"));
+    assert_eq!(lib.original("sample", &result.paper.id).unwrap(), raw);
+}
+
+#[test]
+fn page_tree_cancellation_never_returns_a_partial_list() {
+    let (doc, _, _) = fixture(&[Some(FIRST), None, Some(LAST)]);
+    let checks = std::cell::Cell::new(0);
+    let stopped = super::pages_while(&doc, 3, || {
+        checks.set(checks.get() + 1);
+        checks.get() < 3
+    });
+    assert!(stopped.is_none());
+    assert_eq!(super::pages(&doc, 3).unwrap().len(), 3);
+}
+
+#[test]
 fn cid_text_survives_a_form() {
     let (_dir, lib) = library();
     let (mut doc, root, _) = fixture(&[Some("/Plot Do\n")]);

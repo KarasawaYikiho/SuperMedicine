@@ -184,13 +184,7 @@ fn inspect(page: &mut Page, dir: &Path, downloads: &Path) -> Result<()> {
 }
 
 fn audit(app: &Path, dir: &Path, file: &Path, options: &str) -> Result<Output> {
-    let mut cmd = isolated(app, dir);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-    }
-    let mut child = cmd
+    let mut child = isolated(app, dir)
         .current_dir(dir)
         .env("SM_DATA_DIR", dir.join("figure-audit-data"))
         .args(["figure", "figure-check.audit", "--file"])

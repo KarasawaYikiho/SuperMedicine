@@ -1,0 +1,463 @@
+//! Some gateways stream even without an explicit request. Decode only after
+//! the bounded HTTP body is complete, so byte splits cannot corrupt UTF-8 and
+//! no draft is ever sent to the client or saved as an accepted turn.
+use super::{E, MAX_TEXT, Result, Value, assistant, blocks, json};
+
+pub(super) fn decode(format: &str, mime: &str, bytes: &[u8]) -> Result<Value> {
+    let body = std::str::from_utf8(bytes).map_err(|_| E::Incomplete)?;
+    let body = body.strip_prefix('\u{feff}').unwrap_or(body);
+    let mime = mime.trim().to_ascii_lowercase();
+    let ndjson = matches!(
+        mime.as_str(),
+        "application/x-ndjson" | "application/ndjson" | "application/jsonl"
+    );
+    // Keep accepting complete JSON from endpoints with inaccurate headers.
+    // A single NDJSON record can itself contain a complete delta or response.
+    if let Ok(value) = serde_json::from_str::<Value>(body)
+        && !(ndjson
+            && (value["choices"][0].get("delta").is_some()
+                || value["type"] == "response.completed"))
+    {
+        return Ok(value);
+    }
+    let sse = mime == "text/event-stream"
+        || [":", "data:", "event:", "id:", "retry:"]
+            .iter()
+            .any(|prefix| body.trim_start().starts_with(prefix));
+    if !sse && !ndjson && !body.trim().contains('\n') {
+        return Err(E::Incomplete);
+    }
+    let events = Events { body, sse };
+    match format {
+        "openai" | "openrouter" => events.chat(),
+        "ollama" if !sse => events.ollama(),
+        "ollama" => Err(E::Incomplete),
+        "responses" => events.responses(),
+        "anthropic" => events.anthropic(),
+        _ => Err(E::Config),
+    }
+}
+
+struct Events<'a> {
+    body: &'a str,
+    sse: bool,
+}
+
+impl Events<'_> {
+    /// Return whether a transport-level [DONE] was received. It cannot
+    /// substitute for the provider's own successful completion event.
+    fn read(&self, mut push: impl FnMut(Value) -> Result<()>) -> Result<bool> {
+        let mut done = false;
+        let mut emit = |name: &str, data: &str| {
+            if done {
+                return Err(E::Incomplete);
+            }
+            if data.trim() == "[DONE]" && matches!(name, "" | "message") {
+                done = true;
+                return Ok(());
+            }
+            let event: Value = serde_json::from_str(data).map_err(|_| E::Incomplete)?;
+            if !event.is_object()
+                || !event["error"].is_null()
+                || event["type"] == "error"
+                || (!matches!(name, "" | "message") && event["type"] != name)
+            {
+                return Err(E::Incomplete);
+            }
+            push(event)
+        };
+        let mut data = String::new();
+        let mut name = "";
+        for line in self.body.lines().chain(std::iter::once("")) {
+            if !self.sse {
+                if !line.trim().is_empty() {
+                    emit("", line)?;
+                }
+            } else if line.is_empty() {
+                if !data.is_empty() {
+                    emit(name, &data)?;
+                    data.clear();
+                } else if !name.is_empty() {
+                    return Err(E::Incomplete);
+                }
+                name = "";
+            } else if !line.starts_with(':') {
+                let (field, value) = line.split_once(':').unwrap_or((line, ""));
+                let value = value.strip_prefix(' ').unwrap_or(value);
+                match field {
+                    "event" if name.is_empty() => name = value,
+                    "data" => {
+                        data.push_str(value);
+                        data.push('\n');
+                    }
+                    "id" | "retry" => (),
+                    _ => return Err(E::Incomplete),
+                }
+            }
+        }
+        Ok(done)
+    }
+
+    fn ollama(&self) -> Result<Value> {
+        let mut text = String::new();
+        let mut terminal = None;
+        let mut model = None;
+        let sentinel = self.read(|mut event| {
+            if terminal.is_some() {
+                return Err(E::Incomplete);
+            }
+            if let Some(name) = event["model"].as_str()
+                && model.get_or_insert_with(|| name.to_owned()) != name
+            {
+                return Err(E::Incomplete);
+            }
+            text.push_str(super::ollama_part(&event)?);
+            if text.len() > MAX_TEXT {
+                return Err(E::Incomplete);
+            }
+            if event["done"] == true {
+                event["message"] = json!({"role":"assistant","content":std::mem::take(&mut text)});
+                terminal = Some(event);
+            }
+            Ok(())
+        })?;
+        if sentinel {
+            return Err(E::Incomplete);
+        }
+        terminal.ok_or(E::Incomplete)
+    }
+
+    fn chat(&self) -> Result<Value> {
+        let mut text = String::new();
+        let mut stopped = false;
+        let mut usage = Value::Null;
+        let mut id = None;
+        let done = self.read(|mut event| {
+            if event
+                .get("type")
+                .is_some_and(|kind| kind != "chat.completion.chunk")
+            {
+                return Err(E::Incomplete);
+            }
+            if let Some(current) = event["id"].as_str()
+                && id.get_or_insert_with(|| current.to_owned()) != current
+            {
+                return Err(E::Incomplete);
+            }
+            let choices = event["choices"].as_array().ok_or(E::Incomplete)?;
+            if choices.is_empty() && stopped && event["usage"].is_object() {
+                usage = event["usage"].take();
+                return Ok(());
+            }
+            let [choice] = choices.as_slice() else {
+                return Err(E::Incomplete);
+            };
+            let delta = &choice["delta"];
+            if stopped
+                || choice.get("index").is_some_and(|i| i != 0)
+                || !choice["error"].is_null()
+                || !assistant(delta)
+                || !choice["message"].is_null()
+            {
+                return Err(E::Incomplete);
+            }
+            match &delta["content"] {
+                Value::Null => (),
+                Value::String(part) => text.push_str(part),
+                parts => text.push_str(&blocks(parts, "text")?),
+            }
+            if text.len() > MAX_TEXT {
+                return Err(E::Incomplete);
+            }
+            if !choice["finish_reason"].is_null() {
+                if choice["finish_reason"] != "stop" {
+                    return Err(E::Incomplete);
+                }
+                stopped = true;
+            }
+            if event["usage"].is_object() {
+                usage = event["usage"].take();
+            }
+            Ok(())
+        })?;
+        if !stopped || (self.sse && !done) {
+            return Err(E::Incomplete);
+        }
+        Ok(json!({"choices":[{"finish_reason":"stop","message":{"content":text}}],"usage":usage}))
+    }
+
+    fn responses(&self) -> Result<Value> {
+        // The final object is authoritative. Joining deltas as well would
+        // duplicate text or leak an intermediate draft on a failed request.
+        let mut response = None;
+        self.read(|mut event| {
+            if response.is_some() || !event["response"]["error"].is_null() {
+                return Err(E::Incomplete);
+            }
+            match event["type"].as_str() {
+                Some("response.completed") => response = Some(event["response"].take()),
+                Some(
+                    "response.created"
+                    | "response.in_progress"
+                    | "response.queued"
+                    | "response.output_text.delta"
+                    | "response.output_text.done"
+                    | "response.output_text.annotation.added"
+                    | "response.reasoning_text.delta"
+                    | "response.reasoning_text.done"
+                    | "response.reasoning_summary_text.delta"
+                    | "response.reasoning_summary_text.done"
+                    | "response.reasoning_summary_part.added"
+                    | "response.reasoning_summary_part.done",
+                ) => (),
+                Some("response.output_item.added" | "response.output_item.done")
+                    if matches!(
+                        event["item"]["type"].as_str(),
+                        Some("message" | "reasoning")
+                    ) => {}
+                Some("response.content_part.added" | "response.content_part.done")
+                    if matches!(
+                        event["part"]["type"].as_str(),
+                        Some("output_text" | "reasoning_text")
+                    ) => {}
+                _ => return Err(E::Incomplete),
+            }
+            Ok(())
+        })?;
+        response.ok_or(E::Incomplete)
+    }
+
+    fn anthropic(&self) -> Result<Value> {
+        let mut text = String::new();
+        let mut usage = json!({});
+        let mut started = false;
+        let mut ended = false;
+        let mut stopped = false;
+        let mut block = None;
+        let mut index = 0u64;
+        self.read(|event| {
+            if stopped {
+                return Err(E::Incomplete);
+            }
+            let at_index = event["index"].as_u64() == Some(index);
+            match event["type"].as_str() {
+                Some("ping") => (),
+                Some("message_start") if !started => {
+                    let message = &event["message"];
+                    if message["role"] != "assistant"
+                        || !message["error"].is_null()
+                        || !message["stop_reason"].is_null()
+                        || !message["content"].as_array().is_some_and(Vec::is_empty)
+                    {
+                        return Err(E::Incomplete);
+                    }
+                    started = true;
+                    usage["input_tokens"] = message["usage"]["input_tokens"].clone();
+                }
+                Some("content_block_start") if started && !ended && block.is_none() && at_index => {
+                    let item = &event["content_block"];
+                    block = Some(match item["type"].as_str() {
+                        Some("text") => {
+                            text.push_str(item["text"].as_str().ok_or(E::Incomplete)?);
+                            true
+                        }
+                        Some("thinking" | "redacted_thinking") => false,
+                        _ => return Err(E::Incomplete),
+                    });
+                }
+                Some("content_block_delta") if at_index => {
+                    let delta = &event["delta"];
+                    match (block, delta["type"].as_str()) {
+                        (Some(true), Some("text_delta")) => {
+                            text.push_str(delta["text"].as_str().ok_or(E::Incomplete)?)
+                        }
+                        (Some(false), Some("thinking_delta" | "signature_delta")) => (),
+                        _ => return Err(E::Incomplete),
+                    }
+                }
+                Some("content_block_stop") if at_index && block.take().is_some() => index += 1,
+                Some("message_delta")
+                    if started
+                        && !ended
+                        && block.is_none()
+                        && event["delta"]["stop_reason"] == "end_turn" =>
+                {
+                    ended = true;
+                    usage["output_tokens"] = event["usage"]["output_tokens"].clone();
+                }
+                Some("message_stop") if ended => stopped = true,
+                _ => return Err(E::Incomplete),
+            }
+            if text.len() > MAX_TEXT {
+                return Err(E::Incomplete);
+            }
+            Ok(())
+        })?;
+        if !stopped {
+            return Err(E::Incomplete);
+        }
+        Ok(json!({"stop_reason":"end_turn","content":[{"type":"text","text":text}],"usage":usage}))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(format: &str, body: &str) -> Result<String> {
+        let data = decode(format, "text/event-stream", body.as_bytes())?;
+        super::super::parse(format, &data)
+    }
+
+    #[test]
+    fn native_ollama_needs_one_unambiguous_completion_and_public_text() {
+        let native = |body: &str| {
+            let data = decode("ollama", "application/x-ndjson", body.as_bytes())?;
+            super::super::parse("ollama", &data)
+        };
+        let part =
+            r#"{"message":{"role":"assistant","content":"public"},"done":false,"model":"a"}"#;
+        let end = r#"{"done":true,"done_reason":"stop","model":"a"}"#;
+        let legacy = r#"{"done":true,"prompt_eval_count":3,"eval_count":1}"#;
+        assert_eq!(native(&format!("{part}\r\n{legacy}")).unwrap(), "public");
+        assert_eq!(native(&format!("{part}\n{end}")).unwrap(), "public");
+        for invalid in [
+            part.to_owned(),
+            end.to_owned(),
+            format!("{part}\n{end}\n{part}"),
+            format!("{part}\n{end}\n{end}"),
+            format!("{part}\n[DONE]"),
+            format!("{part}\n{end}\n[DONE]"),
+            format!("{part}\n{}", end.replace("stop", "length")),
+            format!("{part}\n{}", end.replace("stop", "load")),
+            format!("{part}\n{}", end.replace("\"a\"", "\"b\"")),
+            format!(
+                "{part}\n{}",
+                legacy.replace("\"eval_count\":1", "\"eval_count\":0")
+            ),
+            format!("{}\n{end}", part.replace("public", "<think>private")),
+            format!("{}\n{end}", part.replace("assistant", "user")),
+            format!("{}\n{end}", part.replace("\"a\"", "\"a:cloud\"")),
+            format!(
+                "{}\n{end}",
+                part.replace("\"content\":", "\"tool_calls\":[{}],\"content\":")
+            ),
+            format!(
+                "{}\n{end}",
+                part.replace("\"content\":", "\"refusal\":\"no\",\"content\":")
+            ),
+            format!("{part}\n{{\"done\":true}}"),
+            format!("{part}\n{{\"done\":true,\"done_reason\":\"stop\",\"error\":\"private\"}}"),
+        ] {
+            assert_eq!(native(&invalid), Err(E::Incomplete), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn comments_metadata_and_multiline_data_are_not_model_text() {
+        let body = concat!(
+            "\u{feff}: keepalive\r\nid: 1\r\nretry: 2000\r\n",
+            "data: {\"choices\":[\r\n",
+            "data: {\"delta\":{\"reasoning_content\":\"private\",\"content\":\"public\"},\r\n",
+            "data: \"finish_reason\":\"stop\"}]}\r\n\r\n",
+            "data:[DONE]\r\n\r\n: ignored\r\n",
+        );
+        assert_eq!(parse("openai", body).unwrap(), "public");
+        assert_eq!(
+            decode("openai", "text/event-stream", b"data: \xff"),
+            Err(E::Incomplete)
+        );
+    }
+
+    #[test]
+    fn chat_needs_both_stop_and_done_and_must_have_one_safe_assistant_choice() {
+        let start = "data: {\"choices\":[{\"delta\":{\"content\":\"draft\"}}]}\n\n";
+        let stop = "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n";
+        let done = "data: [DONE]\n\n";
+        for body in [
+            format!("{start}{done}"),
+            format!("{start}{stop}"),
+            format!("{start}{stop}{done}{start}"),
+            format!("{start}{stop}{start}{done}"),
+            format!("{start}event: error\ndata: {{\"message\":\"private\"}}\n\n{stop}{done}"),
+            format!("{start}data: {{\"error\":{{\"message\":\"private\"}}}}\n\n{stop}{done}"),
+            format!("{start}data: {{\n\n{stop}{done}"),
+            format!("{start}{}{done}", stop.replace("stop", "length")),
+            format!("{start}{}{done}", stop.replace("stop", "content_filter")),
+            format!(
+                "{}{}{stop}{done}",
+                start.replace("draft", "<thi"),
+                start.replace("draft", "nk>hidden")
+            ),
+            format!(
+                "{}{stop}{done}",
+                start.replace("draft", &"x".repeat(MAX_TEXT + 1))
+            ),
+        ] {
+            assert_eq!(parse("openai", &body), Err(E::Incomplete));
+        }
+        for choices in [
+            json!([{"delta":{}},{"delta":{}}]),
+            json!([{"index":1,"delta":{}}]),
+            json!([{"delta":{"role":"user"}}]),
+            json!([{"delta":{"tool_calls":[{}]}}]),
+            json!([{"delta":{"function_call":{}}}]),
+            json!([{"delta":{"refusal":"no"}}]),
+        ] {
+            let extra = json!({"choices":choices});
+            assert_eq!(
+                parse("openai", &format!("{start}data: {extra}\n\n{stop}{done}")),
+                Err(E::Incomplete)
+            );
+        }
+    }
+
+    #[test]
+    fn responses_must_finish_without_a_refusal_error_or_tool_call() {
+        let completed = "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output_text\":\"public\"}}\n\n";
+        for event in [
+            json!({"type":"response.refusal.delta","delta":"no"}),
+            json!({"type":"response.failed"}),
+            json!({"type":"response.incomplete"}),
+            json!({"type":"response.output_item.added","item":{"type":"function_call"}}),
+            json!({"type":"response.content_part.added","part":{"type":"refusal"}}),
+        ] {
+            assert_eq!(
+                parse("responses", &format!("data: {event}\n\n{completed}")),
+                Err(E::Incomplete)
+            );
+        }
+        assert_eq!(
+            parse(
+                "responses",
+                r#"data: {"type":"response.output_text.done","text":"draft"}"#
+            ),
+            Err(E::Incomplete)
+        );
+    }
+
+    #[test]
+    fn anthropic_requires_ordered_blocks_end_turn_and_message_stop() {
+        let body = r#"data: {"type":"message_start","message":{"role":"assistant","content":[]}}
+
+data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":"public"}}
+
+data: {"type":"content_block_stop","index":0}
+
+data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}
+
+data: {"type":"message_stop"}
+
+"#;
+        assert_eq!(parse("anthropic", body).unwrap(), "public");
+        for invalid in [
+            body.replace("end_turn", "max_tokens"),
+            body.replace("message_stop", "ping"),
+            body.replace("\"type\":\"text\"", "\"type\":\"tool_use\""),
+            body.replace("content_block_stop", "ping"),
+            body.replace("\"index\":0", "\"index\":1"),
+        ] {
+            assert_eq!(parse("anthropic", &invalid), Err(E::Incomplete));
+        }
+    }
+}

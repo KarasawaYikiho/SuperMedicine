@@ -47,6 +47,53 @@ fn drawer(page: &mut Page) -> Result<()> {
     page.until("#hamburger-btn", focused)
 }
 
+pub(super) fn context_keys(page: &mut Page, root: &str, send: &str) -> Result<()> {
+    let toggle = format!("{root} .context-trigger");
+    let popup = format!("{root} .context-panel");
+    page.click(&toggle)?;
+    page.key("Tab", 8)?;
+    page.until(&popup, "e.hidden")?;
+    page.until(&toggle, "e === document.activeElement")?;
+    page.click(&toggle)?;
+    // Search results, if present, follow the filter. Once focus exits, the
+    // panel must not cover the next action, even at the narrow breakpoint.
+    page.fill(
+        &format!("{root} .chat-find"),
+        "no-such-question-in-the-fixture",
+    )?;
+    page.focus(&format!("{root} [data-chat=stars]"))?;
+    page.key("Tab", 0)?;
+    page.until(&popup, "e.hidden")?;
+    page.until(
+        send,
+        "e === document.activeElement && (() => {
+        const r=e.getBoundingClientRect();
+        return e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+    })()",
+    )
+}
+
+pub(super) fn options_keys(page: &mut Page) -> Result<()> {
+    let trigger = "#chat-options > summary";
+    page.click(trigger)?;
+    page.key("Tab", 0)?;
+    page.until("#chat-agent-mode", "e === document.activeElement")?;
+    page.key("Escape", 0)?;
+    page.until("#chat-options", "!e.open")?;
+    page.until(trigger, "e === document.activeElement")?;
+    page.key("Enter", 0)?;
+    page.focus("#chat-options .chat-help > summary")?;
+    page.key("Tab", 0)?;
+    page.until("#chat-options", "!e.open")?;
+    page.until("#messages", "e === document.activeElement")?;
+    page.click("#status-bar")?;
+    page.key("Tab", 0)?;
+    page.until("#web-auth-save", "e === document.activeElement")?;
+    page.key("Escape", 0)?;
+    page.until("#connection", "!e.open")?;
+    page.until("#status-bar", "e === document.activeElement")
+}
+
 pub(super) fn check(page: &mut Page) -> Result<()> {
     finder(page)?;
     page.mobile_viewport(Some((390, 844)))?;
@@ -63,6 +110,9 @@ pub(super) fn check(page: &mut Page) -> Result<()> {
         "#chat-context .context-trigger",
         "e === document.activeElement",
     )?;
+    page.fill("#chat-input", "窄屏草稿")?;
+    context_keys(page, "#chat-context", "#send-btn")?;
+    page.fill("#chat-input", "")?;
     page.mobile_viewport(None)?;
     page.until("#drawer-menu", "!e.inert && innerWidth > 900")?;
     println!(

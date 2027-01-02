@@ -3,6 +3,7 @@ mod external;
 mod figure;
 mod harness;
 mod logs;
+mod output;
 mod studies;
 mod tools;
 use clap::{Parser, Subcommand, ValueEnum};
@@ -486,7 +487,7 @@ fn parse<T: DeserializeOwned>() -> Result<T> {
         .map_err(|_| Error::Invalid("请检查 JSON 格式、字段和数据类型。"))
 }
 fn print_data(data: impl Serialize) -> Result<()> {
-    let mut out = io::stdout().lock();
+    let mut out = output::stdout();
     serde_json::to_writer_pretty(&mut out, &data).map_err(|_| Error::Internal)?;
     writeln!(out).map_err(|_| Error::Internal)
 }
@@ -534,12 +535,7 @@ fn status_summary(status: &Value, terminal: bool, verbose: bool) -> Option<Strin
 fn answer_summary(answer: &Answer) -> String {
     let clean = |text: &str| -> String {
         text.chars()
-            .filter(|&c| {
-                c == '\n'
-                    || c == '\t'
-                    || !c.is_control()
-                        && !matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-            })
+            .filter(|&c| matches!(c, '\n' | '\t') || terminal::printable(c))
             .collect()
     };
     let mut lines = vec![clean(&answer.text)];
@@ -886,8 +882,7 @@ pub fn run() -> Result<()> {
                         save_export(&file, &bytes)?;
                         done()
                     } else {
-                        io::stdout()
-                            .lock()
+                        output::stdout()
                             .write_all(&bytes)
                             .map_err(|_| Error::Internal)
                     }

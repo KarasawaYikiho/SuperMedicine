@@ -111,10 +111,12 @@ pub(super) fn capabilities(platform: Platform, has_bridge: bool) -> Value {
     if platform != Platform::Standalone {
         result["ai_provider"] = json!({"supported_api_formats":{
             "openai":{"api_format":"openai","custom_base_url":true},
+            "responses":{"api_format":"responses","custom_base_url":true},
             "anthropic":{"api_format":"anthropic","custom_base_url":true},
-            "openrouter":{"api_format":"openai","custom_base_url":true}},
+            "openrouter":{"api_format":"openrouter","wire_format":"openai","custom_base_url":true},
+            "ollama":{"api_format":"ollama","custom_base_url":true,"loopback_only":true,"accepts_api_key":false}},
             "secret_redaction":{"required":true,"plain_text_keys_in_manifest_or_docs":false},
-            "config_sources":["SuperMedicine settings","SM_LLM_PROVIDER","SM_LLM_MODEL","SM_LLM_BASE_URL","SM_LLM_API_KEY"],
+            "config_sources":["SuperMedicine settings","SM_LLM_PROVIDER","SM_LLM_MODEL","SM_LLM_API_FORMAT","SM_LLM_BASE_URL","SM_LLM_API_KEY"],
             "custom_base_url":true});
     }
     match platform {

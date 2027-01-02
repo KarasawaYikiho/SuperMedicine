@@ -1,6 +1,6 @@
 {
   "name": "supermedicine",
-  "version": "0.6.4-beta.0",
+  "version": "0.6.5-beta.0",
   "license": "LicenseRef-MITNC-1.0",
   "homepage": "https://github.com/KarasawaYikiho/SuperMedicine",
   "description": "SuperMedicine optional OpenCode integration via a single Rust CLI request.",
@@ -83,7 +83,8 @@
       "openai",
       "responses",
       "anthropic",
-      "openrouter"
+      "openrouter",
+      "ollama"
     ],
     "custom_base_url": true,
     "secret_redaction_required": true,

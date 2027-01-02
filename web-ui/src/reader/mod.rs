@@ -121,7 +121,6 @@ struct Reader {
     format: String,
     content: Option<Rc<str>>,
     selection: String,
-    scroll_chat: bool,
     request: Option<Job>,
     retry: Option<Retry>,
     finder: find::Finder,
@@ -162,6 +161,16 @@ pub fn question_scope() -> Option<(String, u32, Option<String>)> {
                 .filter(|s| !s.trim().is_empty())
                 .map(|_| (r.key.id.clone(), r.position.page, None))
         }
+    })
+    .flatten()
+}
+
+/// Only parked conversations own a separate quote. The active quote stays
+/// with the reading position, including when the reader is closed and reopened.
+pub fn swap_quote(quote: Option<(u32, String)>) -> Option<(u32, String)> {
+    active(|r| {
+        let restored = quote.filter(|(page, _)| (1..=r.pages).contains(page));
+        std::mem::replace(&mut r.position.quote, restored)
     })
     .flatten()
 }
@@ -245,7 +254,6 @@ pub fn open(id: &str, page: Option<u32>, excerpt: &str) -> Ui {
         format: String::new(),
         content: None,
         selection: String::new(),
-        scroll_chat: false,
         request,
         retry: None,
         finder: find::Finder::default(),
@@ -297,9 +305,6 @@ fn verified(key: Key, mut paper: Paper, requested: Option<u32>, excerpt: String)
     });
     view::heading(&key.workspace, &paper);
     chat::enter_paper(&key.id, &paper.title);
-    let thread = el("reader-thread");
-    active(|r| r.scroll_chat = thread.client_height() == 0);
-    thread.set_scroll_top(thread.scroll_height());
     if paper.pages == 0 {
         text(
             "reader-page-status",

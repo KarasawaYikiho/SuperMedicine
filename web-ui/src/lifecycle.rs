@@ -88,7 +88,10 @@ async fn stop_service() -> Ui {
     if !crate::confirm("停止本机服务", message).await {
         return Ok(());
     }
-    let result = api::request("POST", "/api/v1/shutdown", None).await?;
+    disable("stop-service", true);
+    let result = api::request("POST", "/api/v1/shutdown", None).await;
+    disable("stop-service", false);
+    let result = result?;
     if result["status"] != "closing" {
         return Err("服务未停止。".into());
     }
@@ -118,7 +121,13 @@ pub fn mount() -> Ui {
         "stop-service",
         DESKTOP.get() || !html.has_attribute("data-allow-shutdown"),
     );
-    action("stop-service", stop_service)?;
+    // A disabled opener cannot receive focus back from a native modal.
+    // Block a second request only while the shutdown call is in flight.
+    click("stop-service", || {
+        if !el("stop-service").has_attribute("disabled") && query("dialog[open]").is_empty() {
+            task(stop_service());
+        }
+    })?;
     listen(&window(), "beforeunload", |event| {
         if !LEAVING.get() && dirty() {
             event.prevent_default();

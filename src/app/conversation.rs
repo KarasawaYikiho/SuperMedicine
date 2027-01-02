@@ -238,6 +238,29 @@ pub(super) struct Session {
 }
 
 impl Session {
+    pub(super) fn pin_origin(&mut self, app: &App, id: &str) -> Result<()> {
+        let s = &mut self.state;
+        if !s.origins.contains_key(id) {
+            if s.origins.len() >= 512 {
+                return Err(Error::Invalid("会话已关联 512 篇文献，请开启新对话。"));
+            }
+            let paper = app
+                .library
+                .for_workspace(&s.workspace, &s.instance)
+                .paper(&s.workspace, id)?;
+            s.origins
+                .insert(paper.id, (paper.imported_at, paper.updated_at));
+        }
+        Ok(())
+    }
+
+    // Legacy reader turns need the same immutable scope as cursor-based turns.
+    // Serialize only the binding, never a live cursor or any conversation text.
+    pub(super) fn reader_scope(&self) -> impl Serialize + '_ {
+        let s = &self.state;
+        (&s.instance, &s.paper, &s.revision, &s.origins)
+    }
+
     fn parent_present(&self, entries: &VecDeque<Entry>) -> bool {
         self.request.cursor.as_ref().is_none_or(|cursor| {
             entries
@@ -273,7 +296,7 @@ impl Session {
                 .is_ok_and(|queue| self.parent_present(&queue))
     }
 
-    fn check_revision(&self, options: &AskOptions) -> Result<()> {
+    pub(super) fn check_revision(&self, options: &AskOptions) -> Result<()> {
         if options.expected_revision.as_deref() != Some(self.state.revision.as_str()) {
             return Err(ResearchError::ModelChanged.into());
         }
@@ -296,11 +319,18 @@ impl Session {
     async fn compact(&mut self, app: &App, options: &AskOptions) -> Result<()> {
         self.check_revision(options)?;
         let s = &self.state;
+        let limit = (self.request.budget / 4).min(1024);
         if s.recent.is_empty() {
-            return Err(Error::ContextEmpty);
+            // A summary saved at a higher budget can fill a smaller one by
+            // itself. Shorten it locally once, without counting a new turn.
+            if s.summary.is_empty() || s.used() < self.request.budget {
+                return Err(Error::ContextEmpty);
+            }
+            self.state.summary = clip(&s.summary, limit);
+            self.state.method = "local";
+            return Ok(());
         }
         let count = s.cut(self.request.budget);
-        let limit = (self.request.budget / 4).min(1024);
         let summary = app
             .research
             .summarize_conversation(&s.instance, &s.payload(count), limit, options, &|| {
@@ -318,10 +348,15 @@ impl Session {
         Ok(())
     }
 
-    fn publish(self, app: &App, answer: Option<(&Answer, &[Evidence])>) -> Result<Context> {
+    pub(super) fn ensure_current(&self, app: &App) -> Result<()> {
         if !self.current(app) || self.state.revision != app.research.status().revision {
             return Err(Error::ContextExpired);
         }
+        Ok(())
+    }
+
+    fn publish(self, app: &App, answer: Option<(&Answer, &[Evidence])>) -> Result<Context> {
+        self.ensure_current(app)?;
         let s = &self.state;
         let context = Context {
             cursor: Uuid::new_v4().to_string(),
@@ -364,19 +399,8 @@ impl Session {
         sources: &[Evidence],
     ) -> Result<(Answer, Context)> {
         self.check_revision(&options)?;
-        let scoped = app
-            .library
-            .for_workspace(&self.state.workspace, &self.state.instance);
         for item in sources {
-            if !self.state.origins.contains_key(&item.paper_id) {
-                if self.state.origins.len() >= 512 {
-                    return Err(Error::Invalid("会话已关联 512 篇文献，请开启新对话。"));
-                }
-                let p = scoped.paper(&self.state.workspace, &item.paper_id)?;
-                self.state
-                    .origins
-                    .insert(p.id, (p.imported_at, p.updated_at));
-            }
+            self.pin_origin(app, &item.paper_id)?;
         }
         let budget = self.request.budget;
         if !self.request.auto && self.state.used() >= budget {
@@ -580,5 +604,60 @@ mod tests {
         open(None).unwrap().publish(&app, None).unwrap();
         assert!(matches!(open(Some("0".into())), Err(Error::ContextExpired)));
         assert_eq!(app.conversations.entries().unwrap().len(), CAPACITY);
+    }
+
+    #[tokio::test]
+    async fn local_summary_reduction_includes_exact_capacity_and_never_needs_remote_consent() {
+        let root = tempfile::tempdir().unwrap();
+        let app = App::isolated(root.path()).unwrap();
+        let instance = app.library.create_workspace("a", None).unwrap().instance_id;
+        app.research
+            .save_provider(crate::research::ProviderEdit {
+                provider: "test".into(),
+                model: "reader".into(),
+                api_format: "openai".into(),
+                base_url: "https://example.invalid/v1".into(),
+                api_key: Some("synthetic-test-provider-key".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        let profile = app.research.status();
+        assert!(profile.remote);
+        let options = AskOptions {
+            expected_revision: Some(profile.revision),
+            ..Default::default()
+        };
+        for used in [1023, 1024, 1025] {
+            let mut saved = app
+                .conversations
+                .open(&app, "a", &instance, None, Conversation::default())
+                .unwrap();
+            saved.state.summary = "字".repeat(used - 4);
+            saved.state.compacted = 1;
+            saved.state.method = "model";
+            let context = saved.publish(&app, None).unwrap();
+            let action = Conversation {
+                cursor: Some(context.cursor.clone()),
+                budget: 1024,
+                auto: false,
+            };
+            let result = app
+                .compact_conversation("a", &instance, None, options.clone(), action.clone())
+                .await;
+            if used < 1024 {
+                assert!(matches!(result, Err(Error::ContextEmpty)));
+            } else {
+                let reduced = result.unwrap();
+                assert_eq!(reduced.method, "local");
+                assert_eq!(reduced.used, 260);
+                let parent = app
+                    .conversations
+                    .open(&app, "a", &instance, None, action)
+                    .unwrap();
+                assert_eq!(parent.state.used(), used);
+                assert_eq!(parent.state.method, "model");
+            }
+        }
+        assert!(app.research.runs(&instance, 10).unwrap().is_empty());
     }
 }

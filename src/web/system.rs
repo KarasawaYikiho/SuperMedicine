@@ -3,7 +3,7 @@ mod permissions;
 use super::{App, Error, Json, Reply, Router, State, Value, payload, success};
 use crate::{analysis::Analysis, citation, research::ProviderEdit};
 use axum::{
-    extract::Path,
+    extract::{Path, Query},
     routing::{get, post},
 };
 use serde::Deserialize;
@@ -53,12 +53,16 @@ async fn set_mode(State(app): State<App>, Json(body): Json<Mode>) -> Reply {
 }
 async fn providers(State(app): State<App>) -> Reply {
     let mut entries = Vec::new();
+    let mut current = String::new();
     for p in app.research.providers()? {
+        if p.selected {
+            current.clone_from(&p.provider);
+        }
         let mut item = serde_json::to_value(&p).map_err(|_| Error::Internal)?;
         item["current"] = json!(p.selected);
         entries.push(item);
     }
-    payload(json!({"current_provider":app.research.status().provider,"providers":entries}))
+    payload(json!({"current_provider":current,"providers":entries}))
 }
 async fn provider(State(app): State<App>, Path(name): Path<String>) -> Reply {
     let item = app
@@ -69,19 +73,65 @@ async fn provider(State(app): State<App>, Path(name): Path<String>) -> Reply {
         .ok_or(Error::Missing)?;
     payload(item)
 }
-async fn save_provider(State(app): State<App>, Json(edit): Json<ProviderEdit>) -> Reply {
-    payload(app.research.save_provider(edit)?)
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SaveQuery {
+    expected_revision: Option<String>,
+    #[serde(default)]
+    create_only: bool,
 }
-async fn remove_provider(State(app): State<App>, Path(name): Path<String>) -> Reply {
-    app.research.delete_provider(&name)?;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RevisionQuery {
+    expected_revision: Option<String>,
+}
+
+fn checked_revision(value: Option<&str>) -> Result<Option<&str>, Error> {
+    if value.is_some_and(|v| v.trim().is_empty()) {
+        return Err(Error::Invalid("模型配置版本不能为空，请刷新后重试。"));
+    }
+    Ok(value)
+}
+
+async fn save_provider(
+    State(app): State<App>,
+    Query(query): Query<SaveQuery>,
+    Json(edit): Json<ProviderEdit>,
+) -> Reply {
+    let expected = checked_revision(query.expected_revision.as_deref())?;
+    if query.create_only && expected.is_some() {
+        return Err(Error::Invalid("新建模型配置时不能同时指定已有版本。"));
+    }
+    // No precondition preserves the original upsert API for older clients.
+    if query.create_only || expected.is_some() {
+        payload(app.research.save_provider_checked(edit, expected)?)
+    } else {
+        payload(app.research.save_provider(edit)?)
+    }
+}
+async fn remove_provider(
+    State(app): State<App>,
+    Path(name): Path<String>,
+    Query(query): Query<RevisionQuery>,
+) -> Reply {
+    app.research
+        .delete_provider_checked(&name, checked_revision(query.expected_revision.as_deref())?)?;
     success()
 }
 #[derive(Deserialize)]
 struct Selection {
     provider: String,
 }
-async fn select_provider(State(app): State<App>, Json(data): Json<Selection>) -> Reply {
-    app.research.select_provider(&data.provider)?;
+async fn select_provider(
+    State(app): State<App>,
+    Query(query): Query<RevisionQuery>,
+    Json(data): Json<Selection>,
+) -> Reply {
+    app.research.select_provider_checked(
+        &data.provider,
+        checked_revision(query.expected_revision.as_deref())?,
+    )?;
     success()
 }
 async fn diagnose(State(app): State<App>) -> Reply {

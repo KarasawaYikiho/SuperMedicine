@@ -18,6 +18,76 @@ fn submit(screen: &mut Screen, app: &App, rt: &Runtime, value: &str) -> Result<(
 }
 
 #[test]
+fn native_ollama_canonicalizes_loopback_and_skips_the_secret_prompt() {
+    let root = tempfile::tempdir().unwrap();
+    let app = App::isolated(root.path()).unwrap();
+    let rt = Runtime::new().unwrap();
+    let mut screen = Screen::new(None);
+    screen.select(7, &app);
+    screen.focus(Focus::Editor);
+    for value in ["+native", "sample:latest", "Ollama"] {
+        submit(&mut screen, &app, &rt, value).unwrap();
+    }
+    assert!(submit(&mut screen, &app, &rt, "https://example.invalid").is_err());
+    assert!(screen.focus == Focus::Editor);
+    for _ in 0..screen.text().chars().count() {
+        screen.edit(Key::Backspace);
+    }
+    assert!(screen.text().is_empty());
+    submit(
+        &mut screen,
+        &app,
+        &rt,
+        "http://localhost:11434/proxy/api/chat",
+    )
+    .unwrap();
+    assert!(screen.focus == Focus::Consent);
+    assert!(screen.body.contains("Ollama") && screen.body.contains("127.0.0.1:11434/proxy"));
+    assert!(app.research.providers().unwrap().is_empty());
+    submit(&mut screen, &app, &rt, "YES").unwrap();
+    let p = &app.research.providers().unwrap()[0];
+    assert_eq!(p.api_format, "ollama");
+    assert_eq!(p.base_url, "http://127.0.0.1:11434/proxy");
+    assert!(p.selected && !p.remote && !p.has_api_key);
+}
+
+#[test]
+fn switching_to_ollama_must_not_copy_or_silently_erase_a_saved_key() {
+    let root = tempfile::tempdir().unwrap();
+    let app = App::isolated(root.path()).unwrap();
+    let rt = Runtime::new().unwrap();
+    let mut screen = Screen::new(None);
+    screen.select(7, &app);
+    screen.focus(Focus::Editor);
+    for value in [
+        "+sample",
+        "local",
+        "openai",
+        "http://127.0.0.1:11434/v1",
+        "set",
+        "sample-credential",
+        "YES",
+        "edit sample",
+        "",
+        "ollama",
+        "http://localhost:11434",
+    ] {
+        submit(&mut screen, &app, &rt, value).unwrap();
+    }
+    assert!(submit(&mut screen, &app, &rt, "").is_err());
+    screen.insert("set");
+    assert!(screen.text().is_empty() && !screen.masked_input());
+    submit(&mut screen, &app, &rt, "clear").unwrap();
+    assert!(screen.focus == Focus::Consent);
+    assert!(app.research.providers().unwrap()[0].has_api_key);
+    assert!(!draw(&mut screen, 90).contains("sample-credential"));
+    submit(&mut screen, &app, &rt, "YES").unwrap();
+    let p = &app.research.providers().unwrap()[0];
+    assert_eq!(p.api_format, "ollama");
+    assert!(!p.has_api_key && p.selected);
+}
+
+#[test]
 fn provider_form_masks_paste_and_only_saves_after_manual_confirmation() {
     let root = tempfile::tempdir().unwrap();
     let app = App::isolated(root.path()).unwrap();

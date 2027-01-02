@@ -15,6 +15,7 @@ use std::{
 
 pub(super) const SUMMARY: &str = "这份样本报告发布于五月。";
 const ENDPOINT: &str = "/proxy/v1/chat/completions";
+const OLLAMA: &str = "/proxy/api/chat";
 
 #[derive(Default)]
 struct Calls {
@@ -63,6 +64,9 @@ impl Model {
     pub(super) fn url(&self) -> String {
         format!("http://{LOCAL}:{}{ENDPOINT}", self.port)
     }
+    pub(super) fn ollama(&self) -> String {
+        format!("http://{LOCAL}:{}{OLLAMA}", self.port)
+    }
     pub(super) fn verify(&self) -> Result<()> {
         let state = self.state.lock().map_err(|_| "model worker failed")?;
         if let Some(e) = &state.error {
@@ -76,6 +80,9 @@ impl Model {
             (true, false),
             (false, false), // Rewrite of the first workspace question.
             (false, true),  // Explicit continuation of the original second answer.
+            (false, false), // The next conversation is independent.
+            (false, true),  // Deleting it leaves the original cursor intact.
+            (false, false), // Native Ollama starts without a cursor.
         ];
         if state.log != expected {
             return Err(format!("Unexpected model calls or context leak: {:?}", state.log).into());
@@ -92,10 +99,10 @@ impl Drop for Model {
     }
 }
 
-fn read_request(stream: &mut TcpStream) -> Result<Value> {
+fn read_request(stream: &mut TcpStream) -> Result<(bool, Value)> {
     let mut buffer = Vec::new();
     let mut chunk = [0; 8192];
-    let (start, len) = loop {
+    let (start, len, native) = loop {
         if buffer.len() >= 32_768 {
             return Err("Model request headers too large".into());
         }
@@ -108,11 +115,11 @@ fn read_request(stream: &mut TcpStream) -> Result<Value> {
         let mut req = httparse::Request::new(&mut headers);
         if let httparse::Status::Complete(offset) = req.parse(&buffer)? {
             if req.method != Some("POST")
-                || req.path != Some(ENDPOINT)
-                || req
-                    .headers
-                    .iter()
-                    .any(|h| h.name.eq_ignore_ascii_case("Authorization"))
+                || !matches!(req.path, Some(ENDPOINT | OLLAMA))
+                || req.headers.iter().any(|h| {
+                    h.name.eq_ignore_ascii_case("Authorization")
+                        || h.name.eq_ignore_ascii_case("x-api-key")
+                })
             {
                 return Err("Unexpected model route, method or credential".into());
             }
@@ -125,7 +132,7 @@ fn read_request(stream: &mut TcpStream) -> Result<Value> {
             if len > 2 * 1024 * 1024 {
                 return Err("Model request too large".into());
             }
-            break (offset, len);
+            break (offset, len, req.path == Some(OLLAMA));
         }
     };
     if let Some(missing) = (start + len).checked_sub(buffer.len()) {
@@ -134,7 +141,7 @@ fn read_request(stream: &mut TcpStream) -> Result<Value> {
     if buffer.len() != start + len {
         return Err("Model request has the wrong length".into());
     }
-    Ok(serde_json::from_slice(&buffer[start..])?)
+    Ok((native, serde_json::from_slice(&buffer[start..])?))
 }
 
 fn reply(mut stream: TcpStream, state: &Mutex<Calls>) -> Result<()> {
@@ -143,7 +150,10 @@ fn reply(mut stream: TcpStream, state: &Mutex<Calls>) -> Result<()> {
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
-    let request = read_request(&mut stream)?;
+    let (native, request) = read_request(&mut stream)?;
+    if native != (request["model"] == "sample:local") || (native && request["stream"] != false) {
+        return Err("Model format did not match its configured endpoint".into());
+    }
     let messages = &request["messages"];
     let system = messages[0]["content"]
         .as_str()
@@ -171,13 +181,29 @@ fn reply(mut stream: TcpStream, state: &Mutex<Calls>) -> Result<()> {
         "## 分析过程\n资料提到五月 [1]。\n## 结论\n已找到日期 [1]。\n## 局限性\n时间精度仅到月份。"
             .into()
     };
-    let data = serde_json::to_vec(
-        &json!({"choices":[{"finish_reason":"stop","message":{"content":answer}}],
-        "usage":{"prompt_tokens":160,"completion_tokens":48}}),
-    )?;
+    let (mime, data) = if native {
+        let mut lines = Vec::new();
+        for part in [
+            json!({"model":"sample:local","message":{"role":"assistant","thinking":"private-fixture","content":"原生服务。"},"done":false}),
+            json!({"model":"sample:local","message":{"role":"assistant","content":answer},"done":false}),
+            json!({"model":"sample:local","done":true,"done_reason":"stop","prompt_eval_count":79,"eval_count":23}),
+        ] {
+            serde_json::to_writer(&mut lines, &part)?;
+            lines.push(b'\n');
+        }
+        ("application/x-ndjson", lines)
+    } else {
+        (
+            "application/json",
+            serde_json::to_vec(
+                &json!({"choices":[{"finish_reason":"stop","message":{"content":answer}}],
+            "usage":{"prompt_tokens":160,"completion_tokens":48}}),
+            )?,
+        )
+    };
     write!(
         stream,
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         data.len()
     )?;
     stream.write_all(&data)?;

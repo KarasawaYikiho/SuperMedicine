@@ -8,6 +8,7 @@ use tower::ServiceExt;
 mod conversation;
 mod logs;
 mod notes;
+mod providers;
 mod reader;
 mod studies;
 mod upload;
@@ -332,4 +333,73 @@ async fn desktop_appearance_survives_reopen_and_is_private_to_the_desktop() {
     drop(server);
     let browser = router(open(), 8421);
     assert_eq!(send(&browser, "GET", path, Value::Null, None).await.0, 404);
+}
+
+#[tokio::test]
+async fn damaged_desktop_fields_are_isolated_and_reads_never_rewrite_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = App::isolated(dir.path()).unwrap();
+    let path = "/settings/appearance";
+    let server = routes(app.clone(), 8421, Control(None), true);
+    let mut data = json!({"mode":"light","accent":"#345678","background":"#333333",
+        "opacity":42,"glass":false,"motion":false,"fold":false});
+    assert_eq!(send(&server, "POST", path, data.clone(), None).await.0, 200);
+    app.library
+        .transaction(None, true, |tx| {
+            tx.execute(
+                "UPDATE desktop_appearance SET image='invalid-old-image'",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let mut expected = data.clone();
+    expected["image"] = json!("");
+    assert_eq!(
+        send(&server, "GET", path, Value::Null, None).await,
+        (200, expected.clone())
+    );
+    data["opacity"] = json!(28);
+    assert_eq!(send(&server, "POST", path, data, None).await.0, 200);
+    expected["opacity"] = json!(28);
+    assert_eq!(
+        send(&server, "GET", path, Value::Null, None).await.1,
+        expected
+    );
+    app.library
+        .transaction(None, true, |tx| {
+            let raw: String =
+                tx.query_row("SELECT image FROM desktop_appearance", [], |r| r.get(0))?;
+            assert_eq!(raw, "invalid-old-image");
+            tx.execute(
+                "UPDATE desktop_appearance SET mode='bad', accent='not-a-color', opacity=1000",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    expected["mode"] = json!("system");
+    expected["accent"] = json!("");
+    expected["opacity"] = json!(32);
+    assert_eq!(
+        send(&server, "GET", path, Value::Null, None).await.1,
+        expected
+    );
+    expected["image"] = json!("data:image/jpeg;base64,/9j/2Q==");
+    assert_eq!(
+        send(&server, "POST", path, expected.clone(), None).await.0,
+        200
+    );
+    drop(server);
+    drop(app);
+    let reopened = routes(
+        App::isolated(dir.path()).unwrap(),
+        8421,
+        Control(None),
+        true,
+    );
+    assert_eq!(
+        send(&reopened, "GET", path, Value::Null, None).await.1,
+        expected
+    );
 }

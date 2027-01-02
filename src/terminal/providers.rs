@@ -1,7 +1,9 @@
 //! A provider edit never goes through a chat draft, query history or log.
 //! Only the credential field accepts secrets. It has its own masked input.
 use super::{App, Error, Focus, Result, Screen};
-use crate::research::{ProviderEdit, sensitive_input};
+use crate::research::{
+    ProviderEdit, format_label, ollama_cloud, protocol, sensitive_input, validated_base,
+};
 
 #[cfg(test)]
 mod tests;
@@ -12,15 +14,23 @@ enum Step {
     Format,
     Address,
     KeyAction,
+    ClearKey,
     Secret,
     Confirm,
+}
+
+#[derive(Clone, Copy)]
+enum StoredKey {
+    Absent,
+    Locked,
+    Available,
 }
 
 pub(super) struct Form {
     edit: ProviderEdit,
     revision: Option<String>,
     step: Step,
-    key_status: &'static str,
+    key_status: StoredKey,
     pub(super) input: String,
 }
 
@@ -35,23 +45,27 @@ impl Form {
                     ..Default::default()
                 },
                 None,
-                "未设置",
+                StoredKey::Absent,
             ),
             (Some((old, revision)), false) => (
                 ProviderEdit {
                     provider: old.provider,
                     model: old.model,
                     base_url: old.base_url,
-                    api_format: old.api_format,
+                    api_format: if old.invalid_config {
+                        "openai".into()
+                    } else {
+                        old.api_format
+                    },
                     ..Default::default()
                 },
                 Some(revision),
                 if old.key_locked {
-                    "不可用，请重新输入或清除"
+                    StoredKey::Locked
                 } else if old.has_api_key {
-                    "已设置"
+                    StoredKey::Available
                 } else {
-                    "未设置"
+                    StoredKey::Absent
                 },
             ),
             (None, false) => return Err(Error::Invalid("没有这个提供商。输入 +名称 新建。")),
@@ -76,6 +90,7 @@ impl Form {
             Step::Format => "接口类型",
             Step::Address => "服务地址",
             Step::KeyAction => "set 输入新密钥 · clear 清除",
+            Step::ClearKey => "输入 clear 确认清除旧密钥",
             Step::Secret => "API 密钥 · 隐藏输入",
             Step::Confirm => "输入 YES 保存并选用",
         }
@@ -88,15 +103,25 @@ impl Form {
         } else if e.api_key.is_some() {
             "将更新"
         } else {
-            self.key_status
+            match self.key_status {
+                StoredKey::Absent => "未设置",
+                StoredKey::Locked => "不可用，请重新输入或清除",
+                StoredKey::Available => "已设置",
+            }
         };
         let instruction = match self.step {
             Step::Model => "输入模型名称。修改时留空保留原值。",
-            Step::Format => "输入 openai、responses、openrouter 或 anthropic。留空沿用当前类型。",
+            Step::Format => {
+                "输入 openai、responses、openrouter、anthropic 或 ollama。留空沿用当前类型。"
+            }
+            Step::Address if e.api_format == "ollama" => {
+                "Ollama 本机地址，如 http://127.0.0.1:11434。可含代理前缀，原生接口无需密钥。"
+            }
             Step::Address => {
                 "输入完整服务地址，远程须用 HTTPS。修改时留空保留原值。请勿在地址中填写密钥。"
             }
             Step::KeyAction => "输入 set 后再粘贴密钥。clear 清除原密钥。直接回车保留当前状态。",
+            Step::ClearKey => "切换至本机 Ollama 需清除旧密钥。输入 clear 后再确认保存，Esc 取消。",
             Step::Secret => "输入或粘贴密钥后回车。输入内容不会回显。",
             Step::Confirm => {
                 "核对地址和密钥操作。手动输入 YES 保存并选用该配置。此操作不会向模型发送数据。"
@@ -104,7 +129,10 @@ impl Form {
         };
         format!(
             "{instruction}\nEsc 取消本次修改。\n\n提供商    {}\n模型    {}\n接口    {}\n地址    {}\n密钥    {key}",
-            e.provider, e.model, e.api_format, e.base_url
+            e.provider,
+            e.model,
+            format_label(&e.api_format),
+            e.base_url
         )
     }
 
@@ -122,26 +150,35 @@ impl Form {
                 Step::Format
             }
             Step::Format => {
-                if !value.is_empty() {
-                    let format = value.to_ascii_lowercase();
-                    if !matches!(
-                        format.as_str(),
-                        "openai" | "responses" | "openrouter" | "anthropic" | "openai_responses"
-                    ) {
-                        return Err(Error::Invalid("请按上方选项填写接口类型。"));
-                    }
-                    e.api_format = format;
+                let raw = if value.is_empty() {
+                    &e.api_format
+                } else {
+                    value
+                };
+                let (format, _) = protocol(raw).map_err(Error::Invalid)?;
+                if format == "ollama" && ollama_cloud(&e.model) {
+                    return Err(Error::Invalid(
+                        "请按 Esc 返回，使用已下载的 Ollama 本机模型。",
+                    ));
                 }
+                e.api_format = format.into();
                 Step::Address
             }
             Step::Address => {
-                if !value.is_empty() {
-                    e.base_url = value.to_owned();
+                let raw = if value.is_empty() { &e.base_url } else { value };
+                e.base_url = validated_base(raw, &e.api_format)?;
+                match (e.api_format.as_str(), self.key_status) {
+                    ("ollama", StoredKey::Absent) => Step::Confirm,
+                    ("ollama", _) => Step::ClearKey,
+                    _ => Step::KeyAction,
                 }
-                if !e.base_url.starts_with("https://") && !e.base_url.starts_with("http://") {
-                    return Err(Error::Invalid("请填写包含协议的完整服务地址。"));
+            }
+            Step::ClearKey => {
+                if value != "clear" {
+                    return Err(Error::Invalid("请输入 clear 清除旧密钥，或按 Esc 取消。"));
                 }
-                Step::KeyAction
+                e.clear_api_key = true;
+                Step::Confirm
             }
             Step::KeyAction => match value {
                 "set" => Step::Secret,
@@ -174,6 +211,15 @@ pub(super) fn list(app: &App) -> Result<String> {
             .to_owned(),
     ];
     for p in app.research.providers()? {
+        if p.invalid_config {
+            lines.push(format!(
+                "{} {}   ·   需重新配置\n   edit {}",
+                if p.selected { "●" } else { "○" },
+                p.provider,
+                p.provider
+            ));
+            continue;
+        }
         lines.push(format!(
             "{} {}   ·   {}   ·   {}{}   ·   {}\n   {}   {}",
             if p.selected { "●" } else { "○" },
@@ -188,7 +234,7 @@ pub(super) fn list(app: &App) -> Result<String> {
             } else {
                 "未设密钥"
             },
-            p.api_format,
+            format_label(&p.api_format),
             p.base_url
         ));
     }
@@ -215,13 +261,23 @@ impl Screen {
         if sensitive_input(&candidate)
             || self.provider.as_ref().is_some_and(|p| {
                 (p.step == Step::Address && candidate.contains(['?', '#', '@']))
+                    || (p.step == Step::ClearKey && !"clear".starts_with(&candidate))
                     || (p.step == Step::KeyAction
                         && !["set", "clear"]
                             .iter()
                             .any(|cmd| cmd.starts_with(&candidate)))
             })
         {
-            self.notice = "此处不接受密钥。请按提示进入隐藏输入框。".into();
+            self.notice = if self
+                .provider
+                .as_ref()
+                .is_some_and(|p| p.step == Step::ClearKey)
+            {
+                "请输入 clear，或按 Esc 取消。"
+            } else {
+                "此处不接受密钥。请按提示进入隐藏输入框。"
+            }
+            .into();
             return false;
         }
         true

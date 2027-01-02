@@ -47,6 +47,26 @@ fn bare_cli_discovers_three_hosts_without_loading_external_state() {
 }
 
 #[test]
+fn advertised_model_formats_match_the_runtime_and_describe_local_ollama() {
+    let manifest: Value =
+        serde_json::from_str(include_str!("../../adapters/opencode/plugin.json")).unwrap();
+    let reply = run(opts(&["--platform", "opencode", "capabilities"]));
+    let formats = &reply["result"]["ai_provider"]["supported_api_formats"];
+    let advertised = manifest["ai_provider"]["supported_api_formats"]
+        .as_array()
+        .unwrap();
+    assert_eq!(formats.as_object().unwrap().len(), advertised.len());
+    for name in advertised {
+        let id = name.as_str().unwrap();
+        assert_eq!(crate::research::protocol(id).unwrap().0, id);
+        assert_eq!(formats[id]["api_format"], id);
+    }
+    assert_eq!(formats["ollama"]["loopback_only"], true);
+    assert_eq!(formats["ollama"]["accepts_api_key"], false);
+    assert_eq!(formats["openrouter"]["wire_format"], "openai");
+}
+
+#[test]
 fn six_embedded_skills_are_explicit_and_not_accessible_by_path() {
     let manifest: Value =
         serde_json::from_str(include_str!("../../adapters/opencode/plugin.json")).unwrap();

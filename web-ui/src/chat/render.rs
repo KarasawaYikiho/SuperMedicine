@@ -18,6 +18,35 @@ pub(super) fn scroll(surface: Surface, follow: bool) {
     }
     panel::latest(surface);
 }
+
+pub(super) fn remember(surface: Surface) {
+    let list = el(surface.thread());
+    if list.client_height() > 0
+        && let Some(session) = surface.current()
+    {
+        let top = list.scroll_top();
+        session.borrow_mut().scroll_top =
+            (list.scroll_height() - list.client_height() - top > 2).then_some(top);
+    }
+}
+
+pub(super) fn restore(surface: Surface) {
+    let list = el(surface.thread());
+    if list.client_height() > 0
+        && let Some(session) = surface.current()
+    {
+        let top = session.borrow().scroll_top;
+        let position = top.unwrap_or_else(|| {
+            if el(surface.list()).child_element_count() == 0 {
+                0
+            } else {
+                list.scroll_height()
+            }
+        });
+        list.set_scroll_top(position);
+        panel::latest(surface);
+    }
+}
 pub(super) fn control(parent: &Element, key: &str, label: &str) -> HtmlElement {
     let btn = child(parent, "button", "context-action", label);
     attr(&btn, "type", "button");
@@ -234,7 +263,6 @@ pub(super) fn redraw(surface: Surface) {
             Response::new(surface, &turn.question).finish(index, turn, false);
         }
     }
-    scroll(surface, true);
 }
 
 fn replay(surface: Surface, index: usize, edit: bool) {
@@ -340,7 +368,7 @@ fn action(surface: Surface, trigger: Element, index: usize) -> Ui {
             state.editing = None;
             drop(state);
             surface.controls();
-            surface.feedback(&format!("下一条问题将从第 {} 轮继续。", index + 1), false);
+            surface.feedback("", false);
             panel::update(surface);
             surface.focus();
         }

@@ -9,7 +9,8 @@ use ratatui::{
 use std::{collections::VecDeque, ops::Range};
 use unicode_width::UnicodeWidthStr;
 
-pub(super) fn printable(c: char) -> bool {
+/// Printable in a terminal cell. Each output format handles its own line breaks.
+pub fn printable(c: char) -> bool {
     !c.is_control()
         && !matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
@@ -292,17 +293,19 @@ pub(super) fn render(frame: &mut Frame, state: &mut Screen) {
             Focus::Consent if state.page == super::TOOLS => {
                 "确认本机导入 · 手动输入 YES · Esc 取消"
             }
+            Focus::Consent if state.removal.is_some() => "确认移除 · 手动输入 YES",
             Focus::Consent => "确认远程发送",
             Focus::Editor if state.page == super::THEME => "主题设置",
             _ => HINTS[state.page],
         };
-        let border = if state.focus == Focus::Consent && state.page == 1 {
-            colors.danger
-        } else if active {
-            colors.accent
-        } else {
-            colors.muted
-        };
+        let border =
+            if state.focus == Focus::Consent && (state.page == 1 || state.removal.is_some()) {
+                colors.danger
+            } else if active {
+                colors.accent
+            } else {
+                colors.muted
+            };
         let field = Block::bordered()
             .title(format!("  {hint}  "))
             .border_style(Style::default().fg(border));
@@ -366,7 +369,7 @@ pub(super) fn render(frame: &mut Frame, state: &mut Screen) {
     } else {
         colors.notice
     };
-    frame.render_widget(Paragraph::new(message).fg(color), footer);
+    frame.render_widget(Paragraph::new(clean(message)).fg(color), footer);
     if state.focus == Focus::Palette {
         let matches = state.matching_pages();
         let height = (matches.len().max(1) as u16 + 2).min(main.height);
@@ -421,6 +424,27 @@ fn unicode_cursor_and_clipping() {
     assert_eq!(hit(t, end, 5, 2), "前👩‍🔬".len());
     assert_eq!(hit(t, end, 5, 4), end);
 }
+#[test]
+fn terminal_cells_do_not_replay_direction_controls_or_escape_characters() {
+    use ratatui::{Terminal, backend::TestBackend};
+    let mut screen = Screen::new(None);
+    screen.body = "甲\u{061c}乙\u{202e}丙".into();
+    screen.notice = "A\u{1b}B\u{2066}C".into();
+    let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    term.draw(|frame| render(frame, &mut screen)).unwrap();
+    let text = term
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect::<String>();
+    assert!(text.contains("ABC"));
+    assert!(text.chars().all(printable));
+    assert!(screen.body.contains('\u{202e}'));
+    assert!(screen.notice.contains('\u{2066}'));
+}
+
 #[test]
 fn narrow_and_wide_frames_preserve_drafts() {
     use ratatui::{Terminal, backend::TestBackend};

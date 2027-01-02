@@ -3,9 +3,15 @@
 use std::{env, error::Error, fs, path::PathBuf, process::Command};
 
 fn main() -> Result<(), Box<dyn Error>> {
-    // The table parser is shared with the native chart reader via #[path].
-    // A change there must also invalidate the embedded browser binary.
-    for path in ["web-ui", "src/figure/table.rs", "Cargo.toml", "Cargo.lock"] {
+    // Shared Rust modules imported via #[path] must also invalidate the
+    // browser binary embedded by this build script.
+    for path in [
+        "web-ui",
+        "shared",
+        "src/figure/table.rs",
+        "Cargo.toml",
+        "Cargo.lock",
+    ] {
         println!("cargo::rerun-if-changed={path}");
     }
     let out = PathBuf::from(env::var_os("OUT_DIR").ok_or("missing build output directory")?);

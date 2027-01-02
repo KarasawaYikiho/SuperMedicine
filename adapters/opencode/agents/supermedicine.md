@@ -24,4 +24,4 @@ Use `opencode.capabilities` to check available tools. Respect workspace restrict
 
 ## AI Provider Configuration
 
-Read the provider, model, API format and base URL from SuperMedicine settings, `SM_LLM_*` or the project configuration. Confirm the selected destination before sharing excerpts with an OpenAI-compatible or Anthropic-compatible endpoint or OpenRouter. Replace keys with `<redacted>` and omit raw logs, private endpoints and identifying details.
+Read the provider, model, API format and base URL from SuperMedicine settings, `SM_LLM_*` or the project configuration. Check the destination before sharing excerpts through OpenAI, Responses, OpenRouter, Anthropic or a proxy. Native Ollama uses a loopback address and a downloaded model without an API key. Replace keys with `<redacted>` and omit raw logs, private endpoints and identifying details.

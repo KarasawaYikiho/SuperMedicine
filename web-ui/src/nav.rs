@@ -268,6 +268,10 @@ fn shortcut(key: KeyboardEvent) {
             .find(|id| el(id).has_attribute("open"))
         {
             flag(&el(item), "open", false);
+            key.prevent_default();
+            if let Ok(Some(summary)) = el(item).query_selector(":scope > summary") {
+                let _ = summary.unchecked_ref::<web_sys::HtmlElement>().focus();
+            }
         } else if page() == "chat" && !el("cancel-chat").hidden() {
             el("cancel-chat").click();
         }
@@ -345,13 +349,20 @@ pub fn mount() -> Ui {
             shortcut(key);
         }
     })?;
-    listen(&document(), "pointerdown", |event| {
-        for id in ["chat-options", "connection"] {
-            if target(&event, &format!("#{id}")).is_none() {
-                flag(&el(id), "open", false);
+    for name in ["pointerdown", "focusin"] {
+        listen(&document(), name, |event| {
+            // A confirmation dialog temporarily owns focus. Keep its launcher
+            // visible so the browser can restore focus when it is cancelled.
+            if target(&event, "dialog.app-dialog[open]").is_some() {
+                return;
             }
-        }
-    })?;
+            for id in ["chat-options", "connection"] {
+                if el(id).has_attribute("open") && target(&event, &format!("#{id}")).is_none() {
+                    flag(&el(id), "open", false);
+                }
+            }
+        })?;
+    }
     listen(&document(), "click", |event| {
         if let Some(node) = target(&event, ".toast") {
             node.remove();

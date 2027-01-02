@@ -30,28 +30,62 @@ fn enabled() -> bool {
     true
 }
 
+fn valid_mode(mode: &str) -> bool {
+    matches!(mode, "dark" | "light" | "system")
+}
+
+fn valid_color(color: &str) -> bool {
+    color.is_empty()
+        || (color.len() == 7
+            && color.starts_with('#')
+            && color[1..].bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+fn valid_image(url: &str) -> bool {
+    url.is_empty()
+        || (url.len() <= 1_500_000
+            && url
+                .strip_prefix("data:image/jpeg;base64,")
+                .and_then(|s| STANDARD.decode(s).ok())
+                .is_some_and(|bytes| {
+                    bytes.starts_with(&[255, 216, 255]) && bytes.ends_with(&[255, 217])
+                }))
+}
+
 impl Appearance {
     fn valid(&self) -> bool {
-        let color = |s: &str| {
-            s.is_empty()
-                || (s.len() == 7
-                    && s.starts_with('#')
-                    && s[1..].bytes().all(|b| b.is_ascii_hexdigit()))
-        };
-        matches!(self.mode.as_str(), "dark" | "light" | "system")
-            && color(&self.accent)
-            && color(&self.background)
+        valid_mode(&self.mode)
+            && valid_color(&self.accent)
+            && valid_color(&self.background)
             && self.opacity <= 100
-            && self.image.as_deref().is_none_or(|url| {
-                url.is_empty()
-                    || (url.len() <= 1_500_000
-                        && url
-                            .strip_prefix("data:image/jpeg;base64,")
-                            .and_then(|s| STANDARD.decode(s).ok())
-                            .is_some_and(|bytes| {
-                                bytes.starts_with(&[255, 216, 255]) && bytes.ends_with(&[255, 217])
-                            }))
-            })
+            && self.image.as_deref().is_none_or(valid_image)
+    }
+
+    // A damaged optional field must not mask the other settings or send any
+    // unvalidated URL to the webview. Recovery is read-only; an omitted image
+    // on the next write still preserves the original value in SQLite.
+    fn restore(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        let text = |index: usize, valid: fn(&str) -> bool, default: &str| {
+            let raw = row.get_ref(index)?.as_str().unwrap_or_default();
+            Ok::<_, rusqlite::Error>(if valid(raw) { raw } else { default }.to_owned())
+        };
+        let enabled =
+            |index: usize| Ok::<_, rusqlite::Error>(row.get_ref(index)?.as_i64() != Ok(0));
+        Ok(Self {
+            mode: text(0, valid_mode, "system")?,
+            accent: text(1, valid_color, "")?,
+            background: text(2, valid_color, "")?,
+            opacity: row
+                .get_ref(3)?
+                .as_i64()
+                .ok()
+                .filter(|n| (0..=100).contains(n))
+                .unwrap_or(32) as u8,
+            image: Some(text(4, valid_image, "")?),
+            glass: enabled(5)?,
+            motion: enabled(6)?,
+            fold: enabled(7)?,
+        })
     }
 }
 
@@ -66,22 +100,11 @@ async fn read(State(app): State<App>) -> Reply {
                 .query_row(
                     "SELECT mode,accent,background,opacity,image,glass,motion,fold FROM desktop_appearance WHERE id=1",
                     [],
-                    |r| {
-                        Ok(Appearance {
-                            mode: r.get(0)?,
-                            accent: r.get(1)?,
-                            background: r.get(2)?,
-                            opacity: r.get(3)?,
-                            image: r.get(4)?,
-                            glass: r.get(5)?,
-                            motion: r.get(6)?,
-                            fold: r.get(7)?,
-                        })
-                    },
+                    Appearance::restore,
                 )
                 .optional()?)
         })?;
-        payload(stored.filter(Appearance::valid))
+        payload(stored)
     })
     .await
 }

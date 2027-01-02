@@ -32,7 +32,7 @@ pub(super) fn editor(page: &mut Page) -> Result<()> {
     page.click("#btn-add-experience")?;
     page.fill("#exp-title", "跨区保存")?;
     page.fill("#exp-summary", "第一行")?;
-    page.new_line()?;
+    page.key("Enter", 0)?;
     page.insert("第二行")?;
     page.value("#exp-summary", "第一行\n第二行")?;
     page.fill("#exp-ws-select", "draft-b")?;
@@ -86,6 +86,7 @@ pub(super) fn stop(page: &mut Page, server: &mut Process) -> Result<()> {
     page.key("Escape", 0)?;
     page.count(".app-dialog", 0)?;
     page.text("#status-text", "已连接")?;
+    page.until("#stop-service", "e === document.activeElement")?;
     page.click("#stop-service")?;
     page.click(".app-dialog .btn-danger")?;
     page.text("#status-text", "已停止")?;

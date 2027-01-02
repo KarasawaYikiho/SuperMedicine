@@ -278,12 +278,19 @@ fn edit_branches(page: &mut Page, second: &str) -> Result<()> {
     page.click("#messages [data-turn='1'] [data-chat=edit]")?;
     page.fill("#chat-input", "quartzprobe fork")?;
     page.click("#messages [data-turn='1'] [data-chat=branch]")?;
+    page.text("#chat-edit-label", "从第 2 轮继续")?;
+    page.text("#chat-cancel-edit", "回到最新")?;
+    page.click("#chat-cancel-edit")?;
     page.until("#chat-editing", "e?.hidden")?;
+    page.value("#chat-input", "quartzprobe fork")?;
+    page.click("#messages [data-turn='1'] [data-chat=branch]")?;
+    page.text("#chat-edit-label", "从第 2 轮继续")?;
     page.value("#chat-input", "quartzprobe fork")?;
     page.click("#send-btn")?;
     page.count("#messages .chat-tools", 4)?;
-    page.check_stream(5, false, Some(second))?;
-    page.text("#chat-context .context-turns", "3 轮 · 保留 2")
+    let last = page.check_stream(5, false, Some(second))?;
+    page.text("#chat-context .context-turns", "3 轮 · 保留 2")?;
+    super::conversations::workspace(page, &last)
 }
 
 fn reader_chat(page: &mut Page) -> Result<()> {
@@ -309,6 +316,7 @@ fn reader_chat(page: &mut Page) -> Result<()> {
     page.until("#reader-editing", "e?.getClientRects().length")?;
     page.text("#reader-scope", "选文")?;
     page.fill("#reader-question", "论文草稿")?;
+    super::conversations::paper(page)?;
     page.click("#reader-cancel-edit")?;
     page.until("#reader-editing", "e?.hidden")?;
     page.value("#reader-question", "论文草稿")?;
@@ -321,7 +329,8 @@ fn reader_chat(page: &mut Page) -> Result<()> {
     page.click("#reader-context .context-trigger")?;
     page.click("#reader-context [data-chat=compact]")?;
     page.text("#reader-messages .context-checkpoint", SUMMARY)?;
-    page.click("#reader-clear")?;
+    page.click("#reader-context .context-trigger")?;
+    page.click("#reader-context [data-chat=clear]")?;
     page.click(".app-dialog .btn-danger")?;
     page.count("#reader-messages .reader-turn", 0)?;
     page.click("#reader-close")?;
@@ -497,6 +506,10 @@ fn recreate(page: &mut Page) -> Result<()> {
     page.click("[data-tab=chat]")?;
     page.value("#chat-input", "")?;
     page.count("#messages .chat-turn", 0)?;
+    page.click("#chat-threads")?;
+    page.count("#thread-list .thread-row", 1)?;
+    page.text("#thread-list", "新对话 1")?;
+    page.key("Escape", 0)?;
     page.click("[data-tab=dialog]")?;
     page.text("#dialog-tbody", "暂无对话历史")?;
     page.click("[data-tab=experiments]")?;
@@ -525,6 +538,7 @@ pub(super) fn check(page: &mut Page, dir: &Path, downloads: &Path, model: &Model
     reader_chat(page)?;
     activity(page, downloads)?;
     edit_branches(page, &second)?;
+    super::providers::check(page, model)?;
     model.verify()?;
     println!(
         "[INFO]BROWSER_SCENARIO_PASSED: edit, erase, failed retry, draft cancellation and branch cursors"

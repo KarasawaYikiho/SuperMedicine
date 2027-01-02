@@ -1,6 +1,6 @@
 //! Each operation owns a browser abort signal. Only the still-active operation
 //! can update the conversation, even after switching away and back.
-use super::{Paper, Surface, Thread, Workspace, history::Question, panel, render};
+use super::{Paper, Surface, Thread, Workspace, history::Question, panel, render, switcher};
 use crate::{api, dialog::Dialog, dom::*, reader};
 use serde_json::{Value, json};
 use wasm_bindgen::JsValue;
@@ -38,6 +38,18 @@ impl Operation {
                 .as_ref()
                 .is_some_and(|job| job.signal() == self.signal)
     }
+    fn note_expiration(&self, error: &JsValue, parent: Option<&str>) {
+        if self.current()
+            && api::Problem::ContextExpired.matches(error)
+            && let Some(parent) = parent
+        {
+            self.session
+                .borrow_mut()
+                .history
+                .expired
+                .insert(parent.to_owned());
+        }
+    }
     fn finish(&self, result: Ui) {
         if !self.current() {
             return;
@@ -46,7 +58,12 @@ impl Operation {
         self.view.controls();
         panel::update(self.view);
         if let Err(e) = result {
-            self.view.feedback(&api::reason(&e), true);
+            let state = self.session.borrow();
+            if !api::Problem::ContextExpired.matches(&e)
+                || !state.history.needs_restart(state.editing)
+            {
+                self.view.feedback(&api::reason(&e), true);
+            }
         }
         self.view.focus();
     }
@@ -66,7 +83,14 @@ impl Operation {
             .as_str()
             .filter(|s| !s.is_empty())
             .ok_or("请重新核对模型配置。")?;
-        let remote = model["remote"].as_bool().ok_or("无法确认模型服务地址。")?;
+        let local_trim = compact
+            && self
+                .session
+                .borrow()
+                .history
+                .current()
+                .is_some_and(|t| t.after.retained == 0);
+        let remote = !local_trim && model["remote"].as_bool().ok_or("无法确认模型服务地址。")?;
         if remote {
             let dialog = Dialog::new(if compact {
                 "压缩对话上下文"
@@ -145,7 +169,8 @@ impl Operation {
                 row.event(kind, value);
             }
         })
-        .await?;
+        .await
+        .inspect_err(|e| self.note_expiration(e, start.prior.as_deref()))?;
         if !self.current() {
             return Ok(());
         }
@@ -178,9 +203,12 @@ impl Operation {
         self.view.feedback("", false);
         Ok(())
     }
-    async fn clear(&self) -> Ui {
+    async fn revoke(&self, target: &Thread) -> Ui {
         let (ws, paper, cursors) = {
-            let s = self.session.borrow();
+            let s = target.borrow();
+            if s.owner != self.session.borrow().owner {
+                return Err("当前工作区或论文已更换。".into());
+            }
             (
                 s.owner.ws.clone(),
                 s.owner.paper.clone(),
@@ -200,6 +228,10 @@ impl Operation {
             )
             .await?;
         }
+        Ok(())
+    }
+    async fn clear(&self) -> Ui {
+        self.revoke(&self.session).await?;
         if !self.current() {
             return Ok(());
         }
@@ -207,7 +239,9 @@ impl Operation {
             let mut s = self.session.borrow_mut();
             s.history.active = None;
             s.history.log.clear();
+            s.history.expired.clear();
             s.editing = None;
+            s.scroll_top = None;
         }
         if self.view == Paper {
             reader::clear_quote();
@@ -236,7 +270,8 @@ impl Operation {
             Some(&body),
             Some(&self.signal),
         )
-        .await?;
+        .await
+        .inspect_err(|e| self.note_expiration(e, body["conversation"]["cursor"].as_str()))?;
         if !self.current() {
             return Ok(());
         }
@@ -275,6 +310,34 @@ pub(super) fn submit(
     });
 }
 
+pub(super) fn delete(view: Surface, target: Thread) {
+    let Some(current) = view.current() else {
+        return;
+    };
+    if view.busy() {
+        return;
+    }
+    let message = format!(
+        "删除「{}」的问答、草稿和上下文？已保存的历史摘要会保留。",
+        target.borrow().name()
+    );
+    task(async move {
+        if !crate::confirm("删除对话", &message).await || !view.owns(&current) {
+            return Ok(());
+        }
+        switcher::dismiss(view);
+        let op = Operation::begin(view, current)?;
+        panel::live(view, "正在删除");
+        let result = op.revoke(&target).await;
+        let removed = result.is_ok() && op.current();
+        op.finish(result);
+        if removed {
+            switcher::removed(view, &target);
+        }
+        Ok(())
+    });
+}
+
 pub(super) fn manage(view: Surface, clear: bool) {
     let Some(session) = view.current() else {
         return;
@@ -282,13 +345,7 @@ pub(super) fn manage(view: Surface, clear: bool) {
     if view.busy() {
         return;
     }
-    if !clear
-        && session
-            .borrow()
-            .history
-            .current()
-            .is_none_or(|t| t.after.retained == 0)
-    {
+    if !clear && !session.borrow().history.can_compact() {
         view.feedback("暂无可压缩的问答。", false);
         return;
     }
@@ -296,12 +353,8 @@ pub(super) fn manage(view: Surface, clear: bool) {
     task(async move {
         if clear
             && !crate::confirm(
-                if view == Paper {
-                    "清空本文对话"
-                } else {
-                    "新对话"
-                },
-                "清除当前窗口的问答和上下文？已保存的历史摘要与草稿会保留。",
+                "清空当前对话",
+                "清除这条对话的问答和上下文？其他对话、已保存的历史摘要与草稿会保留。",
             )
             .await
         {

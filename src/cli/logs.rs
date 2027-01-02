@@ -190,7 +190,7 @@ async fn follow(
     loop {
         let page = lib.read_logs(&filter, cursor, limit)?;
         {
-            let mut stdout = io::stdout().lock();
+            let mut stdout = super::output::stdout();
             for row in page.entries {
                 let line = if read.json {
                     serde_json::to_string(&row).map_err(|_| Error::Internal)?

@@ -37,8 +37,10 @@ pub struct ModelStatus {
 
 #[derive(Clone, Serialize)]
 pub struct ProviderInfo {
+    pub invalid_config: bool,
     pub key_locked: bool,
     pub provider: String,
+    pub revision: String,
     pub model: String,
     pub api_format: String,
     pub base_url: String,
@@ -91,69 +93,34 @@ fn name(raw: &str) -> Result<String> {
     Ok(name)
 }
 
-const CHAT: &str = "/chat/completions";
-const RESPONSES: &str = "/responses";
-const MESSAGES: &str = "/messages";
+#[path = "../../shared/endpoint.rs"]
+mod endpoint;
+pub(crate) use endpoint::{format_label, ollama_cloud, protocol};
+
+pub(crate) fn validated_base(raw: &str, format: &str) -> Result<String> {
+    Ok(destination(raw, format)?.base)
+}
 
 pub(super) fn api_path(format: &str) -> Result<&'static str> {
-    match format {
-        "openai" | "openrouter" => Ok(CHAT),
-        "responses" => Ok(RESPONSES),
-        "anthropic" => Ok(MESSAGES),
-        _ => Err(E::Config),
-    }
+    protocol(format)
+        .map(|(_, route)| route)
+        .map_err(|_| E::Config)
 }
 
-fn safe_path(path: &str) -> bool {
-    if path.starts_with('/')
-        || path.contains("//")
-        || path.split('/').any(|part| matches!(part, "." | ".."))
-    {
-        return false;
-    }
-    let mut decoded = Vec::with_capacity(path.len());
-    let mut bytes = path.bytes();
-    while let Some(byte) = bytes.next() {
-        if byte != b'%' {
-            decoded.push(byte);
-            continue;
-        }
-        let mut hex = || bytes.next().and_then(|b| char::from(b).to_digit(16));
-        let (Some(high), Some(low)) = (hex(), hex()) else {
-            return false;
-        };
-        let value = ((high << 4) | low) as u8;
-        if value.is_ascii_control() || b"./\\?#%".contains(&value) {
-            return false;
-        }
-        decoded.push(value);
-    }
-    std::str::from_utf8(&decoded).is_ok_and(|s| !guard::sensitive(s, "") && !guard::controls(s))
-}
-
-fn endpoint(raw: &str, format: &str) -> Result<(String, bool)> {
-    if raw.len() > 2048
-        || !raw.is_ascii()
-        || raw.contains('\\')
-        || raw.chars().any(|c| c.is_whitespace() || c.is_control())
-        || guard::sensitive(raw, "")
-    {
-        return Err(E::Config);
-    }
-    // Check the submitted path before URL normalization removes dot segments.
-    // A reverse proxy and the client must resolve the same route.
-    let (_, rest) = raw.split_once("://").ok_or(E::Config)?;
-    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
-    if authority.is_empty()
-        || authority.contains(['@', '%'])
-        || authority.ends_with(':')
-        || !safe_path(path)
-    {
-        return Err(E::Config);
-    }
-    let mut url = Url::parse(raw).map_err(|_| E::Config)?;
-    if !matches!(url.scheme(), "https" | "http")
-        || url.host_str().is_none()
+fn destination(raw: &str, format: &str) -> Result<endpoint::Endpoint> {
+    let endpoint = endpoint::parse(raw, format).map_err(|_| E::Config)?;
+    // Validate the exact request target again with the transport's parser.
+    // Do not bind credentials to a spelling the transport would reinterpret.
+    let target = format!("{}{}", endpoint.base, endpoint.route);
+    let url = Url::parse(&target).map_err(|_| E::Config)?;
+    let host = url.host_str().ok_or(E::Config)?;
+    let local = host == "[::1]"
+        || host
+            .parse::<std::net::Ipv4Addr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    if url.as_str() != target
+        || local == endpoint.remote
+        || !(url.scheme() == "https" || (local && url.scheme() == "http"))
         || url.port() == Some(0)
         || !url.username().is_empty()
         || url.password().is_some()
@@ -162,59 +129,23 @@ fn endpoint(raw: &str, format: &str) -> Result<(String, bool)> {
     {
         return Err(E::Config);
     }
-    // Never let DNS, a redirect or a system proxy decide what "local" means.
-    let raw_host = authority.split(':').next().ok_or(E::Config)?;
-    if url
-        .host_str()
-        .is_some_and(|s| s.parse::<std::net::Ipv4Addr>().is_ok() && s != raw_host)
-    {
-        // Reject abbreviated, octal and integer IPv4 spellings.
-        return Err(E::Config);
-    }
-    if url.host_str() == Some("localhost") {
-        url.set_host(Some("127.0.0.1")).map_err(|_| E::Config)?;
-    }
-    let host = url.host_str().ok_or(E::Config)?;
-    let remote = host != "[::1]"
-        && !host
-            .parse::<std::net::Ipv4Addr>()
-            .is_ok_and(|ip| ip.is_loopback());
-    if remote && url.scheme() != "https" {
-        return Err(E::Config);
-    }
-    let mut base = url.as_str().trim_end_matches('/');
-    let path = url.path().trim_end_matches('/');
-    let routes = [CHAT, RESPONSES, MESSAGES];
-    if let Some(suffix) = routes.iter().find(|&&suffix| path.ends_with(suffix)) {
-        let prefix = path.strip_suffix(suffix).ok_or(E::Config)?;
-        if *suffix != api_path(format)? || routes.iter().any(|&route| prefix.ends_with(route)) {
-            return Err(E::Config);
-        }
-        base = base.strip_suffix(suffix).ok_or(E::Config)?;
-    }
-    Ok((base.to_owned(), remote))
+    Ok(endpoint)
 }
 
 impl Profile {
     fn new(edit: &ProviderEdit, key: String, revision: String) -> Result<Self> {
         let provider = name(&edit.provider)?;
         let model = edit.model.trim().to_string();
-        let api_format = match edit.api_format.trim().to_lowercase().as_str() {
-            "openai" => "openai",
-            "openrouter" => "openrouter",
-            "responses" | "openai_responses" => "responses",
-            "anthropic" => "anthropic",
-            _ => return Err(E::Config),
-        }
-        .to_owned();
-        let (base_url, remote) = endpoint(&edit.base_url, &api_format)?;
+        let endpoint = destination(&edit.base_url, &edit.api_format)?;
         if model.is_empty()
             || model.len() > 256
             || model.chars().any(char::is_control)
+            || (endpoint.format == "ollama" && (!key.is_empty() || ollama_cloud(&model)))
             || key.len() > 4096
             || !key.bytes().all(|byte| byte.is_ascii_graphic())
             || guard::sensitive(&model, &key)
-            || guard::sensitive(&base_url, &key)
+            || endpoint.contains_key(&key)
+            || guard::sensitive(&endpoint.base, &key)
             || guard::sensitive(&provider, &key)
         {
             return Err(E::Config);
@@ -223,11 +154,11 @@ impl Profile {
             key_locked: false,
             provider,
             model,
-            api_format,
-            base_url,
+            api_format: endpoint.format.to_owned(),
+            base_url: endpoint.base,
             api_key: key,
             explicit_key_env: false,
-            remote,
+            remote: endpoint.remote,
             revision,
             timeout: 60.0,
             generation: BTreeMap::new(),
@@ -240,8 +171,10 @@ impl Profile {
 
     fn info(&self, selected: bool, read_only: bool) -> ProviderInfo {
         ProviderInfo {
+            invalid_config: false,
             key_locked: self.key_locked,
             provider: self.provider.clone(),
+            revision: self.revision.clone(),
             model: self.model.clone(),
             api_format: self.api_format.clone(),
             base_url: self.base_url.clone(),
@@ -255,6 +188,7 @@ impl Profile {
     fn options(&mut self, raw: &Value) -> Result<()> {
         let anthropic = self.api_format == "anthropic";
         let responses = self.api_format == "responses";
+        let ollama = self.api_format == "ollama";
         // Custom headers must never be silently forwarded to a different URL.
         if raw
             .get("headers")
@@ -279,7 +213,7 @@ impl Profile {
                 "max_tokens" | "max_output_tokens" | "top_k" => {
                     let count = unsigned(value)?;
                     if !(1..=1_000_000).contains(&count)
-                        || (field == "top_k" && !anthropic)
+                        || (field == "top_k" && !anthropic && !ollama)
                         || (field == "max_output_tokens"
                             && (!responses || raw.get("max_tokens").is_some()))
                     {
@@ -295,7 +229,7 @@ impl Profile {
                             (0.0..=if anthropic { 1.0 } else { 2.0 }).contains(&number)
                         }
                         "top_p" => number > 0.0 && number <= 1.0,
-                        _ => !anthropic && !responses && (-2.0..=2.0).contains(&number),
+                        _ => !anthropic && !responses && !ollama && (-2.0..=2.0).contains(&number),
                     };
                     if !valid {
                         return Err(E::Config);
@@ -386,48 +320,119 @@ impl External {
     }
 }
 
-fn native(conn: &Connection, id: &str) -> Result<Option<Profile>> {
-    let row = conn
-        .query_row(
-            "SELECT model,format,url,key,revision FROM providers WHERE name=?1",
-            [id],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, String>(4)?,
-                ))
-            },
-        )
-        .optional()?;
-    row.map(|(model, api_format, base_url, key, revision)| {
-        let credential = Binding {
-            provider: id,
-            url: &base_url,
-            format: &api_format,
-            revision: &revision,
+// Invalid records must not be represented by a usable Profile. A record whose
+// identity cannot be verified is neither a repair candidate nor an empty slot.
+enum Native {
+    Valid(Profile),
+    Repair(ProviderInfo),
+    Hidden,
+}
+
+impl Native {
+    fn revision(&self) -> Result<&str> {
+        match self {
+            Self::Valid(p) => Ok(&p.revision),
+            Self::Repair(p) => Ok(&p.revision),
+            Self::Hidden => Err(E::Storage),
         }
-        .read(&key);
-        let locked = credential.is_none();
-        let mut profile = Profile::new(
-            &ProviderEdit {
-                provider: id.to_string(),
-                model,
-                api_format,
-                base_url,
-                ..Default::default()
-            },
-            credential.unwrap_or_default(),
+    }
+
+    fn info(self, selected: bool) -> Result<ProviderInfo> {
+        match self {
+            Self::Valid(p) => Ok(p.info(selected, false)),
+            Self::Repair(mut info) => {
+                info.selected = selected;
+                Ok(info)
+            }
+            Self::Hidden => Err(E::Storage),
+        }
+    }
+}
+
+fn native(conn: &Connection, id: &str) -> Result<Option<Native>> {
+    use rusqlite::types::ValueRef;
+    let mut stmt =
+        conn.prepare("SELECT model,format,url,key,revision FROM providers WHERE name=?1")?;
+    let mut rows = stmt.query([id])?;
+    let Some(row) = rows.next()? else {
+        return Ok(None);
+    };
+    let Ok(revision) = row.get_ref(4)?.as_str() else {
+        return Ok(Some(Native::Hidden));
+    };
+    if name(id).as_deref() != Ok(id) || !Uuid::parse_str(revision).is_ok_and(|uuid| !uuid.is_nil())
+    {
+        return Ok(Some(Native::Hidden));
+    }
+
+    // STRICT TEXT can still contain invalid UTF-8. A malformed key is
+    // locked, never silently reinterpreted as a keyless local connection.
+    let key = row.get_ref(3)?.as_str().ok();
+    let [
+        ValueRef::Text(model),
+        ValueRef::Text(api_format),
+        ValueRef::Text(base_url),
+    ] = [row.get_ref(0)?, row.get_ref(1)?, row.get_ref(2)?]
+    else {
+        return Ok(Some(Native::Hidden));
+    };
+    let repair = || -> Result<Option<Native>> {
+        let has_key = key != Some("");
+        // Distinguish even different invalid byte sequences in a stale form.
+        // Never include the credential or its ciphertext in the revision.
+        let route = [model, api_format, base_url].map(crate::checksum::sha256);
+        let revision = digest(&("repair-v2", id, revision, route, has_key))?;
+        Ok(Some(Native::Repair(ProviderInfo {
+            provider: id.to_string(),
             revision,
-        )?;
-        profile.key_locked = locked;
-        Uuid::parse_str(&profile.revision).map_err(|_| E::Storage)?;
-        External::bind_revision(&mut profile)?;
-        Ok(profile)
-    })
-    .transpose()
+            invalid_config: true,
+            key_locked: has_key,
+            has_api_key: has_key,
+            model: String::new(),
+            api_format: String::new(),
+            base_url: String::new(),
+            remote: false,
+            selected: false,
+            read_only: false,
+        })))
+    };
+    let [Ok(model), Ok(api_format), Ok(base_url)] =
+        [model, api_format, base_url].map(std::str::from_utf8)
+    else {
+        return repair();
+    };
+    let credential = key.and_then(|stored| {
+        Binding {
+            provider: id,
+            url: base_url,
+            format: api_format,
+            revision,
+        }
+        .read(stored)
+    });
+    if credential
+        .as_deref()
+        .is_some_and(|value| guard::sensitive(id, value))
+    {
+        return Ok(Some(Native::Hidden));
+    }
+    let locked = credential.is_none();
+    let edit = ProviderEdit {
+        provider: id.to_string(),
+        model: model.into(),
+        api_format: api_format.into(),
+        base_url: base_url.into(),
+        ..Default::default()
+    };
+    match Profile::new(&edit, credential.unwrap_or_default(), revision.into()) {
+        Ok(mut profile) => {
+            profile.key_locked = locked;
+            External::bind_revision(&mut profile)?;
+            Ok(Some(Native::Valid(profile)))
+        }
+        Err(E::Config) => repair(),
+        Err(error) => Err(error),
+    }
 }
 
 fn select(conn: &Connection, id: &str) -> Result<()> {
@@ -462,14 +467,16 @@ impl Research {
         if self.external.startup_selection.load(Ordering::SeqCst) {
             return Ok(self.external.selected.clone());
         }
-        let saved: Option<String> = conn
+        // A present but unreadable choice is a deliberate stop. Only an
+        // absent row can inherit an external default, which may be remote.
+        let saved = conn
             .query_row("SELECT name FROM selection WHERE id=1", [], |row| {
-                row.get(0)
+                Ok(row.get_ref(0)?.as_str().ok().map(str::to_owned))
             })
             .optional()?;
         Ok(saved
-            .or_else(|| self.external.selected.clone())
-            .filter(|s| !s.is_empty()))
+            .unwrap_or_else(|| self.external.selected.clone())
+            .filter(|s| name(s).as_ref() == Ok(s)))
     }
 
     pub(super) fn current(&self) -> Result<Option<Profile>> {
@@ -481,7 +488,11 @@ impl Research {
         if let Some(profile) = self.external.profiles.get(&id) {
             return Ok(Some(profile.clone()));
         }
-        native(&tx, &id)
+        match native(&tx, &id)? {
+            Some(Native::Valid(profile)) => Ok(Some(profile)),
+            Some(Native::Hidden) => Err(E::Storage),
+            Some(Native::Repair(_)) | None => Ok(None),
+        }
     }
 
     pub fn status(&self) -> ModelStatus {
@@ -504,24 +515,26 @@ impl Research {
         let mut conn = connect(&self.db)?;
         let tx = conn.transaction()?;
         let current = self.selected(&tx)?;
-        let mut profiles = self.external.profiles.clone();
+        let mut profiles = self
+            .external
+            .profiles
+            .iter()
+            .map(|(id, p)| (id.clone(), p.info(current.as_ref() == Some(id), true)))
+            .collect::<BTreeMap<_, _>>();
         let mut stmt = tx.prepare("SELECT name FROM providers ORDER BY name")?;
-        for id in stmt.query_map([], |row| row.get::<_, String>(0))? {
-            let id = id?;
+        for id in stmt.query_map([], |row| {
+            Ok(row.get_ref(0)?.as_str().ok().map(str::to_owned))
+        })? {
+            let Some(id) = id? else { continue };
             if let std::collections::btree_map::Entry::Vacant(entry) = profiles.entry(id) {
-                let profile = native(&tx, entry.key())?.ok_or(E::Storage)?;
-                entry.insert(profile);
+                let stored = native(&tx, entry.key())?.ok_or(E::Storage)?;
+                if !matches!(stored, Native::Hidden) {
+                    let selected = current.as_ref() == Some(entry.key());
+                    entry.insert(stored.info(selected)?);
+                }
             }
         }
-        Ok(profiles
-            .into_iter()
-            .map(|(name, p)| {
-                p.info(
-                    current.as_ref() == Some(&name),
-                    self.external.profiles.contains_key(&name),
-                )
-            })
-            .collect())
+        Ok(profiles.into_values().collect())
     }
 
     pub fn save_provider(&self, edit: ProviderEdit) -> Result<ProviderInfo> {
@@ -541,7 +554,11 @@ impl Research {
         let mut db = connect(&self.db)?;
         let tx = db.transaction()?;
         let selected = self.selected(&tx)?.as_ref() == Some(&id);
-        Ok(native(&tx, &id)?.map(|p| (p.info(selected, false), p.revision)))
+        let info = native(&tx, &id)?.map(|p| p.info(selected)).transpose()?;
+        Ok(info.map(|p| {
+            let revision = p.revision.clone();
+            (p, revision)
+        }))
     }
 
     /// A missing revision is a create-only request, never an upsert.
@@ -565,7 +582,7 @@ impl Research {
         let mut conn = connect(&self.db)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let prior = native(&tx, &id)?;
-        if !accepts(prior.as_ref().map(|p| p.revision.as_str())) {
+        if !accepts(prior.as_ref().map(Native::revision).transpose()?) {
             return Err(E::ModelChanged);
         }
         let replacement = edit
@@ -577,6 +594,12 @@ impl Research {
             return Err(E::Config);
         }
         let keep = replacement.is_none() && !edit.clear_api_key;
+        let prior = match prior {
+            Some(Native::Valid(p)) => Some(p),
+            Some(Native::Repair(info)) if keep && info.has_api_key => return Err(E::LockedKey),
+            Some(Native::Hidden) => return Err(E::Storage),
+            _ => None,
+        };
         if keep && prior.as_ref().is_some_and(|p| p.key_locked) {
             return Err(E::LockedKey);
         }
@@ -588,7 +611,13 @@ impl Research {
         } else {
             replacement.unwrap_or_default()
         };
-        let profile = Profile::new(&edit, credential.to_owned(), Uuid::new_v4().to_string())?;
+        if keep
+            && !credential.is_empty()
+            && protocol(&edit.api_format).map_err(|_| E::Config)?.0 == "ollama"
+        {
+            return Err(E::KeyChange);
+        }
+        let mut profile = Profile::new(&edit, credential.to_owned(), Uuid::new_v4().to_string())?;
         if keep
             && !credential.is_empty()
             && prior.as_ref().is_some_and(|p| {
@@ -617,6 +646,9 @@ impl Research {
                 profile.revision
             ],
         )?;
+        // Bind the public revision exactly as native() will on the next read.
+        // The credential and database always use the private UUID above.
+        External::bind_revision(&mut profile)?;
         select(&tx, &id)?;
         tx.commit()?;
         self.external
@@ -626,11 +658,26 @@ impl Research {
     }
 
     pub fn select_provider(&self, provider: &str) -> Result<()> {
+        self.select_provider_checked(provider, None)
+    }
+
+    pub(crate) fn select_provider_checked(
+        &self,
+        provider: &str,
+        expected: Option<&str>,
+    ) -> Result<()> {
         let id = name(provider)?;
         let mut conn = connect(&self.db)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if !self.external.profiles.contains_key(&id) && native(&tx, &id)?.is_none() {
-            return Err(E::Unconfigured);
+        let target = match self.external.profiles.get(&id) {
+            Some(p) => Some(p.info(false, true)),
+            None => native(&tx, &id)?.map(|p| p.info(false)).transpose()?,
+        };
+        if expected.is_some() && target.as_ref().map(|p| p.revision.as_str()) != expected {
+            return Err(E::ModelChanged);
+        }
+        if target.ok_or(E::Unconfigured)?.invalid_config {
+            return Err(E::Config);
         }
         select(&tx, &id)?;
         tx.commit()?;
@@ -641,12 +688,25 @@ impl Research {
     }
 
     pub fn delete_provider(&self, provider: &str) -> Result<()> {
+        self.delete_provider_checked(provider, None)
+    }
+
+    pub(crate) fn delete_provider_checked(
+        &self,
+        provider: &str,
+        expected: Option<&str>,
+    ) -> Result<()> {
         let id = name(provider)?;
         if self.external.profiles.contains_key(&id) {
             return Err(E::ReadOnly);
         }
         let mut conn = connect(&self.db)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let stored = native(&tx, &id)?;
+        let revision = stored.as_ref().map(Native::revision).transpose()?;
+        if expected.is_some() && revision != expected {
+            return Err(E::ModelChanged);
+        }
         if tx.execute("DELETE FROM providers WHERE name=?1", [&id])? != 1 {
             return Err(E::Unconfigured);
         }

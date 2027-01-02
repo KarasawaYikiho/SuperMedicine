@@ -1,6 +1,6 @@
 //! Legacy callers submit receipt-checked turns. Cursor-aware callers use
 //! server snapshots exclusively, never client-provided summary text.
-use super::{Answer, App, AskOptions, Context, Conversation, Error, Result};
+use super::{Answer, App, AskOptions, Context, Conversation, Error, Result, conversation::Session};
 use crate::checksum::sha256;
 use serde::Deserialize;
 use std::{
@@ -29,17 +29,17 @@ pub(crate) struct PaperQuestion {
 #[derive(Clone, Default)]
 pub(super) struct History(Arc<Mutex<VecDeque<String>>>);
 
-fn receipt(instance: &str, paper: &str, question: &str, answer: &str) -> Result<String> {
-    let fields = (instance, paper, question.trim(), answer.trim());
+fn receipt(session: &Session, question: &str, answer: &str) -> Result<String> {
+    let fields = (session.reader_scope(), question.trim(), answer.trim());
     Ok(sha256(
         &serde_json::to_vec(&fields).map_err(|_| Error::Internal)?,
     ))
 }
 
 impl History {
-    fn remember(&self, instance: &str, paper: &str, message: &str, answer: &str) -> Result<()> {
+    fn remember(&self, session: &Session, message: &str, answer: &str) -> Result<()> {
         let prefix: String = answer.trim().chars().take(MAX_ANSWER_CHARS).collect();
-        let hash = receipt(instance, paper, message, &prefix)?;
+        let hash = receipt(session, message, &prefix)?;
         let mut cache = self.0.lock().map_err(|_| Error::Internal)?;
         if cache.len() == RECENT_TURNS {
             cache.pop_front();
@@ -48,12 +48,7 @@ impl History {
         Ok(())
     }
 
-    fn contextualize(
-        &self,
-        instance: &str,
-        paper: &str,
-        question: &PaperQuestion,
-    ) -> Result<String> {
+    fn contextualize(&self, session: &Session, question: &PaperQuestion) -> Result<String> {
         let message = question.message.trim();
         if message.is_empty() || message.chars().count() > 2000 {
             return Err(Error::Invalid("请填写 1 到 2000 字的问题。"));
@@ -79,7 +74,7 @@ impl History {
             {
                 return Err(invalid());
             }
-            let hash = receipt(instance, paper, &user.content, &assistant.content)?;
+            let hash = receipt(session, &user.content, &assistant.content)?;
             if !self.0.lock().map_err(|_| Error::Internal)?.contains(&hash) {
                 return Err(invalid());
             }
@@ -116,15 +111,21 @@ impl App {
         if conversation.is_some() && !question.history.is_empty() {
             return Err(Error::Invalid("请勿同时提交会话标识和历史文本。"));
         }
-        let prompt = self
-            .reader_history
-            .contextualize(instance, paper_id, &question)?;
-        let session = conversation
-            .map(|request| {
-                self.conversations
-                    .open(self, ws, instance, Some(paper_id), request)
-            })
-            .transpose()?;
+        let with_cursor = conversation.is_some();
+        let mut session = self.conversations.open(
+            self,
+            ws,
+            instance,
+            Some(paper_id),
+            conversation.unwrap_or_default(),
+        )?;
+        // Pin the import and edit stamps before accepting a receipt or
+        // retrieving passages. Each model dispatch rechecks these same stamps.
+        if !question.history.is_empty() {
+            session.check_revision(&options)?;
+        }
+        session.pin_origin(self, paper_id)?;
+        let prompt = self.reader_history.contextualize(&session, &question)?;
         let library = self.library.for_workspace(ws, instance);
         let (key, id) = (ws.to_owned(), paper_id.to_owned());
         let topic = question.message.trim().to_owned();
@@ -143,15 +144,24 @@ impl App {
             })
             .await?;
         self.bound_sources(&mut sources, selection)?;
-        if let Some(session) = session {
+        if with_cursor {
             let (answer, context) = session.answer(self, &prompt, options, &sources).await?;
             return Ok((answer, Some(context)));
         }
+        // Share the in-flight checks, but don't evict another conversation
+        // by publishing an unused cursor for a legacy response.
         let answer = self
-            .answer_from_sources(ws, instance, &prompt, options, &sources, None)
+            .answer_from_sources(ws, instance, &prompt, options, &sources, Some(&session))
             .await?;
+        session.ensure_current(self)?;
+        Self::record_answer(
+            &self.library.for_workspace(ws, instance),
+            ws,
+            &sources,
+            &answer,
+        )?;
         self.reader_history
-            .remember(instance, paper_id, &question.message, &answer.text)?;
+            .remember(&session, &question.message, &answer.text)?;
         Ok((answer, None))
     }
 }

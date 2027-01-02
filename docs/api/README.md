@@ -33,6 +33,8 @@ Invoke-RestMethod -Uri "$api/workspaces/demo/papers" -Headers $headers
 | `GET /workspaces/{ws}/collections`、`POST /workspaces/{ws}/collections` | 列出或保存证据集。保存时提交 `key` 和完整检索结果数组 `data` |
 | `POST /workspaces/{ws}/collections/export` | 用 `key` 和 `id` 校验并导出来源 |
 | `GET /llm/current` | 获取模型版本。发起问答前核对目标 |
+| `GET /llm/providers`、`GET /llm/providers/{name}` | 读取配置名称、协议、地址、密钥状态及修订号 |
+| `POST /llm/providers`、`POST /llm/switch`、`DELETE /llm/providers/{name}` | 保存并选用、切换或删除模型配置 |
 | `POST /chat`、`POST /workspaces/{ws}/papers/{id}/ask` | 工作区问答和论文问答 |
 | `POST /chat/context`、`POST /chat/context/clear` | 管理或清除对话上下文 |
 | `POST /workspaces/{ws}/experiences/export` | `format` 可取 `json` 或 `md`。用 `id` 和 `revision` 选择单篇。包含通用笔记需传 `include_general=true` |
@@ -50,6 +52,12 @@ Invoke-RestMethod -Uri "$api/workspaces/demo/papers" -Headers $headers
 
 书签使用从 1 开始的页码和从 0 开始的 UTF-8 字节偏移。`imported_at` 来自当前文献元数据。服务端核对原文，重复保存同一位置返回相同书签。读取时，`excerpt` 为空字符串表示整页，为 `null` 表示该位置与当前正文不符。
 
+## 模型配置
+
+创建时向 `POST /llm/providers?create_only=true` 发送 `provider`、`model`、`base_url`、`api_format`。更新、切换和删除时，在对应地址末尾加 `?expected_revision=` 和目标条目的 `revision`。保存与修订校验在同一个事务中完成。版本不符时返回 `409 model_changed`，先刷新再人工核对。省略条件参数会沿用旧客户端的写入语义。
+
+`api_format` 支持 `openai`、`responses`、`openrouter`、`anthropic` 和 `ollama`。原生 Ollama 接受回环地址，路由为 `/api/chat`，不接受密钥。更换带密钥的服务地址或协议时，必须提交新密钥或指定 `clear_api_key: true`。`invalid_config: true` 表示原配置需重填，地址和模型不会回显。
+
 ## 流式问答
 
 `POST /chat` 使用 JSON 字段 `workspace_id`、`message`、`expected_revision`。最后一项来自当前模型状态。`agent_mode` 可取 `single` 或 `multi`。远程模型需要当次明确同意 `allow_remote`。阅读器额外绑定文献、页码和选文。
@@ -64,6 +72,10 @@ Invoke-RestMethod -Uri "$api/workspaces/demo/papers" -Headers $headers
 | `error` | 停止拼接并显示 `error.message` |
 
 连接提前结束时保留草稿，等待用户重试。只有收到 `done` 后再更新游标。普通 JSON 响应直接包含完整正文。
+
+为每个对话分支单独保留 `result.context.cursor`。首轮传 `"conversation":{"cursor":null,"budget":4096,"auto":true}`，续问时使用所选分支的游标。历史预算为 1,024 至 8,192 Token。服务在内存中最多保留 128 个快照，每个最多两小时。
+
+`POST /chat/context` 使用 `action` 值 `compact` 压缩当前分支。`POST /chat/context/clear` 接收 `workspace_id`、可选的 `paper_id` 和 1 至 128 个 `cursors`，撤销同范围内对应的分支族。遇到 `context_expired` 时保留草稿，待用户选定新对话后重新检索。
 
 ## 错误与修订
 

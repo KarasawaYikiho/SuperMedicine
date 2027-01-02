@@ -1,12 +1,14 @@
 //! Run a compiled workbench against disposable storage, a loopback model and
 //! a private headless Chrome profile. No Python, WebDriver or model key needed.
 mod cdp;
+mod conversations;
 mod figures;
 mod fixture;
 mod lifecycle;
 mod logs;
 mod navigation;
 mod permissions;
+mod providers;
 mod reader_layout;
 mod scenario;
 mod studies;
@@ -79,11 +81,6 @@ fn chrome_paths() -> Vec<PathBuf> {
 struct Process(Child);
 impl Process {
     fn start(mut command: Command, folder: &Path, log: &str) -> Result<Self> {
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-        }
         Ok(Self(
             command
                 .current_dir(folder)
@@ -120,6 +117,11 @@ impl Drop for Process {
 
 fn isolated(exe: &Path, folder: &Path) -> Command {
     let mut cmd = Command::new(exe);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
     cmd.env_clear();
     for key in [
         "Path",
@@ -148,6 +150,20 @@ fn isolated(exe: &Path, folder: &Path) -> Command {
         cmd.env(key, folder);
     }
     cmd
+}
+
+fn cli(app: &Path, dir: &Path, group: &str, args: &[&str]) -> Result<serde_json::Value> {
+    let out = isolated(app, dir)
+        .current_dir(dir)
+        .env("SM_DATA_DIR", dir.join("data"))
+        .arg(group)
+        .args(args)
+        .stdin(Stdio::null())
+        .output()?;
+    if !out.status.success() {
+        return Err(format!("Fixture command failed in {group}").into());
+    }
+    Ok(serde_json::from_slice(&out.stdout)?)
 }
 
 pub fn run(root: &Path, args: &[String]) -> Result<()> {
@@ -207,6 +223,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
         .and_then(|()| lifecycle::editor(&mut page))
         .and_then(|()| logs::check(&mut page, &app, dir))
         .and_then(|()| scenario::check(&mut page, dir, &downloads, &model))
+        .and_then(|()| providers::conflict(&mut page, &app, dir, &model))
         .and_then(|()| navigation::check(&mut page))
         .and_then(|()| figures::check(&mut page, &app, dir, &downloads))
         .and_then(|()| lifecycle::stop(&mut page, &mut server));

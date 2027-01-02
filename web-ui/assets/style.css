@@ -258,7 +258,7 @@ select { text-overflow: ellipsis; }
 .form-actions { margin-top: 18px; }
 .form-container, .info-card, #tool-scan-results { margin-bottom: 16px; }
 #llm-form { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); column-gap: 16px; }
-#llm-form h3, #llm-key-locked, #llm-form .form-actions { grid-column: 1/-1; }
+#llm-form h3, #llm-key-locked, #llm-repair, #llm-form .form-actions { grid-column: 1/-1; }
 .settings-tabs { margin: 0 0 20px; border-bottom: 1px solid var(--border); gap: 22px; }
 .settings-tabs button { padding: 9px 0 12px; color: var(--muted); border-bottom: 2px solid transparent; }
 .settings-tabs [aria-pressed="true"] { color: var(--accent); border-color: currentColor; font-weight: 650; }
@@ -312,7 +312,7 @@ pre, code { font: 13px/1.75 Consolas, monospace; white-space: pre-wrap; overflow
     max-width: 940px;
     height: calc(100vh - var(--bar));
     height: calc(100dvh - var(--bar));
-    min-height: 450px;
+    min-height: 0;
     padding: 20px 0 12px;
 }
 #tab-chat .toolbar { margin-top: 0; }
@@ -340,6 +340,16 @@ pre, code { font: 13px/1.75 Consolas, monospace; white-space: pre-wrap; overflow
 #chat-input { width: 100%; border: none; outline: none; padding: 3px 0; resize: vertical; max-height: 26vh; font-size: 15px; }
 .composer-actions { margin-top: 6px; }
 #chat-hint { margin-right: auto; font-size: 13px; color: var(--muted); }
+/* The composer and toolbar must share the visible space below the sticky
+   header. Focusing a restored draft should scroll only the message history. */
+@media (max-height: 520px) {
+    #tab-chat.active { padding-block: 6px 8px; }
+    #tab-chat .toolbar { flex: none; margin-bottom: 6px; }
+    #tab-chat #chat-form { flex: none; margin-top: 6px; padding: 6px 10px; }
+    #chat-input { display: block; height: 10dvh; max-height: 16dvh; font-size: 16px; }
+    #chat-form .composer-actions { margin-top: 4px; }
+    #chat-form .composer-actions > .btn { min-height: 32px; padding-block: 4px; }
+}
 dialog {
     background: var(--surface);
     color: var(--ink);

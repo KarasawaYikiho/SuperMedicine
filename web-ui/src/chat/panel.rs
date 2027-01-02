@@ -71,7 +71,7 @@ pub(super) fn mount(view: Surface) {
     for (key, label) in [
         ("compact", "立即压缩"),
         ("export", "导出"),
-        ("clear", "新对话"),
+        ("clear", "清空对话"),
     ] {
         control(&actions, key, label).set_class_name("btn btn-sm");
     }
@@ -100,7 +100,7 @@ pub(super) fn live(view: Surface, value: &str) {
 }
 pub(super) fn latest(view: Surface) {
     if let Some(node) = part(view, ".chat-latest") {
-        node.set_hidden(render::close_to_end(view));
+        node.set_hidden(el(view.list()).child_element_count() == 0 || render::close_to_end(view));
     }
 }
 pub(super) fn update(view: Surface) {
@@ -183,7 +183,7 @@ pub(super) fn update(view: Surface) {
         checkbox.set_disabled(busy || session.is_none());
     }
     for (name, disabled) in [
-        ("compact", busy || info.is_none_or(|i| i.retained == 0)),
+        ("compact", busy || history.is_none_or(|h| !h.can_compact())),
         ("export", current.is_none()),
         ("clear", busy || current.is_none()),
     ] {
@@ -311,7 +311,9 @@ pub(super) fn export(view: Surface) {
     if state.history.log.is_empty() {
         return;
     }
-    let content = state.history.export(&state.title);
+    let content = state
+        .history
+        .export(&format!("{} · {}", state.title, state.name()));
     let name = format!(
         "{}-{}.md",
         state.owner.ws,
@@ -401,6 +403,10 @@ pub(super) fn listen_controls() -> Ui {
                 ev.stop_propagation();
                 close(view, true);
             }
+            if key.key() == "Tab" && key.shift_key() && target(&ev, "[data-chat=close]").is_some() {
+                ev.prevent_default();
+                close(view, true);
+            }
             if key.key() == "Enter" && target(&ev, ".chat-find").is_some() {
                 ev.prevent_default();
                 if let Some(btn) = part(view, ".chat-match") {
@@ -413,13 +419,17 @@ pub(super) fn listen_controls() -> Ui {
         position(Workspace);
         position(Paper);
     })?;
-    listen(&document(), "pointerdown", |ev| {
-        for view in [Workspace, Paper] {
-            if target(&ev, &format!("#{}", view.context())).is_none() {
-                close(view, false);
+    for event in ["pointerdown", "focusin"] {
+        listen(&document(), event, |ev| {
+            for view in [Workspace, Paper] {
+                if part(view, ".context-panel").is_some_and(|node| !node.hidden())
+                    && target(&ev, &format!("#{}", view.context())).is_none()
+                {
+                    close(view, false);
+                }
             }
-        }
-    })?;
+        })?;
+    }
     listen(&document(), "keydown", |event| {
         let Some(key) = event.dyn_ref::<KeyboardEvent>() else {
             return;

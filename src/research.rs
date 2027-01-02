@@ -24,6 +24,7 @@ use harness::Run;
 pub use harness::RunInfo;
 use settings::{External, Profile};
 pub use settings::{ModelStatus, ProviderEdit, ProviderInfo};
+pub(crate) use settings::{format_label, ollama_cloud, protocol, validated_base};
 
 type Result<T> = std::result::Result<T, ResearchError>;
 

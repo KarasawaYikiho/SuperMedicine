@@ -12,7 +12,9 @@ Open **工作区**, create a workspace named `reading` and switch to **论文库
 
 ## Ask a question
 
-Choose the provider and model in **设置 → 模型服务**. A local OpenAI-compatible server may use a URL such as `http://127.0.0.1:1234/v1`. Select the sentence, choose **引用选文** and ask how many observations were reported. Follow the answer's source back to the text.
+Choose a provider and model in **设置 → 模型服务**. For native Ollama, select the Ollama preset and enter an installed model name from `ollama list`. The default address is `http://127.0.0.1:11434`. For an OpenAI-compatible service, use the address it advertises, such as `http://127.0.0.1:1234/v1`.
+
+Select the sentence, choose **引用选文** and ask how many observations were reported. Follow the answer's source back to the text. Enter `/new` to start another conversation, then `/chats` to find the first answer again.
 
 Use `/context` to inspect the history budget. To keep the whole exchange, use `/export` before leaving the session. Save a shorter finding in **研究笔记** and leave it private to the workspace.
 

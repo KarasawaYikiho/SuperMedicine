@@ -91,6 +91,23 @@ fn status(raw: &str) -> &str {
 fn count(row: &Value, key: &str) -> u64 {
     row[key].as_u64().unwrap_or_default()
 }
+fn role_names(run: &Value) -> String {
+    run["roles"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(|role| match role {
+            "single" => "Single",
+            "delta" => "Delta",
+            "alpha" => "Alpha",
+            "beta" => "Beta",
+            "gamma" => "Gamma",
+            other => other,
+        })
+        .collect::<Vec<_>>()
+        .join("、")
+}
 async fn monitor() -> Ui {
     let project = projects::active()?;
     let report = project.request("GET", "monitor", None).await?;
@@ -172,7 +189,7 @@ async fn monitor() -> Ui {
                 "",
                 &format!("{} · 尝试 {} 次", field(run, "id"), count(run, "attempts")),
             );
-            let roles = strings(run, "roles");
+            let roles = role_names(run);
             if !roles.is_empty() {
                 child(&details, "p", "", &roles);
             }
@@ -214,6 +231,16 @@ pub fn mount() -> Ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn role_labels_preserve_order_custom_spelling_and_export_values() {
+        let run = json!({"roles":["delta","alpha","beta","gamma","single","eLab 甲组"]});
+        assert_eq!(
+            role_names(&run),
+            "Delta、Alpha、Beta、Gamma、Single、eLab 甲组"
+        );
+        assert_eq!(run["roles"][0], "delta");
+        assert_eq!(role_names(&json!({})), "");
+    }
     #[test]
     fn legacy_summaries_are_searchable_without_fabricating_a_run() {
         let item = json!({"kind":"legacy_dialog","event":"旧版对话摘要","summary":"复核 Sample"});

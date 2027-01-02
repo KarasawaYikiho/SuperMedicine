@@ -1,5 +1,7 @@
 //! Bounded, cancellable provider requests. Do not forward upstream error bodies,
 //! reasoning blocks, headers, arbitrary JSON, or incomplete generations.
+mod stream;
+
 use std::{sync::LazyLock, time::Duration};
 
 use regex::Regex;
@@ -7,7 +9,7 @@ use reqwest::{Client, StatusCode, redirect};
 use serde_json::{Value, json};
 
 use super::guard::{controls, sensitive};
-use super::settings::{Profile, api_path};
+use super::settings::{Profile, api_path, ollama_cloud, validated_base};
 use super::{ResearchError as E, Result, Run};
 
 const MAX_RESPONSE: usize = 2 * 1024 * 1024;
@@ -29,8 +31,17 @@ impl Profile {
         let prompt = format!("{BOUNDARY}{task}");
         let content = serde_json::to_string(data).map_err(|_| E::Input)?;
         let path = api_path(&self.api_format)?;
+        let ollama = self.api_format == "ollama";
+        if ollama
+            && (self.remote
+                || !self.api_key.is_empty()
+                || ollama_cloud(&self.model)
+                || validated_base(&self.base_url, &self.api_format)? != self.base_url)
+        {
+            return Err(E::Config);
+        }
         let mut body = match self.api_format.as_str() {
-            "openai" | "openrouter" => json!({"model": self.model, "messages": [
+            "openai" | "openrouter" | "ollama" => json!({"model": self.model, "messages": [
                 {"role":"system", "content":prompt}, {"role":"user","content":content}
             ]}),
             "responses" => {
@@ -40,8 +51,21 @@ impl Profile {
                        "messages":[{"role":"user","content":content}]}),
             _ => return Err(E::Config),
         };
-        for (name, value) in &self.generation {
-            body[name.as_str()] = value.clone();
+        if ollama {
+            body["stream"] = false.into();
+            // Apply the same cap to both answers and conversation summaries.
+            for (name, value) in &self.generation {
+                let option = if name == "max_tokens" {
+                    "num_predict"
+                } else {
+                    name
+                };
+                body["options"][option] = value.clone();
+            }
+        } else {
+            for (name, value) in &self.generation {
+                body[name.as_str()] = value.clone();
+            }
         }
         let client = Client::builder()
             .no_proxy()
@@ -94,25 +118,37 @@ impl Profile {
             }
             bytes.extend_from_slice(&chunk);
         }
-        let data: Value = serde_json::from_slice(&bytes).map_err(|_| E::Incomplete)?;
+        let mime = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.split(';').next())
+            .unwrap_or_default();
+        let data = stream::decode(&self.api_format, mime, &bytes)?;
         let text = parse(&self.api_format, &data)?;
         if controls(&text) || sensitive(&text, &self.api_key) {
             return Err(E::Incomplete);
         }
         let tokens = &data["usage"];
         let usage = &mut run.progress.usage;
-        let count = |key: &str, alias: &str| {
-            tokens[key]
-                .as_u64()
-                .or_else(|| tokens[alias].as_u64())
-                .unwrap_or(0)
+        let count = |key: &str, alias: &str, native: &str| {
+            if self.api_format == "ollama" {
+                data[native].as_u64()
+            } else {
+                tokens[key].as_u64().or_else(|| tokens[alias].as_u64())
+            }
+            .unwrap_or(0)
         };
-        usage.input_tokens = usage
-            .input_tokens
-            .saturating_add(count("input_tokens", "prompt_tokens"));
-        usage.output_tokens = usage
-            .output_tokens
-            .saturating_add(count("output_tokens", "completion_tokens"));
+        usage.input_tokens = usage.input_tokens.saturating_add(count(
+            "input_tokens",
+            "prompt_tokens",
+            "prompt_eval_count",
+        ));
+        usage.output_tokens = usage.output_tokens.saturating_add(count(
+            "output_tokens",
+            "completion_tokens",
+            "eval_count",
+        ));
         Ok(text)
     }
 }
@@ -137,24 +173,67 @@ fn blocks(value: &Value, kind: &str) -> Result<String> {
     Ok(parts.join(""))
 }
 
+fn assistant(message: &Value) -> bool {
+    message.is_object()
+        && message.get("role").is_none_or(|role| role == "assistant")
+        && message["refusal"].is_null()
+        && (message["tool_calls"].is_null()
+            || message["tool_calls"].as_array().is_some_and(Vec::is_empty))
+        && message["function_call"].is_null()
+}
+
+fn ollama_part(data: &Value) -> Result<&str> {
+    let done = data["done"].as_bool().ok_or(E::Incomplete)?;
+    if !data["error"].is_null()
+        || !data["remote_model"].is_null()
+        || !data["remote_host"].is_null()
+        || data["model"].as_str().is_some_and(ollama_cloud)
+        || !data["tool_calls"].is_null()
+        || !data["refusal"].is_null()
+    {
+        return Err(E::Incomplete);
+    }
+    if done {
+        // Older daemons did not always report a stop reason. Accept that
+        // form only with a definite final record and complete token counts.
+        let legacy = data.get("done_reason").is_none()
+            && data["prompt_eval_count"].is_u64()
+            && data["eval_count"].as_u64().is_some_and(|n| n > 0);
+        if data["done_reason"] != "stop" && !legacy {
+            return Err(E::Incomplete);
+        }
+        // Some NDJSON final records contain only statistics.
+        if data.get("message").is_none() {
+            return Ok("");
+        }
+    } else if !data["done_reason"].is_null() {
+        return Err(E::Incomplete);
+    }
+    let message = &data["message"];
+    if !assistant(message) || message["role"] != "assistant" {
+        return Err(E::Incomplete);
+    }
+    message["content"].as_str().ok_or(E::Incomplete)
+}
+
 pub(super) fn parse(format: &str, data: &Value) -> Result<String> {
     if !data.is_object() || !data["error"].is_null() {
         return Err(E::Incomplete);
     }
     let text = match format {
+        "ollama" => {
+            if data["done"] != true {
+                return Err(E::Incomplete);
+            }
+            ollama_part(data)?.to_owned()
+        }
         "openai" | "openrouter" => {
             if !data["choices"].as_array().is_some_and(|v| v.len() == 1) {
                 return Err(E::Incomplete);
             }
             let choice = &data["choices"][0];
             let message = &choice["message"];
-            if choice["finish_reason"] != "stop"
-                || message.get("role").is_some_and(|role| role != "assistant")
-                || !message["refusal"].is_null()
-                || (!message["tool_calls"].is_null()
-                    && !message["tool_calls"].as_array().is_some_and(Vec::is_empty))
-                || !message["function_call"].is_null()
-            {
+            if choice["finish_reason"] != "stop" || !assistant(message) {
                 return Err(E::Incomplete);
             }
             match &message["content"] {

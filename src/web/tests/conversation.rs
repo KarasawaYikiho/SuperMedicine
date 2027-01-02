@@ -788,6 +788,156 @@ async fn full_manual_context_can_compact_locally_and_rejects_unsafe_provider_tex
 }
 
 #[tokio::test]
+async fn reduced_budget_can_shorten_a_full_summary_once_then_continue_without_auto() {
+    let large = format!("{} [1]", "答案".repeat(1750));
+    let summary = "要点".repeat(512);
+    let mut client = Client::new(&[&large, &summary, "Follow up [1]"]).await;
+    let first = client
+        .post("/chat", client.body("quartzprobe", json!({})), 200)
+        .await;
+    let old = &first["context"];
+    assert_eq!(old["retained"], 0);
+    assert_eq!(old["used"], 1028);
+    let mut reduced = json!({"cursor":old["cursor"],"budget":1024,"auto":false});
+    let blocked = client
+        .post("/chat", client.body("why?", reduced.clone()), 409)
+        .await;
+    assert_eq!(blocked["error"]["code"], "context_full");
+    let action = client.action("compact", &old["cursor"]);
+    let result = client.post("/chat/context", action, 200).await;
+    let state = &result["context"];
+    assert_eq!(state["method"], "local");
+    assert_eq!(state["used"], 260);
+    assert_eq!(state["turns"], old["turns"]);
+    assert_eq!(state["compacted"], old["compacted"]);
+    assert_eq!(state["retained"], 0);
+    assert_ne!(state["cursor"], old["cursor"]);
+    assert!(state["summary"].as_str().unwrap().ends_with('…'));
+    let again = client
+        .post(
+            "/chat/context",
+            client.action("compact", &state["cursor"]),
+            422,
+        )
+        .await;
+    assert_eq!(again["error"]["code"], "context_empty");
+    assert_eq!(client.received.len(), 2);
+    reduced["cursor"] = state["cursor"].clone();
+    let continued = client
+        .post("/chat", client.body("why?", reduced), 200)
+        .await;
+    assert_eq!(continued["context"]["turns"], 2);
+    client.input();
+    client.input();
+    assert_eq!(client.input()["prior_context"]["summary"], state["summary"]);
+    assert!(client.received.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn legacy_reader_receipts_expire_on_model_edit_paper_edit_or_reimport() {
+    for change in ["model", "metadata", "reimport"] {
+        let mut client = Client::new(&["Initial [1]"]).await;
+        let path = format!("/workspaces/a/papers/{}/ask", client.paper);
+        let revision = client.app.research.status().revision;
+        let answer = client
+            .post(
+                &path,
+                json!({"page":1,"message":"Explain","expected_revision":revision}),
+                200,
+            )
+            .await;
+        client.input();
+        let library = &client.app.library;
+        let paper = library.paper("a", &client.paper).unwrap();
+        match change {
+            "model" => {
+                client
+                    .app
+                    .research
+                    .save_provider(ProviderEdit {
+                        provider: "test".into(),
+                        model: "replacement".into(),
+                        api_format: "openai".into(),
+                        base_url: client.app.research.status().base_url,
+                        ..Default::default()
+                    })
+                    .unwrap();
+                assert_ne!(revision, client.app.research.status().revision);
+            }
+            "metadata" => {
+                let updated = library
+                    .update_paper(
+                        "a",
+                        &paper.id,
+                        &paper.updated_at,
+                        crate::library::Metadata {
+                            notes: Some("New notes".into()),
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+                assert_eq!(updated.imported_at, paper.imported_at);
+                assert_ne!(updated.updated_at, paper.updated_at);
+            }
+            _ => {
+                library.delete_paper("a", &paper.id, &paper.id).unwrap();
+                let id = import(&client.app, "a", b"quartzprobe. Verified passage.");
+                assert_eq!(id, paper.id);
+                assert_ne!(
+                    library.paper("a", &id).unwrap().imported_at,
+                    paper.imported_at
+                );
+            }
+        }
+        let request = json!({"page":1,"message":"Why?","expected_revision":client.app.research.status().revision,"history":[
+            {"role":"user","content":"Explain"},{"role":"assistant","content":answer["output"]}]});
+        if change == "model" {
+            let mut stale = request.clone();
+            stale["expected_revision"] = json!(revision);
+            let conflict = client.post(&path, stale, 409).await;
+            assert_eq!(conflict["error"]["code"], "model_changed");
+        }
+        let error = client.post(&path, request, 422).await;
+        assert_eq!(error["error"]["code"], "reader_history_expired", "{change}");
+        assert!(client.received.try_recv().is_err());
+    }
+}
+
+#[tokio::test]
+async fn legacy_reader_rechecks_the_import_while_a_follow_up_is_in_flight() {
+    let mut client = Client::new(&["Initial [1]", "hold"]).await;
+    let path = format!("/workspaces/a/papers/{}/ask", client.paper);
+    let revision = client.app.research.status().revision;
+    let first = client
+        .post(
+            &path,
+            json!({"page":1,"message":"Explain","expected_revision":revision}),
+            200,
+        )
+        .await;
+    client.input();
+    let request = json!({"page":1,"message":"Why?","expected_revision":revision,"history":[
+        {"role":"user","content":"Explain"},{"role":"assistant","content":first["output"]}]});
+    let pending = client.background(&path, request);
+    client.next_call().await;
+    client
+        .app
+        .library
+        .delete_paper("a", &client.paper, &client.paper)
+        .unwrap();
+    assert_eq!(
+        import(&client.app, "a", b"quartzprobe. Verified passage."),
+        client.paper
+    );
+    let before = client.app.library.history("a").unwrap().len();
+    client.held.notify_one();
+    let (status, error) = pending.await.unwrap();
+    assert_eq!(status, 409);
+    assert_eq!(error["error"]["code"], "evidence_changed");
+    assert_eq!(client.app.library.history("a").unwrap().len(), before);
+}
+
+#[tokio::test]
 async fn reader_cursor_is_bound_to_paper_model_and_server_history() {
     let mut client = Client::new(&["First [1]", "Reader memory", "Second [1]"]).await;
     let id = &client.paper;

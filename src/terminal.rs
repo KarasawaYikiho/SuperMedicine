@@ -10,7 +10,8 @@ mod studies;
 mod theme;
 mod view;
 
-use chat::{Activity, ChatSession, Completion, Transcript};
+use chat::{Activity, ChatBook, Completion, Removal, Transcript};
+pub use view::printable;
 
 use crate::{
     app::{App, Error, Result},
@@ -90,6 +91,10 @@ const HELP: &str = concat!(
     "PageUp / PageDown 滚动，导航时 Home / End 到首尾，Ctrl+F 展开正文。\n",
     "命令面板按 ↑↓ 或 Tab 选择，Enter 打开，Esc 返回原位。\n\n",
     "问答\n/context 用量与摘要    /compact 压缩历史    /new 新对话\n",
+    "/chats [关键词] 查看对话    /switch 编号 切换    /rename 名称    /pin 切换置顶\n",
+    "Ctrl+N 新建，Alt+←/→ 按编号切换，保留草稿。F3 查看对话。\n",
+    "/clear 清空当前问答    /delete [编号] 删除对话和草稿，须手动输入 YES。\n",
+    "每个工作区最多 32 个对话，最多保留 16 个工作区，仅在本次终端内有效。\n",
     "/history 最近八轮     /find 关键词    Ctrl+R 调回问题\n",
     "Ctrl+J 或 Shift+Enter 换行，粘贴保留分段。最多 4000 字。\n",
     "F2 展开或收起完整问题和处理步骤。Esc 取消问答并保留草稿。\n",
@@ -112,7 +117,7 @@ const HINTS: [&str; PAGES.len()] = [
     "工作区 ID 或 +ID 名称",
     "文件路径、#编号 页码 或 search:关键词",
     "检索词",
-    "输入问题",
+    "输入问题 · F3 对话列表",
     "标题 | 笔记内容",
     "Enter 刷新最近记录",
     "+名称 新建 · edit 名称 编辑 · 名称 切换",
@@ -173,7 +178,8 @@ struct Screen {
     // Some inputs belong to a specific workspace generation. Never persist
     // drafts or let a newly created project inherit an old project's text.
     parked: HashMap<String, [String; SCOPED_INPUTS.len()]>,
-    chats: HashMap<String, ChatSession>,
+    chats: HashMap<String, ChatBook>,
+    removal: Option<Removal>,
     transcript: Transcript,
     paper_ids: Vec<String>,
     template_ids: Vec<String>,
@@ -213,6 +219,7 @@ impl Screen {
             drafts: Default::default(),
             parked: HashMap::new(),
             chats: HashMap::new(),
+            removal: None,
             transcript: Transcript::default(),
             paper_ids: Vec::new(),
             template_ids: Vec::new(),
@@ -326,6 +333,16 @@ impl Screen {
             self.notice = "内容过长，未插入，请缩短后重试。".into();
             return;
         }
+        if chat
+            && self
+                .ws
+                .as_ref()
+                .is_some_and(|workspace| !self.chats.contains_key(&workspace.instance_id))
+            && let Err(error) = self.chat_book()
+        {
+            self.notice = error.to_string();
+            return;
+        }
         self.notice.clear();
         let i = self.cursor;
         self.input().insert_str(i, &plain);
@@ -358,6 +375,9 @@ impl Screen {
         self.task = None;
         self.quit_after_import = false;
         self.pending = None;
+        if self.removal.take().is_some() {
+            self.drafts[4].clear();
+        }
         self.notice.clear();
         self.focus(Focus::Nav);
     }
@@ -383,6 +403,14 @@ impl Screen {
         self.paper_ids.clear();
         self.template_ids.clear();
         if let Some(previous) = self.ws.take() {
+            if self.drafts[4].is_empty()
+                && self
+                    .chats
+                    .get(&previous.instance_id)
+                    .is_some_and(ChatBook::empty)
+            {
+                self.chats.remove(&previous.instance_id);
+            }
             let saved = SCOPED_INPUTS.map(|i| std::mem::take(&mut self.drafts[i]));
             if saved.iter().any(|draft| !draft.is_empty()) {
                 self.parked.insert(previous.instance_id, saved);
@@ -567,7 +595,7 @@ impl Screen {
                      权限    {}\n{}",
                     lib.log_limit()?,
                     if lib.multi_agent()? { "已启用" } else { "未启用" },
-                    field(&policy, "mode")?,
+                    permission_label(field(&policy, "mode")?),
                     field(&policy, "status")?,
                 ));
             }
@@ -673,8 +701,8 @@ impl Screen {
                 self.transcript = Transcript::default();
                 self.body = error.to_string();
                 self.notice = match error.code() {
-                    "context_expired" => "输入 /new 开始新对话。".into(),
-                    "context_full" => "输入 /compact 压缩上下文，或输入 /new 重置。".into(),
+                    "context_expired" => "上下文已失效，草稿保留。Ctrl+N 新建对话。".into(),
+                    "context_full" => "输入 /compact 压缩上下文，或按 Ctrl+N 新建对话。".into(),
                     _ => "操作未完成，输入已保留。".into(),
                 };
             }
@@ -1050,7 +1078,24 @@ impl Screen {
             Key::Left | Key::Right if nav && self.page == THEME => {
                 self.update_theme(app, self.theme.step(k.code == Key::Right))?;
             }
-            Key::Char('r') if ctrl && self.page == 4 && self.focus == Focus::Editor => {
+            Key::Char('n') if chat && k.modifiers == Mod::CONTROL => {
+                if k.kind == KeyEventKind::Press {
+                    self.scoped(app)?;
+                    self.change_chat(None, true)?;
+                }
+            }
+            Key::Left | Key::Right if chat && k.modifiers == Mod::ALT => {
+                if k.kind == KeyEventKind::Press {
+                    self.scoped(app)?;
+                    let next = self.chat_book()?.neighbor(k.code == Key::Right);
+                    self.change_chat(Some(next), true)?;
+                }
+            }
+            Key::F(3) if chat => {
+                self.scoped(app)?;
+                self.toggle_chats()?;
+            }
+            Key::Char('r') if ctrl && chat => {
                 self.scoped(app)?;
                 self.recall_question();
             }
@@ -1272,6 +1317,15 @@ fn tool_preview(lib: &Library, ws: &str, id: &str) -> Result<String> {
     Ok(lines.join("\n"))
 }
 
+fn permission_label(mode: &str) -> &str {
+    match mode {
+        "sandbox" => "Sandbox",
+        "conservative" => "Conservative",
+        "full" => "Full",
+        other => other,
+    }
+}
+
 fn monitor(app: &App, instance: &str) -> Result<String> {
     fn utc(timestamp: i64) -> Result<String> {
         time::OffsetDateTime::from_unix_timestamp(timestamp)
@@ -1314,11 +1368,16 @@ fn monitor(app: &App, instance: &str) -> Result<String> {
         .filter(|m| !m.is_empty())
     {
         lines.push("\n各角色最近通过的检查点（UTC）".into());
-        for role in ["delta", "alpha", "beta", "gamma"] {
+        for (role, label) in [
+            ("delta", "Delta"),
+            ("alpha", "Alpha"),
+            ("beta", "Beta"),
+            ("gamma", "Gamma"),
+        ] {
             if let Some(row) = rows.get(role) {
                 let when = utc(row["recorded"].as_i64().ok_or(Error::Internal)?)?;
                 lines.push(format!(
-                    "{role}    {when}    第 {} 次尝试    任务 {}",
+                    "{label}    {when}    第 {} 次尝试    任务 {}",
                     count(row, "attempt")?,
                     row["run_id"].as_str().ok_or(Error::Internal)?
                 ));
@@ -1463,6 +1522,19 @@ mod tests {
     use super::*;
     use crossterm::event::MouseEvent;
     use ratatui::backend::TestBackend;
+
+    #[test]
+    fn permission_labels_only_change_the_display() {
+        assert_eq!(permission_label("conservative"), "Conservative");
+        assert_eq!(permission_label("full"), "Full");
+        assert_eq!(permission_label("custom Lab 甲"), "custom Lab 甲");
+        let root = tempfile::tempdir().unwrap();
+        let app = App::isolated(root.path()).unwrap();
+        let mut screen = Screen::new(None);
+        screen.select(SETTINGS, &app);
+        assert!(screen.body.contains("权限    Sandbox"));
+        assert_eq!(app.permission_summary().unwrap()["mode"], "sandbox");
+    }
 
     fn draw(state: &mut Screen, width: u16, height: u16) {
         let mut term = Terminal::new(TestBackend::new(width, height)).unwrap();

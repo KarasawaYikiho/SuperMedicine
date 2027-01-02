@@ -30,6 +30,15 @@ supermedicine -w demo run "Where is the quartz marker mentioned?"
 supermedicine -w demo history --runs
 ```
 
+使用 Ollama 原生接口时，将 `local-model` 替换成 `ollama list` 列出的本机模型名。
+
+```powershell
+supermedicine llm add local-ollama --api-format ollama --base-url http://127.0.0.1:11434 --model local-model
+supermedicine llm status
+```
+
+Ollama 原生接口使用本机回环地址，支持自定义端口和代理前缀。已有 OpenAI 兼容配置可以继续使用 `http://127.0.0.1:11434/v1`。如果代理需要密钥，请选择它支持的兼容协议并核对上游。
+
 远程服务使用 HTTPS。添加密钥时使用 `--key-stdin`，提问时需要明确授权 `--allow-remote`。可用 `--agents multi` 为一次请求开启多角色复核。若一次请求中断，用原问题和相同配置加 `--resume` 请求恢复。
 
 ## 保存笔记和普通记录
@@ -129,4 +138,17 @@ $body | supermedicine -w demo external run python python-data-analysis --approva
 
 在「工具清单」输入 `list rust`、`list python` 或 `list r`。输入 `inspect 目录` 预览本机脚本，核对摘要后手动输入 `YES` 导入。按 Esc 取消。运行脚本仍需通过本机命令行单独授权。
 
-「证据问答」中按 Esc 可取消正在进行的请求，按空格可跳过已复核回答的显示动效，按 F2 展开或收起详情。
+在「证据问答」输入框中使用以下操作。
+
+| 按键或命令 | 操作 |
+| --- | --- |
+| Ctrl+N、`/new` | 新建对话。编辑中用 Ctrl+N 保留原草稿 |
+| F3、`/chats 关键词` | 在列表和正文之间切换，按名称、草稿或近期问答搜索 |
+| Alt+←、Alt+→、`/switch 2` | 按编号切换对话 |
+| `/rename 日期复核`、`/pin` | 改名或切换置顶 |
+| `/history`、`/find 关键词`、Ctrl+R | 查看或搜索最近八轮，调回上个问题 |
+| `/context`、`/compact` | 查看用量和摘要，压缩较早轮次 |
+| `/clear`、`/delete 2` | 清空当前问答或删除指定对话，手动输入 `YES` 确认 |
+| Esc、空格、F2 | 取消请求，跳过已复核回答的显示动效，展开或收起详情 |
+
+终端进程可同时保留 16 个有内容的工作区，每个工作区最多 32 个对话。达到上限时先移除不再需要的对话。退出前保存需要长期保留的内容。

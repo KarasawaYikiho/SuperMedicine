@@ -29,7 +29,7 @@ cargo build --locked -p supermedicine --bin supermedicine
 cargo run --locked -p supermedicine-xtask -- browser
 ```
 
-自定义目标目录时，传入 `--bin` 和可执行文件路径。可用 `--chrome` 指定浏览器。回归使用独立浏览器配置、临时工作区和回环模型，检查真实表单、流式响应、文件下载、修订冲突、快捷键与退出。
+自定义目标目录时，传入 `--bin` 和可执行文件路径。可用 `--chrome` 指定浏览器。回归使用独立浏览器配置、临时工作区和回环模型，检查真实表单、流式响应、文件下载、快捷键与退出。浏览器和 CLI 共同访问临时库，验证旧配置提交不会覆盖并发修改。对话用例覆盖论文选文、独立草稿、切换模型后的失效恢复，以及 OpenAI 兼容和原生 Ollama 两条路径。
 
 ## 更新依赖
 

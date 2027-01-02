@@ -1,6 +1,7 @@
 //! A cursor is accepted only after the task has finished in the original
 //! workspace. The local display history is independent of the model's budget.
 mod reveal;
+mod threads;
 use super::{App, AskOptions, Error, Focus, Result, Runtime, Screen};
 use crate::app::{Context, Conversation};
 use crate::research::progress::{self, Phase};
@@ -11,6 +12,7 @@ use std::{
     io::{self, IsTerminal},
     time::{Duration, Instant},
 };
+pub(super) use threads::{ChatBook, Removal};
 use tokio::sync::mpsc::Receiver;
 use unicode_width::UnicodeWidthStr;
 
@@ -99,10 +101,15 @@ pub(super) enum Completion {
 }
 
 #[derive(Default)]
-pub(super) struct ChatSession {
+struct ChatSession {
+    id: u64,
+    title: String,
+    named: bool,
+    pinned: bool,
+    draft: String,
+    caret: usize,
     context: Option<Context>,
     recent: VecDeque<Turn>,
-    updated: Option<Instant>,
 }
 
 struct Turn {
@@ -148,6 +155,7 @@ impl Turn {
 pub(super) struct Transcript {
     reveal: Option<reveal::Reveal>,
     filter: Option<String>,
+    listing: bool,
     expanded: bool,
     has_steps: bool,
     has_long_question: bool,
@@ -163,7 +171,7 @@ fn method(context: &Context) -> &'static str {
 
 impl Screen {
     fn chat(&self) -> Option<&ChatSession> {
-        self.chats.get(&self.ws.as_ref()?.instance_id)
+        Some(self.chats.get(&self.ws.as_ref()?.instance_id)?.current())
     }
 
     fn context(&self) -> Option<&Context> {
@@ -182,7 +190,8 @@ impl Screen {
             63..=89 => "◕",
             _ => "●",
         };
-        let label = format!("{ring} 上下文 {percent}%  ≈{used}/{budget} Token");
+        let id = self.chat().map_or(1, |c| c.id);
+        let label = format!("#{id}  {ring} 上下文 {percent}%  ≈{used}/{budget} Token");
         if width < 55 {
             return label;
         }
@@ -264,6 +273,7 @@ impl Screen {
         self.transcript = Transcript {
             reveal: None,
             filter,
+            listing: false,
             expanded,
             has_steps,
             has_long_question,
@@ -324,23 +334,18 @@ impl Screen {
         let Some(workspace) = &self.ws else {
             return String::new();
         };
-        if self.chats.len() >= 16
-            && !self.chats.contains_key(&workspace.instance_id)
-            && let Some(oldest) = self
-                .chats
-                .iter()
-                .min_by_key(|(_, chat)| chat.updated)
-                .map(|(id, _)| id.clone())
-        {
-            self.chats.remove(&oldest);
-        }
-        let chat = self.chats.entry(workspace.instance_id.clone()).or_default();
-        chat.updated = Some(Instant::now());
+        // A slot is reserved before a model request can start.
+        let chat = self
+            .chats
+            .entry(workspace.instance_id.clone())
+            .or_default()
+            .current_mut();
         let number = context.turns;
         chat.context = Some(context);
         if let Some(answer) = turn {
             let answer_bytes = answer.len();
             let question = self.drafts[self.page].trim().to_owned();
+            chat.name_from_first(&question);
             chat.recent.push_front(Turn {
                 number,
                 question,
@@ -365,36 +370,18 @@ impl Screen {
         instance: &str,
         value: String,
     ) -> Result<()> {
-        let cursor = self.context().map(|c| c.cursor.clone());
-        let compact = value == "/compact";
-        let find = value.split_whitespace().next() == Some("/find");
-        if value == "/context"
-            || value == "/history"
-            || find
-            || value == "/new"
-            || (compact && self.context().is_none_or(|c| c.retained == 0))
-        {
-            self.transcript = Transcript::default();
-            self.body = match value.as_str() {
-                "/context" => self.context_detail(),
-                "/history" => self.show_turns(None, true),
-                command if find => self.show_turns(Some(command[5..].trim().to_lowercase()), false),
-                "/new" => {
-                    if let Some(key) = cursor {
-                        match app.clear_conversation(ws, instance, None, &key) {
-                            Err(e) if e.code() != "context_expired" => return Err(e),
-                            _ => (),
-                        }
-                    }
-                    self.chats.remove(instance);
-                    self.chat_body()
-                }
-                _ => "当前没有可压缩的对话。".into(),
-            };
-            self.drafts[self.page].clear();
-            self.cursor = 0;
-            return Ok(());
+        if self.task.is_some() {
+            return Err(Error::Invalid("请先等待问答完成，或按 Esc 取消。"));
         }
+        self.chat_book()?;
+        if self.focus == Focus::Consent && self.removal.is_some() {
+            return self.confirm_removal(app, ws, instance);
+        }
+        let compact = value == "/compact";
+        if value.starts_with('/') && (!compact || self.context().is_none_or(|c| c.retained == 0)) {
+            return self.local_chat(&value);
+        }
+        let cursor = self.context().map(|c| c.cursor.clone());
         let options = if self.focus == Focus::Consent {
             if self.query != "YES" {
                 return Err(Error::Invalid("请输入 YES 确认本次发送，或按 Esc 取消。"));
@@ -482,7 +469,7 @@ mod tests {
     use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
     use ratatui::{Terminal, backend::TestBackend};
 
-    fn render(screen: &mut Screen, width: u16, height: u16) -> String {
+    pub(super) fn render(screen: &mut Screen, width: u16, height: u16) -> String {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal
             .draw(|frame| super::super::view::render(frame, screen))
@@ -629,6 +616,48 @@ mod tests {
         assert_eq!(screen.body, before);
         assert_eq!(screen.text(), "YES");
         assert!(screen.stage_title().is_none());
+        assert!(calls.try_recv().is_err());
+
+        // The same mock server sees the old cursor resume, then a separate first
+        // turn. Deleting the old chat must revoke only its own lineage.
+        screen.focus(Focus::Editor);
+        screen.drafts[4].clear();
+        screen.cursor = 0;
+        for (commands, turns) in [(&["/new", "/switch 1"][..], 2), (&["/switch 2"][..], 1)] {
+            for &command in commands {
+                screen.insert(command);
+                screen.submit(&app, &rt).unwrap();
+                assert!(screen.task.is_none());
+            }
+            screen.insert("quartzprobe");
+            screen.submit(&app, &rt).unwrap();
+            calls.recv_timeout(Duration::from_secs(5)).unwrap();
+            held.notify_one();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while screen.task.is_some() {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(5));
+                screen.poll(&app);
+            }
+            assert_eq!(screen.context().unwrap().turns, turns);
+        }
+        let instance = screen.workspace().unwrap().instance_id.clone();
+        let surviving_cursor = screen.context().unwrap().cursor.clone();
+        screen.insert("/switch 1");
+        screen.submit(&app, &rt).unwrap();
+        let removed = screen.context().unwrap().cursor.clone();
+        screen.insert("/switch 2");
+        screen.submit(&app, &rt).unwrap();
+        screen.insert("/delete 1");
+        screen.submit(&app, &rt).unwrap();
+        screen.insert("YES");
+        screen.submit(&app, &rt).unwrap();
+        assert!(matches!(
+            app.clear_conversation("paper", &instance, None, &removed),
+            Err(Error::ContextExpired)
+        ));
+        app.clear_conversation("paper", &instance, None, &surviving_cursor)
+            .unwrap();
         assert!(calls.try_recv().is_err());
         worker.abort();
     }

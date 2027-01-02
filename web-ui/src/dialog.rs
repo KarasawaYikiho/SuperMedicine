@@ -3,7 +3,7 @@ use crate::dom::*;
 use futures_channel::oneshot;
 use std::cell::RefCell;
 use wasm_bindgen::{JsCast, closure::Closure};
-use web_sys::{Event, HtmlDialogElement, HtmlElement, HtmlTextAreaElement};
+use web_sys::{Event, HtmlDialogElement, HtmlElement, HtmlInputElement, HtmlTextAreaElement};
 
 pub struct Dialog {
     pub body: HtmlElement,
@@ -33,6 +33,23 @@ impl Dialog {
         let field = child(&wrap, "textarea", "", "").unchecked_into::<HtmlTextAreaElement>();
         field.set_value(value);
         field.set_rows(rows);
+        field
+    }
+
+    /// A native dialog form handles Enter, including IME composition, without
+    /// retaining a keyboard callback after the prompt has closed.
+    pub fn single_line(&self, label: &str, value: &str) -> HtmlInputElement {
+        let form = child(&self.body, "form", "", "");
+        attr(&form, "method", "dialog");
+        attr(&form, "autocomplete", "off");
+        let wrap = child(&form, "label", "form-group", label);
+        let field = child(&wrap, "input", "", "").unchecked_into::<HtmlInputElement>();
+        field.set_value(value);
+        attr(&field, "autofocus", "");
+        let submit = child(&form, "button", "", "");
+        attr(&submit, "type", "submit");
+        attr(&submit, "value", "accept");
+        submit.set_hidden(true);
         field
     }
 

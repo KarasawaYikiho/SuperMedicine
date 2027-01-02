@@ -20,9 +20,8 @@ pub fn pane(name: &str) {
         active(remember_top);
     }
     attr(&dialog(), "data-pane", if chat { "chat" } else { "read" });
-    if chat && active(|r| std::mem::take(&mut r.scroll_chat)) == Some(true) {
-        let thread = el("reader-thread");
-        thread.set_scroll_top(thread.scroll_height());
+    if chat {
+        chat::show_reader();
     }
     for (tab, pressed) in [("reader-chat-tab", chat), ("reader-read-tab", !chat)] {
         attr(

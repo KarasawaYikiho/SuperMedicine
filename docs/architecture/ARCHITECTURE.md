@@ -9,7 +9,7 @@ SuperMedicine is a Cargo workspace. The product crate owns the application and t
 | CLI | Parse commands, read structured input, collect explicit consent and print results |
 | Ratatui | Own terminal input, focus, wrapping and cancellation while services work in the background |
 | Axum | Serve an allowlist of embedded resources and the loopback HTTP API |
-| Browser | Render the workspace and track drafts by workspace instance and document |
+| Browser | Render each workspace and keep separate drafts, branches, quotes and reading positions for its conversations and papers |
 | Windows desktop | Bind a private listener, probe health, open WebView2 and close its service when the window exits |
 
 The desktop window accepts a small set of messages from its own workbench document for draft state and exit. The WebView has no general-purpose filesystem or command bridge. The standalone Web server can opt into graceful shutdown.
@@ -17,6 +17,10 @@ The desktop window accepts a small set of messages from its own workbench docume
 ## Application services
 
 The application resolves the current workspace and model, retrieves local evidence, checks permissions and records the outcome. The library owns documents, page text, per-workspace search, evidence collections, notes and revisioned forms. The research service owns provider selection, consent checks, model calls, checkpoints and retrieval review.
+
+The browser and the service compile the same Rust parser from `shared/endpoint.rs`. Each checks the normalized target against its own URL implementation. Provider edits keep the revision originally opened by the user. Updates, selection and deletion check that revision in the same transaction as the write. A damaged route can be replaced without displaying it or reusing a credential.
+
+The gateway reader accepts complete JSON and validated sequences of SSE or NDJSON events. Native Ollama uses the loopback `/api/chat` route. A model reply must pass completion and citation checks before a client receives answer text.
 
 Native analytics consume structured values. The same implementations serve CLI, Web and desktop requests. A registered tool has a fixed identifier and a typed input contract. External tools are reviewed and imported as manifest and script snapshots. Execution is a separate local CLI decision tied to a specific invocation.
 

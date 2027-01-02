@@ -17,6 +17,8 @@
 
 ## 请求和结果
 
+OpenCode 和 Claude Code 的 `capabilities` 在 `ai_provider.supported_api_formats` 中列出工作台协议。OpenAI、Responses、OpenRouter 和 Anthropic 可指定兼容服务。Ollama 原生接口限定本机回环地址，不接收密钥。宿主自己的账号和网络配置由宿主管理。
+
 `tool-call <工具名>` 从标准输入读取一个 UTF-8 JSON 对象，大小上限为 1 MiB。`subagent-dispatch <角色>` 直接接收任务对象。命令行参数由宿主设置，JSON 内容不能授予权限。下面的示例只在内存中返回文字。
 
 ```powershell

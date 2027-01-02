@@ -205,7 +205,7 @@ impl ImportRequest<'_> {
 
 struct TextLimit<'a> {
     bytes: Vec<u8>,
-    remaining: usize,
+    remaining: &'a std::cell::Cell<usize>,
     request: ImportRequest<'a>,
 }
 
@@ -215,11 +215,16 @@ impl io::Write for TextLimit<'_> {
             // write_all retries Interrupted, so cancellation must be terminal.
             return Err(io::Error::other("upload cancelled"));
         }
-        if bytes.len() > self.remaining {
-            return Err(io::Error::other("text budget exceeded"));
-        }
+        let left = self
+            .remaining
+            .get()
+            .checked_sub(bytes.len())
+            .ok_or_else(|| io::Error::other("text budget exceeded"))?;
+        self.bytes
+            .try_reserve(bytes.len())
+            .map_err(io::Error::other)?;
         self.bytes.extend_from_slice(bytes);
-        self.remaining -= bytes.len();
+        self.remaining.set(left);
         Ok(bytes.len())
     }
 
@@ -235,29 +240,10 @@ fn extract_pdf(bytes: &[u8], request: ImportRequest<'_>) -> Option<Vec<String>> 
     if doc.is_encrypted() {
         doc.decrypt("").ok()?;
     }
-    pdf::omit_image_data(&mut doc);
-    let checked = crate::pdf::pages(&doc, MAX_PAGES)?;
-    let mut remaining = MAX_TEXT_BYTES;
-    let mut pages = Vec::with_capacity(checked.len());
-    // The library's convenience iterator treats a parse error as EOF. Check
-    // each expected page explicitly so a truncated PDF cannot appear complete.
-    for (index, page) in checked.iter().enumerate() {
-        request.check().ok()?;
-        pdf::check_content(&doc, page, request)?;
-        request.check().ok()?;
-        let mut writer = TextLimit {
-            bytes: Vec::new(),
-            remaining,
-            request,
-        };
-        {
-            let mut output = pdf_extract::PlainTextOutput::new(&mut writer as &mut dyn io::Write);
-            pdf_extract::output_doc_page(&doc, &mut output, (index + 1) as u32).ok()?;
-        }
-        remaining = writer.remaining;
-        pages.push(String::from_utf8(writer.bytes).ok()?);
-    }
-    Some(pages)
+    request.check().ok()?;
+    pdf::omit_image_data(&mut doc, request)?;
+    let checked = crate::pdf::pages_while(&doc, MAX_PAGES, || request.active())?;
+    pdf::extract_pages(&doc, &checked, request, MAX_TEXT_BYTES)
 }
 
 pub(super) struct Document {

@@ -2157,7 +2157,7 @@
       "feature_id": "web:DELETE /api/v1/llm/providers/{name}",
       "category": "web",
       "entrypoint": "DELETE /api/v1/llm/providers/{name}",
-      "expected_result": "Removes the named model provider or returns a configuration error.",
+      "expected_result": "Removes an editable profile. Rejects a stale expected revision, including after deletion and recreation under the same name.",
       "rust": {
         "status": "implemented",
         "evidence": [
@@ -2329,7 +2329,7 @@
       "feature_id": "web:GET /api/v1/llm/providers",
       "category": "web",
       "entrypoint": "GET /api/v1/llm/providers",
-      "expected_result": "Lists configured model providers without plaintext credentials.",
+      "expected_result": "Lists safe model descriptions and revisions. Identifiable broken profiles are marked for repair and never expose their malformed fields or stored secrets.",
       "rust": {
         "status": "implemented",
         "evidence": [
@@ -2341,7 +2341,7 @@
       "feature_id": "web:GET /api/v1/llm/providers/{name}",
       "category": "web",
       "entrypoint": "GET /api/v1/llm/providers/{name}",
-      "expected_result": "Returns the named provider with secrets masked.",
+      "expected_result": "Returns the named profile revision, connection details and key state without returning any credential.",
       "rust": {
         "status": "implemented",
         "evidence": [
@@ -2660,7 +2660,7 @@
       "feature_id": "web:POST /api/v1/llm/providers",
       "category": "web",
       "entrypoint": "POST /api/v1/llm/providers",
-      "expected_result": "Validates and saves provider settings without returning the key.",
+      "expected_result": "Validates and saves the profile, returning its new revision. A create-only request rejects duplicates and a stale expected revision cannot overwrite a newer configuration.",
       "rust": {
         "status": "implemented",
         "evidence": [
@@ -2672,7 +2672,7 @@
       "feature_id": "web:POST /api/v1/llm/switch",
       "category": "web",
       "entrypoint": "POST /api/v1/llm/switch",
-      "expected_result": "Selects an existing model provider.",
+      "expected_result": "Selects an existing usable profile. A supplied revision must match the target configuration in the same transaction.",
       "rust": {
         "status": "implemented",
         "evidence": [
@@ -3068,7 +3068,7 @@
       "feature_id": "conversation:context",
       "category": "conversation",
       "entrypoint": "Web / Desktop / Terminal > /context | /compact | /new",
-      "expected_result": "Displays history usage, preserves recent turns, summarizes older ones with the authorized model and falls back to a local extract.",
+      "expected_result": "Reports history usage and the active summary. Preserves recent turns, summarizes earlier exchanges with the authorized model and falls back to a local extract. Offers a local reduction when an existing summary alone fills a smaller budget.",
       "rust": {
         "status": "implemented",
         "evidence": [
@@ -3640,7 +3640,7 @@
       "feature_id": "config_env:SM_LLM_API_FORMAT",
       "category": "config_env",
       "entrypoint": "SM_LLM_API_FORMAT",
-      "expected_result": "Selects an OpenAI, OpenRouter, Responses or Anthropic request format for the runtime model profile.",
+      "expected_result": "Selects OpenAI, OpenRouter, Responses, Anthropic or native loopback Ollama for a runtime profile.",
       "rust": {
         "status": "implemented",
         "evidence": [
@@ -4651,6 +4651,75 @@
           "browser"
         ]
       }
+    },
+    {
+      "feature_id": "conversation:threads",
+      "category": "conversation",
+      "entrypoint": "Web / Desktop > /new | /chats · Terminal > F3 | Ctrl+N | Alt+Left | Alt+Right",
+      "expected_result": "Search, rename, pin, switch and delete independent conversations in the current workspace or paper. Retain unsent drafts and the selected branch, with up to 32 conversations per scope. A new conversation has no parent cursor.",
+      "rust": {
+        "status": "implemented",
+        "evidence": [
+          "conversation",
+          "term_chat",
+          "browser"
+        ]
+      }
+    },
+    {
+      "feature_id": "conversation:context-recovery",
+      "category": "conversation",
+      "entrypoint": "Web / Desktop > 带草稿新建 | 回到最新 | 立即压缩",
+      "expected_result": "After a cursor expires, move only the draft into a new conversation for review. Return from an earlier branch without losing edits. A summary that fills a reduced history budget can be shortened locally.",
+      "rust": {
+        "status": "implemented",
+        "evidence": [
+          "conversation",
+          "reader",
+          "browser"
+        ]
+      }
+    },
+    {
+      "feature_id": "llm:ollama",
+      "category": "llm",
+      "entrypoint": "Web / Desktop / Terminal > Ollama | supermedicine llm add --api-format ollama",
+      "expected_result": "Use native /api/chat on loopback with an optional proxy prefix. Accept complete JSON or NDJSON, report token usage and reject known cloud tags or credentials. Preserve existing OpenAI compatible routes.",
+      "rust": {
+        "status": "implemented",
+        "evidence": [
+          "models",
+          "browser",
+          "adapters"
+        ]
+      }
+    },
+    {
+      "feature_id": "llm:gateway-stream",
+      "category": "llm",
+      "entrypoint": "Model request and summary responses via configured gateways",
+      "expected_result": "Read complete SSE or NDJSON provider responses, check terminal events and assemble only public answer text. Reject interrupted streams, tool calls and ambiguous completions before evidence review.",
+      "rust": {
+        "status": "implemented",
+        "evidence": [
+          "models",
+          "stream"
+        ]
+      }
+    },
+    {
+      "feature_id": "llm:profile-repair",
+      "category": "llm",
+      "entrypoint": "Web / Desktop > 设置 > 模型服务 > 重新配置 | Terminal > edit",
+      "expected_result": "Isolate damaged profiles while listing healthy entries. Keep unverified credentials locked until the user explicitly clears or replaces them. A concurrent edit cannot silently overwrite a newer revision.",
+      "rust": {
+        "status": "implemented",
+        "evidence": [
+          "settings",
+          "models",
+          "browser"
+        ]
+      }
     }
   ],
   "rust_audit": {
@@ -4665,7 +4734,8 @@
       "cli": {
         "files": [
           "src/main.rs",
-          "src/cli.rs"
+          "src/cli.rs",
+          "src/cli/output.rs"
         ],
         "verify": "Compare help and exit codes for valid and invalid commands. Check that JSON output can be piped without status text."
       },
@@ -4699,7 +4769,8 @@
           "web-ui/src/papers/mod.rs",
           "src/pdf.rs",
           "src/library/import/pdf.rs",
-          "web-ui/src/api.rs"
+          "web-ui/src/api.rs",
+          "src/library/import/pdf/output.rs"
         ],
         "verify": "Import an original, verify its digest and page numbers, then check empty pages, OCR text and unreadable content without losing the archived file."
       },
@@ -4707,9 +4778,10 @@
         "files": [
           "src/web/library.rs",
           "src/library/retrieval.rs",
-          "web-ui/src/reader/mod.rs"
+          "web-ui/src/reader/mod.rs",
+          "src/app/reader.rs"
         ],
-        "verify": "Find across pages, quote an exact selection and follow a citation. Switch papers and verify that selections and answers stay separate."
+        "verify": "Follow a quoted passage to its source and switch paper conversations. Reimport the document or change the model and verify a previous history receipt can no longer supply conversation text."
       },
       "online": {
         "files": [
@@ -4759,7 +4831,7 @@
           "src/research/settings/environment.rs",
           "src/app/reader.rs"
         ],
-        "verify": "Load read-only model and retrieval settings. Reject invalid limits and verify that credentials stay on the configured route."
+        "verify": "Check revision conflicts, corrupt text, credential recovery and explicit profile repair. A malformed selection must not activate an external default or prevent access to healthy entries."
       },
       "permissions": {
         "files": [
@@ -4774,9 +4846,13 @@
         "files": [
           "src/research/model.rs",
           "src/research/settings.rs",
-          "web-ui/src/system/providers.rs"
+          "web-ui/src/system/providers.rs",
+          "shared/endpoint.rs",
+          "src/research/model/stream.rs",
+          "web-ui/src/system/endpoint.rs",
+          "src/terminal/providers.rs"
         ],
-        "verify": "Send to a loopback reverse proxy with a path prefix. Change the origin or protocol and check that the previous key is absent."
+        "verify": "Compare native and browser previews for loopback and proxy prefixes. Send a query through native Ollama and a compatible gateway, then verify protocol changes cannot reuse a previous key."
       },
       "schema": {
         "files": [
@@ -4823,18 +4899,23 @@
           "web-ui/src/chat/history.rs",
           "src/terminal/chat.rs",
           "web-ui/src/chat/mod.rs",
-          "web-ui/src/chat/render.rs"
+          "web-ui/src/chat/render.rs",
+          "web-ui/src/chat/threads.rs",
+          "web-ui/src/chat/switcher.rs",
+          "web-ui/src/chat/panel.rs",
+          "web-ui/src/chat/request.rs"
         ],
-        "verify": "Compress a long conversation, retry an earlier turn, cancel an edit, and clear the branch. No later response may revive cleared history."
+        "verify": "Switch between drafts and edited branches, return to the latest answer, delete another conversation and resume the current cursor. Change models and move the draft into a new conversation without sending it."
       },
       "stream": {
         "files": [
           "src/web/library.rs",
           "src/research/progress.rs",
           "web-ui/src/api.rs",
-          "src/terminal/chat.rs"
+          "src/terminal/chat.rs",
+          "src/research/model/stream.rs"
         ],
-        "verify": "Read a response split across UTF-8 boundaries, require one terminal result and preserve the nonstreaming JSON response."
+        "verify": "Check complete JSON, SSE and NDJSON gateway bodies, truncated terminal events and split Unicode. Expose only public phases, reviewed text and one terminal response to clients."
       },
       "tools": {
         "files": [
@@ -4939,9 +5020,10 @@
         "files": [
           "src/terminal.rs",
           "src/terminal/chat.rs",
-          "src/terminal/chat/reveal.rs"
+          "src/terminal/chat/reveal.rs",
+          "src/terminal/chat/threads.rs"
         ],
-        "verify": "Cancel an answer, switch views and skip the text reveal. Verify that the next draft and source list are unchanged."
+        "verify": "Switch using both commands and keys. Check independent cursor, draft and caret restoration. Cancel a deletion, reject pasted confirmation and confirm only the intended conversation is removed."
       },
       "theme": {
         "files": [
@@ -4949,7 +5031,7 @@
           "src/web/appearance.rs",
           "web-ui/src/appearance/mod.rs"
         ],
-        "verify": "Change appearance and reopen the workspace. Check that switching themes leaves drafts and consent unchanged."
+        "verify": "Change appearance, reload and check that an unreadable background does not hide other preferences. Failed initial reads must not queue a default snapshot over stored settings."
       },
       "distribution": {
         "files": [
@@ -5039,7 +5121,7 @@
           "xtask/src/main.rs",
           "xtask/src/browser.rs"
         ],
-        "verify": "Drive the real WebAssembly client with a loopback model. Check keyboard focus, paper navigation, streaming, downloads and workspace isolation."
+        "verify": "Use a disposable browser and loopback model to check keyboard focus, bookmarks, isolated conversations, verified streams, native Ollama, concurrent provider edits and downloads."
       },
       "sample_heatmap": {
         "files": [

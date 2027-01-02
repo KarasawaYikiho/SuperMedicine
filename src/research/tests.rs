@@ -6,6 +6,8 @@ use serde_json::Value;
 
 use super::{ResearchError as E, *};
 
+mod streaming;
+
 fn sample() -> Vec<Evidence> {
     vec![Evidence {
         paper_id: "paper-1".into(),

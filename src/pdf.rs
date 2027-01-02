@@ -13,7 +13,7 @@ pub(crate) struct Page<'a> {
     pub resources: Option<&'a Dictionary>,
 }
 
-fn page_contents(doc: &Document, page: &Dictionary) -> Option<()> {
+fn page_contents(doc: &Document, page: &Dictionary, active: &dyn Fn() -> bool) -> Option<()> {
     if !page.has(b"Contents") {
         return Some(());
     }
@@ -21,6 +21,7 @@ fn page_contents(doc: &Document, page: &Dictionary) -> Option<()> {
         Object::Null | Object::Stream(_) => {}
         Object::Array(entries) => {
             for entry in entries {
+                active().then_some(())?;
                 doc.get_object(entry.as_reference().ok()?)
                     .ok()?
                     .as_stream()
@@ -33,6 +34,14 @@ fn page_contents(doc: &Document, page: &Dictionary) -> Option<()> {
 }
 
 pub(crate) fn pages(doc: &Document, maximum: usize) -> Option<Vec<Page<'_>>> {
+    pages_while(doc, maximum, || true)
+}
+
+pub(crate) fn pages_while(
+    doc: &Document,
+    maximum: usize,
+    active: impl Fn() -> bool,
+) -> Option<Vec<Page<'_>>> {
     let root = doc
         .catalog()
         .ok()?
@@ -45,28 +54,31 @@ pub(crate) fn pages(doc: &Document, maximum: usize) -> Option<Vec<Page<'_>>> {
         seen: HashSet::new(),
         pages: Vec::new(),
         maximum,
+        active,
     };
     tree.visit(root, None, None, 0)?;
-    // output_doc_page uses this iterator. Its exact order must match ours.
+    // The backend's get_pages enumerates this iterator in order.
     if tree.pages.is_empty()
         || !doc
-            .get_pages()
-            .into_values()
+            .page_iter()
+            .take_while(|_| (tree.active)())
             .eq(tree.pages.iter().map(|p| p.id))
+        || !(tree.active)()
     {
         return None;
     }
     Some(tree.pages)
 }
 
-struct Tree<'a> {
+struct Tree<'a, F> {
     doc: &'a Document,
     seen: HashSet<ObjectId>,
     pages: Vec<Page<'a>>,
     maximum: usize,
+    active: F,
 }
 
-impl<'a> Tree<'a> {
+impl<'a, F: Fn() -> bool> Tree<'a, F> {
     fn visit(
         &mut self,
         id: ObjectId,
@@ -74,7 +86,7 @@ impl<'a> Tree<'a> {
         inherited: Option<&'a Dictionary>,
         depth: usize,
     ) -> Option<()> {
-        if depth > 64 || !self.seen.insert(id) {
+        if !(self.active)() || depth > 64 || !self.seen.insert(id) {
             return None;
         }
         let node = self.doc.get_dictionary(id).ok()?;
@@ -110,7 +122,7 @@ impl<'a> Tree<'a> {
                 }
             }
             b"Page" if parent.is_some() && self.pages.len() < self.maximum => {
-                page_contents(self.doc, node)?;
+                page_contents(self.doc, node, &self.active)?;
                 self.pages.push(Page { id, resources });
             }
             _ => return None,

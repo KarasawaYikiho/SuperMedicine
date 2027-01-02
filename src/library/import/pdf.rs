@@ -1,20 +1,26 @@
 //! Check operations before emitting any text. The backend otherwise accepts
 //! a valid prefix of a broken content stream and interprets image bytes as PDF.
 use pdf_extract::{Dictionary, Document, Object, Stream, content::Content};
+use std::borrow::Cow;
+
+mod output;
+pub(super) use output::extract_pages;
 
 use super::{ImportRequest, MAX_FILE_BYTES};
 use crate::pdf::Page;
 
 /// Only mutate the transient extraction copy, never the original archive.
 /// Text in a scan's OCR layer lives in the page stream, not the pixel data.
-pub(super) fn omit_image_data(doc: &mut Document) {
+pub(super) fn omit_image_data(doc: &mut Document, request: ImportRequest<'_>) -> Option<()> {
     for obj in doc.objects.values_mut() {
+        request.check().ok()?;
         if let Object::Stream(stream) = obj
             && stream.dict.get(b"Subtype").and_then(Object::as_name).ok() == Some(b"Image")
         {
             stream.set_plain_content(Vec::new());
         }
     }
+    Some(())
 }
 
 pub(super) fn check_content(
@@ -29,22 +35,46 @@ pub(super) fn check_content(
     for id in doc.get_page_contents(page.id) {
         request.check().ok()?;
         let stream = doc.get_object(id).ok()?.as_stream().ok()?;
-        let part = decoded(stream)?;
+        // Reserve a separator for each stream, exactly as get_page_content does.
+        let limit = remaining.checked_sub(data.len())?.checked_sub(1)?;
+        let part = decoded(stream, limit)?;
         request.check().ok()?;
-        if part.len() >= remaining.checked_sub(data.len())? {
-            return None;
+        match part {
+            Cow::Owned(mut bytes) if data.is_empty() => {
+                // Reuse the first decoded allocation instead of immediately
+                // copying an entire filtered stream into another buffer.
+                bytes.try_reserve_exact(1).ok()?;
+                data = bytes;
+            }
+            bytes => {
+                data.try_reserve(bytes.len() + 1).ok()?;
+                data.extend_from_slice(&bytes);
+            }
         }
-        data.extend_from_slice(&part);
         data.push(b'\n');
     }
     validate(doc, &data, page.resources, &mut remaining, 0, request)
 }
 
-fn decoded(stream: &Stream) -> Option<Vec<u8>> {
-    if stream.dict.has(b"Filter") {
-        stream.filters().ok()?;
+fn decoded(stream: &Stream, limit: usize) -> Option<Cow<'_, [u8]>> {
+    if !stream.dict.has(b"Filter") || stream.filters().ok()?.is_empty() {
+        return (stream.content.len() <= limit).then_some(Cow::Borrowed(stream.content.as_slice()));
     }
-    stream.get_plain_content().ok()
+    // This version of lopdf allocates a filtered stream before returning it.
+    let bytes = stream.decompressed_content().ok()?;
+    (bytes.len() <= limit).then_some(Cow::Owned(bytes))
+}
+
+#[test]
+fn plain_streams_are_borrowed_and_both_encodings_respect_the_limit() {
+    let mut stream = Stream::new(Dictionary::new(), b"BT /F1 12 Tf (alpha) Tj ET\n".repeat(5));
+    let length = stream.content.len();
+    assert!(matches!(decoded(&stream, length), Some(Cow::Borrowed(_))));
+    assert!(decoded(&stream, length - 1).is_none());
+    stream.compress().unwrap();
+    assert_eq!(decoded(&stream, length).unwrap().len(), length);
+    assert!(stream.dict.has(b"Filter"));
+    assert!(decoded(&stream, length - 1).is_none());
 }
 
 // Count every invocation: the same form may be drawn more than once. This
@@ -101,7 +131,7 @@ fn validate(
                 } else {
                     resources
                 };
-                let nested = decoded(stream)?;
+                let nested = decoded(stream, *remaining)?;
                 validate(doc, &nested, local, remaining, depth + 1, request)?;
             }
             _ => return None,

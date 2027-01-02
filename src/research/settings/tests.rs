@@ -4,6 +4,8 @@ use crate::research::AskOptions;
 use axum::{Json, Router, http::HeaderMap};
 use serde_json::json;
 
+mod ollama;
+
 fn load(home: &Path, path: Option<&str>, vars: &[(&str, &str)]) -> Result<External> {
     External::load_with(path.map(Into::into), || Some(home.to_owned()), &|name| {
         Ok(vars
@@ -347,4 +349,320 @@ async fn workspace_and_reader_send_only_bounded_verified_text_and_the_bound_loca
     assert!(rx.try_recv().is_err());
     assert_eq!(scoped.history(ws).unwrap().len(), 3);
     server.abort();
+}
+
+#[test]
+fn endpoint_uses_the_exact_transport_spelling_and_checks_the_decoded_key() {
+    for (raw, format, expected) in [
+        (
+            "http://LOCALHOST:80/proxy/chat/completions",
+            "openai",
+            "http://127.0.0.1/proxy",
+        ),
+        (
+            "http://[::1]:4100/proxy/v1/messages",
+            "anthropic",
+            "http://[::1]:4100/proxy/v1",
+        ),
+        (
+            "https://[::ffff:127.0.0.1]:8100/test",
+            "responses",
+            "https://[::ffff:7f00:1]:8100/test",
+        ),
+        (
+            "https://gateway.invalid/tenant/a%20b/%E4%B8%AD/responses",
+            "openai_responses",
+            "https://gateway.invalid/tenant/a%20b/%E4%B8%AD",
+        ),
+        (
+            "https://gateway.invalid/{item}/chat/completions",
+            "openai",
+            "https://gateway.invalid/%7Bitem%7D",
+        ),
+    ] {
+        let dest = destination(raw, format).unwrap();
+        assert_eq!(dest.base, expected);
+        assert_eq!(dest.route, api_path(dest.format).unwrap());
+        assert_eq!(destination(&dest.base, dest.format).unwrap(), dest);
+    }
+    let edit = ProviderEdit {
+        provider: "test".into(),
+        model: "basic".into(),
+        api_format: "openai".into(),
+        base_url: "https://example.invalid/synth%65tic/v1".into(),
+        ..Default::default()
+    };
+    assert!(matches!(
+        Profile::new(&edit, "synthetic".into(), String::new()),
+        Err(E::Config)
+    ));
+    assert!(Profile::new(&edit, "different".into(), String::new()).is_ok());
+}
+
+#[test]
+fn unverifiable_native_identities_remain_hidden_and_cannot_be_overwritten_or_deleted() {
+    let root = tempfile::tempdir().unwrap();
+    let app = Research::isolated(root.path()).unwrap();
+    let edit = |id: &str| ProviderEdit {
+        provider: id.into(),
+        model: "sample".into(),
+        api_format: "openai".into(),
+        base_url: "http://localhost:11434/v1".into(),
+        ..Default::default()
+    };
+    let good = app.save_provider(edit("good")).unwrap();
+    let db = connect(&app.db).unwrap();
+    let sensitive_id = format!("sk-{}", "x".repeat(24));
+    for (name, revision) in [
+        ("bad-id", "not-a-uuid".to_owned()),
+        ("noncanonical Name", Uuid::new_v4().to_string()),
+        (sensitive_id.as_str(), Uuid::new_v4().to_string()),
+        ("nil", Uuid::nil().to_string()),
+    ] {
+        db.execute("INSERT INTO providers(name,model,format,url,key,revision) VALUES(?1,'synthetic-private','openai','http://localhost:1122','',?2)",params![name,revision]).unwrap();
+    }
+    let all = app.providers().unwrap();
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].revision, good.revision);
+    assert_eq!(all[0].provider, "good");
+    for id in ["bad-id", "nil"] {
+        assert!(matches!(app.provider_for_edit(id), Err(E::Storage)));
+        assert!(matches!(app.save_provider(edit(id)), Err(E::Storage)));
+        assert!(matches!(
+            app.save_provider_checked(edit(id), None),
+            Err(E::Storage)
+        ));
+        assert_eq!(app.select_provider(id), Err(E::Storage));
+        assert_eq!(app.delete_provider(id), Err(E::Storage));
+        assert_eq!(
+            app.delete_provider_checked(id, Some("stale")),
+            Err(E::Storage)
+        );
+    }
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM providers WHERE model='synthetic-private'",
+            [],
+            |r| r.get::<_, u32>(0)
+        )
+        .unwrap(),
+        4
+    );
+    assert_eq!(app.status().provider, "good");
+}
+
+#[tokio::test]
+async fn repair_rechecks_a_broken_protocol_and_never_reuses_a_decryptable_old_key() {
+    let root = tempfile::tempdir().unwrap();
+    let app = Research::isolated(root.path()).unwrap();
+    let edit = || ProviderEdit {
+        provider: "legacy".into(),
+        model: "local".into(),
+        api_format: "openai".into(),
+        base_url: "http://localhost:11434/v1".into(),
+        ..Default::default()
+    };
+    let original = app.save_provider(edit()).unwrap();
+    let db = connect(&app.db).unwrap();
+    let revision: String = db
+        .query_row("SELECT revision FROM providers", [], |r| r.get(0))
+        .unwrap();
+    let legacy_format = "obsolete-synthetic-private";
+    let original_key = Binding {
+        provider: "legacy",
+        format: legacy_format,
+        url: &original.base_url,
+        revision: &revision,
+    }
+    .seal("synthetic-private-old")
+    .unwrap();
+    db.execute(
+        "UPDATE providers SET format=?1,key=?2",
+        params![legacy_format, original_key],
+    )
+    .unwrap();
+    let (info, first) = app.provider_for_edit("legacy").unwrap().unwrap();
+    assert!(info.invalid_config && info.has_api_key && info.key_locked);
+    assert!(
+        !serde_json::to_string(&info)
+            .unwrap()
+            .contains("synthetic-private")
+    );
+    assert!(app.current().unwrap().is_none());
+    assert_eq!(app.select_provider("legacy"), Err(E::Config));
+    assert!(matches!(app.save_provider(edit()), Err(E::LockedKey)));
+    assert!(matches!(
+        app.save_provider_checked(edit(), Some(&first)),
+        Err(E::LockedKey)
+    ));
+    let evidence = crate::research::Evidence {
+        paper_id: "id".into(),
+        title: "Synthetic".into(),
+        page: 1,
+        text: "A passage.".into(),
+    };
+    assert_eq!(
+        app.ask("w", "q", &[evidence], AskOptions::default())
+            .await
+            .err(),
+        Some(E::Unconfigured)
+    );
+    assert_eq!(app.monitor("w").unwrap()["permission_audit"]["allowed"], 0);
+    db.execute("UPDATE providers SET model='changed-synthetic-private'", [])
+        .unwrap();
+    let replace = || ProviderEdit {
+        api_key: Some("synthetic-private-new".into()),
+        ..edit()
+    };
+    assert!(matches!(
+        app.save_provider_checked(replace(), Some(&first)),
+        Err(E::ModelChanged)
+    ));
+    let second = app.providers().unwrap().pop().unwrap().revision;
+    assert_ne!(first, second);
+    let repaired = app.save_provider_checked(replace(), Some(&second)).unwrap();
+    assert!(!repaired.invalid_config && repaired.has_api_key && !repaired.key_locked);
+    assert_eq!(
+        app.current().unwrap().unwrap().api_key,
+        "synthetic-private-new"
+    );
+    assert_eq!(app.status().revision, repaired.revision);
+}
+
+#[test]
+fn invalid_utf8_credentials_stay_locked_until_cleared_or_replaced() {
+    let root = tempfile::tempdir().unwrap();
+    let edit = |id: &str| ProviderEdit {
+        provider: id.into(),
+        model: "sample".into(),
+        api_format: "openai".into(),
+        base_url: "http://localhost:11434/v1".into(),
+        ..Default::default()
+    };
+    let open = || Research::isolated(root.path()).unwrap();
+    let app = open();
+    app.save_provider(edit("healthy")).unwrap();
+    app.save_provider(edit("locked")).unwrap();
+    let db = connect(&app.db).unwrap();
+    drop(app);
+    for clear in [true, false] {
+        db.execute(
+            "UPDATE providers SET key=CAST(X'FF' AS TEXT) WHERE name='locked'",
+            [],
+        )
+        .unwrap();
+        let app = open();
+        let locked = app.status();
+        assert!(locked.key_locked && !locked.configured);
+        let list = app.providers().unwrap();
+        assert_eq!(list.len(), 2);
+        let bad = list.iter().find(|p| p.provider == "locked").unwrap();
+        assert!(bad.key_locked && !bad.invalid_config);
+        app.select_provider("healthy").unwrap();
+        assert!(app.status().configured);
+        assert!(matches!(
+            app.save_provider(edit("locked")),
+            Err(E::LockedKey)
+        ));
+        let raw: Vec<u8> = db
+            .query_row(
+                "SELECT CAST(key AS BLOB) FROM providers WHERE name='locked'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(raw, [0xff]);
+        let repaired = app
+            .save_provider_checked(
+                ProviderEdit {
+                    clear_api_key: clear,
+                    api_key: (!clear).then(|| "synthetic-private-replaced".into()),
+                    ..edit("locked")
+                },
+                Some(&bad.revision),
+            )
+            .unwrap();
+        assert!(!repaired.key_locked && app.status().configured);
+        assert_eq!(repaired.has_api_key, !clear);
+        assert_ne!(bad.revision, repaired.revision);
+    }
+}
+
+#[test]
+fn an_unreadable_selection_preserves_other_profiles_without_choosing_a_fallback() {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = Research::isolated(root.path()).unwrap();
+    app.save_provider(ProviderEdit {
+        provider: "valid".into(),
+        model: "local".into(),
+        api_format: "openai".into(),
+        base_url: "http://localhost:1234/v1".into(),
+        ..Default::default()
+    })
+    .unwrap();
+    app.external.selected = Some("valid".into());
+    let db = connect(&app.db).unwrap();
+    db.execute("UPDATE selection SET name=CAST(X'FF' AS TEXT)", [])
+        .unwrap();
+    assert!(!app.status().configured);
+    let entries = app.providers().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert!(!entries[0].selected && !entries[0].invalid_config);
+    let original: Vec<u8> = db
+        .query_row("SELECT CAST(name AS BLOB) FROM selection", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(original, [0xff]);
+    app.select_provider("valid").unwrap();
+    assert!(app.status().configured);
+}
+
+#[test]
+fn damaged_route_bytes_do_not_hide_healthy_rows_or_turn_into_reusable_destinations() {
+    let root = tempfile::tempdir().unwrap();
+    let app = Research::isolated(root.path()).unwrap();
+    let edit = |id: &str| ProviderEdit {
+        provider: id.into(),
+        model: "sample".into(),
+        api_format: "openai".into(),
+        base_url: "http://localhost:11434/v1".into(),
+        ..Default::default()
+    };
+    app.save_provider(edit("healthy")).unwrap();
+    let db = connect(&app.db).unwrap();
+    for field in ["model", "format", "url"] {
+        app.save_provider(edit("damaged")).unwrap();
+        db.execute(
+            &format!("UPDATE providers SET {field}=CAST(X'FF' AS TEXT) WHERE name='damaged'"),
+            [],
+        )
+        .unwrap();
+        let list = app.providers().unwrap();
+        assert_eq!(list.len(), 2);
+        let damaged = list.iter().find(|p| p.provider == "damaged").unwrap();
+        assert!(
+            damaged.invalid_config
+                && damaged.model.is_empty()
+                && damaged.base_url.is_empty()
+                && damaged.api_format.is_empty()
+        );
+        assert!(!app.status().configured);
+        assert_eq!(app.select_provider("damaged"), Err(E::Config));
+        app.select_provider("healthy").unwrap();
+        assert!(app.status().configured);
+        db.execute(
+            &format!("UPDATE providers SET {field}=CAST(X'FE' AS TEXT) WHERE name='damaged'"),
+            [],
+        )
+        .unwrap();
+        assert!(matches!(
+            app.save_provider_checked(edit("damaged"), Some(&damaged.revision)),
+            Err(E::ModelChanged)
+        ));
+        let (_, revision) = app.provider_for_edit("damaged").unwrap().unwrap();
+        assert!(
+            !app.save_provider_checked(edit("damaged"), Some(&revision))
+                .unwrap()
+                .invalid_config
+        );
+    }
 }
