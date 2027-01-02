@@ -148,6 +148,10 @@
                 <div id="messages" role="log" aria-live="polite" tabindex="0" aria-label="当前对话"></div>
             </div>
             <form id="chat-form" autocomplete="off">
+                <div class="chat-edit-bar" id="chat-editing" hidden>
+                    <span id="chat-edit-label" role="status"></span>
+                    <button type="button" class="text-button" id="chat-cancel-edit">取消编辑</button>
+                </div>
                 <textarea id="chat-input" placeholder="输入问题…" rows="3" aria-label="对话输入"></textarea>
                 <div class="composer-actions">
                     <span id="chat-hint" role="status" hidden></span>
@@ -877,8 +881,18 @@
                         <div id="reader-text"></div>
                     </article>
                 </div>
+                <section id="reader-bookmarks" aria-label="本篇书签" hidden>
+                    <div class="reader-bookmarks-heading">
+                        <strong>本篇书签</strong>
+                        <span id="reader-bookmark-status" role="status"></span>
+                        <button id="reader-close-bookmarks" class="icon-btn" aria-label="收起书签">×</button>
+                    </div>
+                    <div id="reader-bookmark-list"></div>
+                </section>
                 <div class="reader-foot">
+                    <button id="reader-show-bookmarks" class="icon-btn" title="本篇书签" aria-label="本篇书签" aria-expanded="false" aria-controls="reader-bookmarks" disabled><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v17l-6-4-6 4Z"/></svg></button>
                     <span id="reader-selection-info">选中原文后可引用提问</span>
+                    <button id="reader-save-bookmark" class="text-button" title="添加书签 (Ctrl+D)" disabled>标记本页</button>
                     <button id="reader-quote" class="btn btn-sm" disabled>引用选文</button>
                 </div>
             </section>
@@ -902,6 +916,10 @@
                 <form id="reader-composer">
                     <div id="reader-feedback" role="status"></div>
                     <button type="button" id="reader-settings" class="text-button" hidden>配置模型</button>
+                    <div class="chat-edit-bar" id="reader-editing" hidden>
+                        <span id="reader-edit-label" role="status"></span>
+                        <button type="button" class="text-button" id="reader-cancel-edit">取消编辑</button>
+                    </div>
                     <div class="reader-input">
                         <div id="reader-quoted" hidden>
                             <span id="reader-excerpt"></span>

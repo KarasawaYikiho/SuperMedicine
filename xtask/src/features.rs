@@ -38,13 +38,39 @@ fn review(id: &str, item: &Value, evidence: &Value) -> Result<bool> {
         if !seen.insert(name) {
             return Err(format!("{id}: repeated evidence group {name}").into());
         }
-        if !evidence[name]["files"].as_array().is_some_and(|files| {
-            !files.is_empty() && files.iter().all(|path| string(path, "source").is_ok())
-        }) {
-            return Err(format!("{id}: unknown or empty evidence group {name}").into());
+        if evidence.get(name).is_none() {
+            return Err(format!("{id}: unknown evidence group {name}").into());
         }
     }
     Ok(pending)
+}
+
+fn checks(evidence: &Value) -> Result<()> {
+    let groups = evidence.as_object().ok_or("missing verification groups")?;
+    for (name, group) in groups {
+        if name.is_empty() || name.trim() != name {
+            return Err("empty or padded verification group".into());
+        }
+        string(&group["verify"], "verification steps").map_err(|e| format!("{name}: {e}"))?;
+        if ["test_files", "related_tests", "contract_test"]
+            .iter()
+            .any(|key| group.get(key).is_some())
+        {
+            return Err(
+                format!("{name}: describe observable outcomes instead of private tests").into(),
+            );
+        }
+        let mut seen = BTreeSet::new();
+        if !group["files"].as_array().is_some_and(|files| {
+            !files.is_empty()
+                && files
+                    .iter()
+                    .all(|path| string(path, "source").is_ok_and(|file| seen.insert(file)))
+        }) {
+            return Err(format!("{name}: missing or repeated source reference").into());
+        }
+    }
+    Ok(())
 }
 
 fn validate(manifest: &Value, original: &str) -> Result<usize> {
@@ -93,6 +119,7 @@ fn validate(manifest: &Value, original: &str) -> Result<usize> {
             return Err(format!("missing baseline feature: {id}").into());
         }
     }
+    checks(&manifest["rust_audit"]["evidence"])?;
     for (id, contract) in [
         ("plugin:rag-interface", "rag_local_query"),
         ("plugin:harness-core", "harness_checkpoint"),
@@ -140,6 +167,23 @@ pub(super) fn check(root: &Path) -> Result<()> {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn verification_steps_describe_behavior_without_linking_private_tests() {
+        let mut evidence = json!({"scope":{"files":["src/lib.rs"],"verify":"Reopen a project and compare its saved notes."}});
+        assert!(checks(&evidence).is_ok());
+        for (field, value) in [
+            ("verify", json!(" ")),
+            ("files", json!([])),
+            ("files", json!(["a", "a"])),
+            ("related_tests", json!(["private_test"])),
+            ("test_files", json!(["test.rs"])),
+        ] {
+            let saved = evidence.clone();
+            evidence["scope"][field] = value;
+            assert!(checks(&evidence).is_err());
+            evidence = saved;
+        }
+    }
     #[test]
     fn coverage_reports_keep_unresolved_work_visible() {
         let evidence = json!({"local":{"files":["src/lib.rs"]}});

@@ -1,5 +1,6 @@
 //! The original paper pane of the shared reader. Only validated page numbers,
 //! scroll positions and explicit quotes survive closing it, in memory.
+mod bookmarks;
 mod find;
 mod matches;
 mod view;
@@ -85,6 +86,7 @@ struct Page {
 struct Target {
     page: u32,
     excerpt: String,
+    start_byte: Option<usize>,
     top: i32,
     from_search: bool,
 }
@@ -123,6 +125,7 @@ struct Reader {
     request: Option<Job>,
     retry: Option<Retry>,
     finder: find::Finder,
+    bookmarks: bookmarks::Panel,
 }
 
 thread_local! {
@@ -246,6 +249,7 @@ pub fn open(id: &str, page: Option<u32>, excerpt: &str) -> Ui {
         request,
         retry: None,
         finder: find::Finder::default(),
+        bookmarks: bookmarks::Panel::default(),
     }));
     view::ready();
     let excerpt = excerpt.to_owned();
@@ -311,7 +315,7 @@ fn verified(key: Key, mut paper: Paper, requested: Option<u32>, excerpt: String)
             page,
             excerpt,
             top,
-            from_search: false,
+            ..Default::default()
         });
     }
 }
@@ -351,7 +355,7 @@ fn read(target: Target) {
     if active(|r| (1..=r.pages).contains(&page)) != Some(true) {
         return;
     }
-    if !target.excerpt.is_empty() {
+    if !target.excerpt.is_empty() || target.start_byte.is_some() {
         find::close(false);
     }
     pane("read");
@@ -420,7 +424,13 @@ fn loaded(target: Target, content: Rc<str>) {
             ""
         },
     );
-    if !target.excerpt.is_empty() && el("reader-find").hidden() {
+    if let Some(start) = target.start_byte {
+        let range = bookmarks::locate(&content, start, &target.excerpt);
+        if !target.excerpt.is_empty() && range.is_none() {
+            text("reader-page-status", "书签与当前原文不符，请刷新后重试。");
+        }
+        view::render(range);
+    } else if !target.excerpt.is_empty() && el("reader-find").hidden() {
         let range = content
             .find(&target.excerpt)
             .map(|i| i..i + target.excerpt.len());

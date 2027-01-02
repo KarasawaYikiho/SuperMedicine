@@ -25,6 +25,7 @@ pub use dom::{download, notify};
 pub use projects::workspace;
 
 fn retire(instance: &str) {
+    papers::retire(instance);
     reader::forget(instance, None);
     chat::retire(instance);
     records::retire(instance);

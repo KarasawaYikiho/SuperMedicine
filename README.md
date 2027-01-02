@@ -3,7 +3,7 @@
 [简体中文](README.zh-CN.md) · [Installation and migration](docs/guides/INSTALL.md) · [Changes](CHANGELOG.md)
 
 <!-- BEGIN GENERATED: release-metadata -->
-Source version **Beta0.6.3** · [Downloads](https://github.com/KarasawaYikiho/SuperMedicine/releases)
+Source version **Beta0.6.4** · [Downloads](https://github.com/KarasawaYikiho/SuperMedicine/releases)
 <!-- END GENERATED: release-metadata -->
 
 <a id="product"></a>
@@ -30,7 +30,7 @@ For an older project, back it up and [migrate its papers, confirmed notes and co
 ## Read your first paper
 
 1. Create a workspace under **工作区**. In **论文库**, import a searchable PDF, a UTF-8 text file or Markdown.
-2. Open a paper. Use Ctrl+F for this page or Ctrl+Shift+F for the entire paper. Local search, notes and evidence collections work offline.
+2. Open a paper. Press Ctrl+F to search this page or Ctrl+Shift+F to search the whole paper. Press Ctrl+D to bookmark the selection or the current page. Search, bookmarks, notes and evidence collections work offline.
 3. Choose a provider and model under **设置 → 模型服务**. BaseURL accepts a loopback model or a reverse proxy.
 4. Select a passage, choose **引用选文** and ask which evidence supports the claim. Follow the page links before saving a note.
 

@@ -50,6 +50,7 @@ $plan
 ```powershell
 $result = $request | supermedicine -w demo external run $lang $id --approval $plan.approval --allow-user-code | ConvertFrom-Json
 $result.status
+$result.dependency_message
 $result.stdout
 ```
 
@@ -79,7 +80,12 @@ $request = @{
 } | ConvertTo-Json -Compress
 ```
 
-修改参数、输入、工作区、解释器或脚本后重新预检。若 `dependency_status` 为 `missing`，按 `missing_dependencies` 补齐选定环境中的包。若依赖检查失败但没有缺包列表，请检查包版本与解释器是否兼容。单次输入正文上限为 1 MiB，整个请求 JSON 上限为 2 MiB。标准输出和错误输出各限 1 MiB，单个结果文件限 8 MiB。一般运行限 30 秒，Python UMAP 计算限 180 秒。超时或超限时，先减少数据量或仅运行所需的分析。
+修改参数、输入、工作区、解释器或脚本后重新预检。绘图工具检查依赖或运行失败时，查看 `dependency_message` 和 `dependency_status`。
+
+- `missing` 表示找不到包。按 `missing_dependencies` 核对所选解释器的包库。Python UMAP 需要 `umap-learn`，R UMAP 需要 `umap`。
+- `unusable` 表示能找到包，但它无法加载或缺少所需功能。按 `unusable_dependencies` 核对包版本、关联依赖和解释器兼容性。修复环境后，用 `{"check_dependencies":true}` 单独预检并运行一次。
+
+单次输入正文上限为 1 MiB，整个请求 JSON 上限为 2 MiB。标准输出和错误输出各限 1 MiB，单个结果文件限 8 MiB。一般运行限 30 秒，Python UMAP 计算限 180 秒。超时或超限时，先减少数据量或仅运行所需的分析。
 
 ## 更新和移除
 

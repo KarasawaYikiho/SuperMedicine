@@ -5,7 +5,7 @@ use super::{
 use crate::{
     app::{Context, Conversation, PaperQuestion, ReaderTurn},
     journal::{self, NoteEdit, NoteExport, NoteFormat, Scope},
-    library::{ImportResult, Library, MAX_FILE_BYTES, Metadata, Workspace},
+    library::{BookmarkInput, ImportResult, Library, MAX_FILE_BYTES, Metadata, Workspace},
     online,
     research::{Answer, AskOptions, progress as stages},
 };
@@ -14,7 +14,7 @@ use axum::{
     extract::{Path, Query},
     http::header,
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{delete as remove_route, get, post},
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -37,6 +37,16 @@ pub(super) fn routes() -> Router<App> {
         .route("/workspaces/{ws}/papers/{id}/enrich", post(enrich))
         .route("/workspaces/{ws}/papers/{id}/original", get(original))
         .route("/workspaces/{ws}/papers/{id}/pages/{page}", get(page))
+        .route(
+            "/workspaces/{ws}/papers/{id}/bookmarks",
+            get(bookmarks)
+                .post(add_bookmark)
+                .layer(DefaultBodyLimit::max(64 * 1024)),
+        )
+        .route(
+            "/workspaces/{ws}/papers/{id}/bookmarks/{key}",
+            remove_route(remove_bookmark),
+        )
         .route(
             "/workspaces/{ws}/papers/{id}/find",
             post(find_in_paper).layer(DefaultBodyLimit::max(4096)),
@@ -179,6 +189,37 @@ async fn page(
     })
     .await
 }
+async fn bookmarks(
+    State(app): State<App>,
+    h: HeaderMap,
+    Path((ws, id)): Path<(String, String)>,
+) -> Reply {
+    let library = bound(&app, &h, &ws)?;
+    app.blocking(move || payload(library.bookmarks(&ws, &id)?))
+        .await
+}
+async fn add_bookmark(
+    State(app): State<App>,
+    h: HeaderMap,
+    Path((ws, id)): Path<(String, String)>,
+    Json(input): Json<BookmarkInput>,
+) -> Reply {
+    let library = bound(&app, &h, &ws)?;
+    app.blocking(move || payload(library.add_bookmark(&ws, &id, input)?))
+        .await
+}
+async fn remove_bookmark(
+    State(app): State<App>,
+    h: HeaderMap,
+    Path((ws, id, key)): Path<(String, String, String)>,
+) -> Reply {
+    let library = bound(&app, &h, &ws)?;
+    app.blocking(move || {
+        library.remove_bookmark(&ws, &id, &key)?;
+        success()
+    })
+    .await
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Find {
@@ -214,15 +255,26 @@ async fn upload(
 ) -> Reply {
     let library = bound(&app, &h, &ws)?;
     library.workspace(&ws)?;
+    // Retain the only strong owner in the request future. Dropping a
+    // spawn_blocking handle alone would leave the queued import running.
+    let owner = std::sync::Arc::new(());
+    let request = std::sync::Arc::downgrade(&owner);
     let result = app
         .blocking(move || {
             let metadata = Metadata {
                 title: data.title.filter(|s| !s.trim().is_empty()),
                 ..Default::default()
             };
-            Ok(library.import_bytes_with_metadata(&ws, &data.filename, &bytes, metadata)?)
+            Ok(library.import_bytes_for_request(
+                &ws,
+                &data.filename,
+                &bytes,
+                metadata,
+                Some(&request),
+            )?)
         })
         .await?;
+    drop(owner);
     imported(result)
 }
 #[derive(Deserialize)]

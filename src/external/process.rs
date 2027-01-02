@@ -117,6 +117,49 @@ fn safe_text(data: Vec<u8>) -> Result<String> {
     Ok(text)
 }
 
+// Failure reports are untrusted. Publish only declared package names and
+// host-written guidance, never interpreter errors, stack traces or paths.
+fn dependency_failure(result: &mut Value, stdout: &[u8], declared: &[String]) {
+    let Ok(report) = serde_json::from_slice::<Value>(stdout) else {
+        return;
+    };
+    let Some(packages) = report["packages"].as_array() else {
+        return;
+    };
+    if packages.is_empty() || packages.len() > declared.len() {
+        return;
+    }
+    let mut names = Vec::new();
+    for package in packages {
+        let Some(name) = package.as_str() else { return };
+        if !manifest::safe_name(name)
+            || sensitive_input(name)
+            || !declared.iter().any(|dep| dep == name)
+            || names.contains(&name)
+        {
+            return;
+        }
+        names.push(name);
+    }
+    let names = names.join("、");
+    let (key, guidance) = match report["status"].as_str() {
+        Some("missing") => (
+            "missing_dependencies",
+            format!("缺少依赖包 {names}，请在所选解释器环境中补齐后重新检查。"),
+        ),
+        Some("unusable") => (
+            "unusable_dependencies",
+            format!(
+                "依赖包 {names} 无法加载或缺少所需功能，请检查包版本、关联依赖和解释器兼容性。"
+            ),
+        ),
+        _ => return,
+    };
+    result["dependency_status"] = report["status"].clone();
+    result[key] = json!(packages);
+    result["dependency_message"] = json!(guidance);
+}
+
 fn child_path(executable: &Path, language: &str) -> Result<std::ffi::OsString> {
     let dir = executable.parent().ok_or(FAILED)?;
     // Unix Rscript delegates to the R launcher, which needs system tools
@@ -231,6 +274,8 @@ pub(super) async fn execute_until(
         "TEMP",
         "TMPDIR",
         "MPLCONFIGDIR",
+        "NUMBA_CACHE_DIR",
+        "XDG_CACHE_HOME",
     ] {
         command.env(key, root);
     }
@@ -325,23 +370,43 @@ pub(super) async fn execute_until(
             validate_output(request.output_format.as_deref().ok_or(OUTPUT)?, &bytes)?;
             result["output"] = json!({"format":request.output_format,"bytes":bytes.len(),"base64":STANDARD.encode(bytes)});
         }
-    } else if status.code() == Some(2)
-        && let Ok(check) = serde_json::from_slice::<Value>(&stdout)
-        && check["status"] == "missing"
-        && let Some(packages) = check["packages"].as_array()
-        && !packages.is_empty()
-        && packages.len() <= 128
-        && packages.iter().all(|p| {
-            p.as_str()
-                .is_some_and(|s| manifest::safe_name(s) && !sensitive_input(s))
-        })
-    {
-        // Checks and ordinary runs report missing packages via a nonzero exit code.
-        // Only return the validated package names, never raw diagnostics.
-        result["dependency_status"] = json!("missing");
-        result["missing_dependencies"] = json!(packages);
+    } else if status.code() == Some(2) {
+        dependency_failure(&mut result, &stdout, &tool.manifest.dependencies);
     }
     Ok(result)
+}
+
+#[test]
+fn dependency_reports_must_match_the_manifest_and_omit_private_details() {
+    let declared = ["readr".to_owned(), "umap".to_owned()];
+    for packages in [
+        json!([]),
+        json!(["other"]),
+        json!(["umap", "umap"]),
+        json!(["readr", 1]),
+        json!(["../private"]),
+        json!("readr"),
+    ] {
+        let mut result = json!({});
+        let report = json!({"status":"missing","packages":packages});
+        dependency_failure(&mut result, report.to_string().as_bytes(), &declared);
+        assert_eq!(result, json!({}));
+    }
+    let mut result = json!({});
+    dependency_failure(
+        &mut result,
+        br#"{"status":"unusable","packages":["readr"],"error":"private"}"#,
+        &declared,
+    );
+    assert_eq!(result["dependency_status"], "unusable");
+    assert_eq!(result["unusable_dependencies"], json!(["readr"]));
+    assert!(
+        result["dependency_message"]
+            .as_str()
+            .unwrap()
+            .contains("兼容性")
+    );
+    assert!(!result.to_string().contains("private"));
 }
 
 #[cfg(all(test, unix))]

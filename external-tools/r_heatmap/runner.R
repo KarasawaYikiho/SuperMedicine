@@ -29,13 +29,22 @@ while (i <= length(args)) {
 
 if (tool_kind != "heatmap") stop("expected tool-kind heatmap")
 if (!is.null(output_path) && tolower(tools::file_ext(output_path)) != "png") stop("expected a PNG output")
-required <- c("jsonlite", "readr", "pheatmap")
-missing <- required[!vapply(required, requireNamespace, quietly = TRUE, FUN.VALUE = logical(1))]
-
-if (length(missing) > 0) {
-  cat('{"status":"missing","packages":[', paste(sprintf('"%s"', missing), collapse = ","), ']}\n', sep = "")
+apis <- list(
+  jsonlite = "toJSON",
+  readr = c("read_delim", "problems"), pheatmap = "pheatmap"
+)
+required <- names(apis)
+# All names are constants. Diagnostics must work even without jsonlite.
+report <- function(status, packages) {
+  cat('{"status":"', status, '","packages":[', paste(sprintf('"%s"', packages), collapse = ","), ']}\n', sep = "")
   quit(status = 2)
 }
+missing <- required[!vapply(required, function(pkg) length(find.package(pkg, quiet = TRUE)) > 0L, logical(1))]
+if (length(missing)) report("missing", missing)
+unusable <- required[!vapply(required, function(pkg) {
+  requireNamespace(pkg, quietly = TRUE) && all(apis[[pkg]] %in% getNamespaceExports(pkg))
+}, logical(1))]
+if (length(unusable)) report("unusable", unusable)
 if (check_deps) {
   cat(jsonlite::toJSON(list(status = "ok", packages = required), auto_unbox = TRUE), "\n")
   quit(status = 0)

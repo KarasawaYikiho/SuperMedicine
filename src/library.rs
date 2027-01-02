@@ -1,5 +1,6 @@
 //! Local, content-addressed research library. A transaction always owns both
 //! the evidence and its index. No workspace slug or paper ID is a storage path.
+mod bookmarks;
 mod collections;
 mod import;
 mod legacy;
@@ -19,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
 
+pub use bookmarks::{Bookmark, BookmarkInput, Bookmarks};
 pub use collections::CollectionInput;
 pub use import::MAX_FILE_BYTES;
 pub(crate) use retrieval::verify_sources;
@@ -42,6 +44,10 @@ pub enum LibraryError {
     StalePaper,
     #[error("文献标识冲突，请核对 DOI 和 PMID。")]
     IdentityConflict,
+    #[error("书签已移除，请刷新列表。")]
+    BookmarkNotFound,
+    #[error("每篇论文最多保存 128 个书签，请先移除不需要的书签。")]
+    BookmarkLimit,
     #[error("请为证据集填写 1 至 80 个字的名称，并选择 1 至 20 个不重复的检索段落。")]
     InvalidCollection,
     #[error("此工作区已有同名证据集，请改用其他名称。")]
@@ -72,6 +78,8 @@ pub enum LibraryError {
     SourceUnavailable,
     #[error("文献为空或超过 64 MiB 限制。")]
     InvalidSize,
+    #[error("上传已取消，未写入文献。")]
+    ImportCancelled,
     #[error("此页不存在或未能提取文本。")]
     PageNotFound,
     #[error("选文与当前页不符，请重新选择原文。")]
@@ -99,6 +107,8 @@ impl LibraryError {
             Self::PaperNotFound => "paper_not_found",
             Self::StalePaper => "paper_changed",
             Self::IdentityConflict => "paper_identity_conflict",
+            Self::BookmarkNotFound => "bookmark_not_found",
+            Self::BookmarkLimit => "bookmark_limit",
             Self::InvalidCollection => "invalid_collection",
             Self::CollectionExists => "collection_exists",
             Self::CollectionMissing => "collection_not_found",
@@ -114,6 +124,7 @@ impl LibraryError {
             Self::InvalidFormat => "unsupported_paper_format",
             Self::SourceUnavailable => "paper_source_unavailable",
             Self::InvalidSize => "invalid_paper_size",
+            Self::ImportCancelled => "import_cancelled",
             Self::PageNotFound => "page_not_found",
             Self::InvalidSelection => "invalid_selection",
             Self::InvalidQuery => "invalid_query",

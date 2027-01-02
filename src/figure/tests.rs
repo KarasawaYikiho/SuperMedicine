@@ -74,6 +74,25 @@ fn panel_names_cross_two_and_three_character_boundaries() {
     assert_eq!(panel(2, Journal::Science), "B");
 }
 #[test]
+fn numerical_profile_preserves_quartiles_across_opposite_signs() {
+    let base = 1e16;
+    let input = json!({"series":[
+        {"name":"mid","values":[-base,base+2.,null,null]},
+        {"name":"lower","values":[-3.*base,base+2.,2.*base,3.*base]},
+        {"name":"upper","values":[-3.*base,-2.*base,-base-2.,3.*base]},
+        {"name":"ordinary","values":[2.,4.,6.,8.]}
+    ]});
+    let out = execute("figure-profile.profile", input).unwrap();
+    let columns = &out["output"]["profile"]["columns"];
+    assert_eq!(columns[0]["median"], 1.);
+    assert_eq!(columns[1]["q1"], 1.5);
+    assert_eq!(columns[2]["q3"], -1.5);
+    assert_eq!(columns[3]["q1"], 3.5);
+    assert_eq!(columns[3]["median"], 5.);
+    assert_eq!(columns[3]["q3"], 6.5);
+}
+
+#[test]
 fn profile_preserves_small_differences_and_uses_only_complete_pairs() {
     let out = execute(
         "figure-profile.profile",

@@ -74,6 +74,8 @@ impl Model {
             (false, true),
             (false, false),
             (true, false),
+            (false, false), // Rewrite of the first workspace question.
+            (false, true),  // Explicit continuation of the original second answer.
         ];
         if state.log != expected {
             return Err(format!("Unexpected model calls or context leak: {:?}", state.log).into());

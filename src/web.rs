@@ -46,6 +46,7 @@ impl IntoResponse for Error {
             "not_found"
             | "workspace_not_found"
             | "paper_not_found"
+            | "bookmark_not_found"
             | "collection_not_found"
             | "note_not_found"
             | "record_not_found"

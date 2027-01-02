@@ -261,7 +261,15 @@ fn profile(s: &Series) -> Value {
         let i = (n - 1) as f64 * p;
         let a = x[i.floor() as usize];
         let b = x[i.ceil() as usize];
-        a + i.fract() * (b - a)
+        // Quartile weights are multiples of 1/4. The smaller weight is
+        // zero or a power of two, so only the fused sum needs rounding.
+        // Forming b - a first can erase the midpoint of opposite signs.
+        let w = i.fract();
+        if w <= 0.5 {
+            (1. - w).mul_add(a, w * b)
+        } else {
+            w.mul_add(b, (1. - w) * a)
+        }
     };
     let stats = Moments::new(&x);
     let mean = stats.mean;

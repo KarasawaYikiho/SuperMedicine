@@ -137,9 +137,18 @@ impl Analysis {
                 let within = sum(samples.iter().map(|s| s.ss));
                 let f = (between / (k - 1.)) / (within / (n - k));
                 finite(&[f])?;
-                let p = FisherSnedecor::new(k - 1., n - k)
-                    .map_err(|_| UNDEFINED)?
-                    .sf(f);
+                // 1/F has its degrees of freedom exchanged. Evaluate the
+                // upper tail directly for large F, where 1 - d1*F/(d1*F+d2)
+                // can round to zero before the beta integral is evaluated.
+                let p = if f > 1. {
+                    FisherSnedecor::new(n - k, k - 1.)
+                        .map_err(|_| UNDEFINED)?
+                        .cdf(f.recip())
+                } else {
+                    1. - FisherSnedecor::new(k - 1., n - k)
+                        .map_err(|_| UNDEFINED)?
+                        .cdf(f)
+                };
                 finite(&[p])?;
                 json!({"f_statistic":f,"p_value":p,"df_between":k-1.,"df_within":n-k})
             }
@@ -189,6 +198,7 @@ fn survival(t: &[f64], e: &[u8], other: Option<(&[f64], &[u8])>) -> Result<Value
     }
     rows.sort_by(|a, b| a.0.total_cmp(&b.0));
     let (mut prob, mut greenwood, mut median) = (1_f64, 0_f64, None);
+    let mut carry = 0.;
     let (mut observed, mut expected, mut var) = (0., 0., 0.);
     let mut points = Vec::new();
     for group in rows.chunk_by(|a, b| a.0 == b.0) {
@@ -209,11 +219,20 @@ fn survival(t: &[f64], e: &[u8], other: Option<(&[f64], &[u8])>) -> Result<Value
                 var += fraction * (1. - fraction) * d * (n - d) / (n - 1.);
             }
             if other.is_none() {
-                prob *= (n - d) / n;
+                // Retain rounding residuals from both operations in
+                // S <- S * (n - d) / n. Rounding each conditional ratio
+                // first can move an exact half to either side of the median.
+                let remaining = n - d;
+                let product = prob * remaining;
+                let residual = prob.mul_add(remaining, -product) + carry * remaining;
+                let quotient = product / n;
+                let correction = ((-quotient).mul_add(n, product) + residual) / n;
+                prob = quotient + correction;
+                carry = (quotient - prob) + correction;
                 if n > d {
                     greenwood += d / (n * (n - d));
                 }
-                if prob <= 0.5 + 1e-14 && median.is_none() {
+                if prob <= 0.5 && median.is_none() {
                     median = Some(time)
                 }
                 let half = 1.959963984540054 * prob * greenwood.sqrt();
@@ -252,6 +271,78 @@ mod tests {
             .unwrap()["output"]
             .clone()
     }
+    #[test]
+    fn numerical_anova_keeps_small_but_representable_f_tails() {
+        // For (df1, df2) = (1, 2), CDF(F) = sqrt(F / (F + 2)).
+        // Rationalize 1 - CDF in the upper tail to keep the tiny difference.
+        for delta in [1e9, 1., 2_f64.powi(-30), 0.] {
+            let result = run(json!({"action":"stats.anova","groups":[[0.,1.],[delta,delta+1.]]}));
+            let f = 2. * delta * delta;
+            assert_eq!(result["f_statistic"], f);
+            let expected = 2. / (f + 2.) / (1. + (f / (f + 2.)).sqrt());
+            let p = result["p_value"].as_f64().unwrap();
+            assert!(
+                (p / expected - 1.).abs() < 1e-12,
+                "F={f} p={p} expected={expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn numerical_km_reaches_half_exactly_before_the_last_censoring() {
+        // No censoring before t = 2000, so S(t) must equal (4000 - t)/4000.
+        let t: Vec<_> = (1..=4000).map(f64::from).collect();
+        let e: Vec<_> = (1..=4000).map(|i| u8::from(i <= 2000)).collect();
+        let km = survival(&t, &e, None).unwrap();
+        assert_eq!(km["median_survival"], 2000.);
+        assert_eq!(km["time_points"][1999]["survival_prob"], 0.5);
+    }
+
+    #[test]
+    fn numerical_km_tied_censors_do_not_pull_a_curve_above_half_down() {
+        // Each pair gives the risk set before events and the survivors before
+        // simultaneous censoring. The exact final fraction is just above 1/2.
+        let groups = [
+            (75280, 64512),
+            (32263, 27648),
+            (27642, 23040),
+            (22565, 18432),
+        ];
+        let numerator: u128 = groups.iter().map(|&(_, m)| m as u128).product();
+        let denominator: u128 = groups.iter().map(|&(n, _)| n as u128).product();
+        assert!(2 * numerator > denominator);
+        let mut t = Vec::new();
+        let mut e = Vec::new();
+        for (i, &(n, remaining)) in groups.iter().enumerate() {
+            let next = groups.get(i + 1).map_or(0, |&(n, _)| n);
+            t.extend(std::iter::repeat_n((i + 1) as f64, n - next));
+            e.extend(std::iter::repeat_n(1, n - remaining));
+            e.extend(std::iter::repeat_n(0, remaining - next));
+        }
+        let km = survival(&t, &e, None).unwrap();
+        assert!(km["median_survival"].is_null(), "{km}");
+        assert_eq!(km["time_points"][2]["censored"], 475);
+        assert!(km["time_points"][3]["survival_prob"].as_f64().unwrap() > 0.5);
+    }
+
+    #[test]
+    fn numerical_km_counts_tied_events_before_censoring_at_half() {
+        // 6 at risk, two failures and one censor, then three at risk and
+        // all fail. Reordering a tie must not change the risk denominator.
+        let t = [1., 1., 1., 2., 2., 2.];
+        let a = survival(&t, &[1, 1, 0, 1, 1, 1], None).unwrap();
+        let b = survival(&t, &[0, 1, 1, 1, 1, 1], None).unwrap();
+        assert_eq!(a, b);
+        assert_eq!(a["time_points"][0]["survival_prob"], 2. / 3.);
+        assert_eq!(a["time_points"][1]["at_risk"], 3);
+        assert_eq!(a["time_points"][1]["survival_prob"], 0.);
+        assert_eq!(a["median_survival"], 2.);
+        let half = survival(&[1., 1., 1., 2.], &[1, 0, 1, 0], None).unwrap();
+        assert_eq!(half["median_survival"], 1.);
+        assert_eq!(half["time_points"][0]["censored"], 1);
+        assert_eq!(half["time_points"][0]["survival_prob"], 0.5);
+    }
+
     #[test]
     fn reference_values() {
         let km = run(json!({"action":"r.survival.km","times":[1,2,2,3,4],"events":[0,0,1,1,1]}));

@@ -123,6 +123,22 @@ pub(super) fn update_parked_note(instance: &str, apply: impl FnOnce(&mut crate::
     });
 }
 
+/// A completed background import must not discard a file or title selected
+/// after the upload began, even when the editor is currently parked.
+pub(super) fn uploaded(instance: &str, file: &File, title: &str) {
+    PROJECTS.with_borrow_mut(|state| {
+        if let Some(draft) = state.drafts.get_mut(instance)
+            && draft.file.as_ref() == Some(file)
+            && let Some(i) = FIELDS.iter().position(|key| *key == "paper-title")
+            && let Some(value) = draft.fields.get_mut(i)
+            && value == title
+        {
+            value.clear();
+            draft.file = None;
+        }
+    });
+}
+
 fn restore(draft: Draft) {
     for (i, key) in FIELDS.into_iter().enumerate() {
         set(key, draft.fields.get(i).map(String::as_str).unwrap_or(""));

@@ -5,7 +5,9 @@ mod figures;
 mod fixture;
 mod lifecycle;
 mod logs;
+mod navigation;
 mod permissions;
+mod reader_layout;
 mod scenario;
 mod studies;
 
@@ -49,7 +51,7 @@ fn executable(
         root.join(path)
     };
     if !path.is_file() {
-        return Err(format!("{key} is not a file: {}", path.display()).into());
+        return Err(format!("{key} must point to an existing executable file").into());
     }
     Ok(path.canonicalize()?)
 }
@@ -205,12 +207,13 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
         .and_then(|()| lifecycle::editor(&mut page))
         .and_then(|()| logs::check(&mut page, &app, dir))
         .and_then(|()| scenario::check(&mut page, dir, &downloads, &model))
+        .and_then(|()| navigation::check(&mut page))
         .and_then(|()| figures::check(&mut page, &app, dir, &downloads))
         .and_then(|()| lifecycle::stop(&mut page, &mut server));
     if outcome.is_err() {
         page.diagnostics();
         if let Err(reason) = model.verify() {
-            eprintln!("[ERROR]BROWSER_MODEL_FAILED: {reason}");
+            crate::diagnostic::error("BROWSER_MODEL_FAILED", reason);
         }
     }
     page.close();

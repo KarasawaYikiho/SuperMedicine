@@ -20,6 +20,8 @@ cargo deny --workspace --all-features --locked check advisories sources
 
 完成七个工具的环境准备后，加上 `SM_TEST_PLOTS=1` 验证热图、UMAP 图片和坐标。使用不含绘图依赖的独立解释器时，设置 `SM_TEST_PLOTS=missing` 检查缺包提示。两种环境分开运行。
 
+Windows x64 可直接运行 `cargo run --locked -p supermedicine-xtask -- plot-check`。先将工作流指定的 Python 和 R 放入 PATH。此命令联网下载固定版本的 Python 二进制包与指定日期的 R 仓库快照，在独立临时目录中依次检查缺包、正常绘图和依赖损坏。全程使用解释器副本或独立虚拟环境。
+
 ## 无头浏览器
 
 ```sh

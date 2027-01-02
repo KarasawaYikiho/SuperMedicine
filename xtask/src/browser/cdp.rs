@@ -22,9 +22,11 @@ pub(super) struct Page {
     serial: u64,
     requests: BTreeSet<String>,
     finished: Vec<String>,
+    expect_chat_error: bool,
     origin: String,
     cancel_reload: Option<bool>,
     held_note: Option<String>,
+    held_upload: bool,
 }
 
 impl Page {
@@ -93,9 +95,11 @@ impl Page {
             serial: 0,
             requests: BTreeSet::new(),
             finished: Vec::new(),
+            expect_chat_error: false,
             origin: origin.to_owned(),
             cancel_reload: None,
             held_note: None,
+            held_upload: false,
         };
         page.call(
             "Browser.setDownloadBehavior",
@@ -171,6 +175,17 @@ impl Page {
                 self.socket.send(Message::Text(reply.to_string().into()))?;
             }
             "Fetch.requestPaused" => {
+                if params["request"]["url"]
+                    .as_str()
+                    .is_some_and(|url| url.contains("/papers/upload?"))
+                    && params["request"]["method"] == "POST"
+                    && params.get("responseStatusCode").is_none()
+                    && !request.is_empty()
+                    && !self.held_upload
+                {
+                    self.held_upload = true;
+                    return Ok(());
+                }
                 if self.held_note.is_some()
                     || request.is_empty()
                     || params["request"]["method"] != "POST"
@@ -215,7 +230,13 @@ impl Page {
                         .into());
                     }
                     if response["mimeType"] == "application/x-ndjson" {
-                        self.requests.insert(request.to_owned());
+                        // The client cancels its reader after a terminal error frame.
+                        // Only the deliberately rejected request is checked in the UI.
+                        if self.expect_chat_error && path == "/api/v1/chat" {
+                            self.expect_chat_error = false;
+                        } else {
+                            self.requests.insert(request.to_owned());
+                        }
                     }
                 }
             }
@@ -230,7 +251,23 @@ impl Page {
         Ok(())
     }
 
-    pub(super) fn check_stream(&mut self, expected_count: usize, compact: bool) -> Result<()> {
+    pub(super) fn reject_chat(&mut self, draft: &str, reason: &str) -> Result<()> {
+        self.fill("#chat-input", draft)?;
+        self.expect_chat_error = true;
+        self.click("#send-btn")?;
+        self.text("#chat-hint", reason)?;
+        if self.expect_chat_error {
+            return Err("Expected a server-side chat rejection".into());
+        }
+        self.value("#chat-input", draft)
+    }
+
+    pub(super) fn check_stream(
+        &mut self,
+        expected_count: usize,
+        compact: bool,
+        parent: Option<&str>,
+    ) -> Result<String> {
         let end = Instant::now() + WAIT;
         while self.finished.len() < expected_count && Instant::now() < end {
             self.call(
@@ -245,6 +282,18 @@ impl Page {
                 self.finished.len()
             )
             .into());
+        }
+        let sent = self.call(
+            "Network.getRequestPostData",
+            json!({"requestId":self.finished.last()}),
+        )?;
+        let payload: Value = serde_json::from_str(
+            sent["postData"]
+                .as_str()
+                .ok_or("Missing chat request body")?,
+        )?;
+        if payload["conversation"].get("cursor") != Some(&json!(parent)) {
+            return Err(format!("Chat stream {expected_count} followed the wrong branch").into());
         }
         let data = self.call(
             "Network.getResponseBody",
@@ -281,7 +330,12 @@ impl Page {
         {
             return Err(format!("Incomplete chat stream {expected_count}: phases={phases:?}, delta={delta}, done={done}").into());
         }
-        Ok(())
+        frames
+            .last()
+            .and_then(|frame| frame["result"]["context"]["cursor"].as_str())
+            .filter(|cursor| !cursor.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| "Missing conversation cursor".into())
     }
 
     fn eval(&mut self, expression: &str) -> Result<Value> {
@@ -421,12 +475,16 @@ impl Page {
         let code = match key {
             "Escape" => 27,
             "Enter" => 13,
+            "d" => 68,
             "f" => 70,
             "k" => 75,
             "q" => 81,
             "s" => 83,
             "3" => 51,
             "5" => 53,
+            "Tab" => 9,
+            "ArrowUp" => 38,
+            "ArrowDown" => 40,
             _ => return Err("Unknown test key".into()),
         };
         for action in ["rawKeyDown", "keyUp"] {
@@ -437,6 +495,18 @@ impl Page {
         }
         Ok(())
     }
+    pub(super) fn mobile_viewport(&mut self, size: Option<(u32, u32)>) -> Result<()> {
+        if let Some((width, height)) = size {
+            self.call(
+                "Emulation.setDeviceMetricsOverride",
+                json!({"width":width,"height":height,"deviceScaleFactor":1,"mobile":true}),
+            )?;
+        } else {
+            self.call("Emulation.clearDeviceMetricsOverride", json!({}))?;
+        }
+        Ok(())
+    }
+
     pub(super) fn reload(&mut self) -> Result<()> {
         self.call("Page.reload", json!({"ignoreCache":true}))?;
         self.until("#global-ws-select", "e?.options.length===2 && e.value===''")
@@ -474,6 +544,35 @@ impl Page {
         }
         Ok(())
     }
+    pub(super) fn cancel_paper_upload(&mut self, workspace: &str) -> Result<()> {
+        let path = format!(
+            "{}/api/v1/workspaces/{workspace}/papers/upload*",
+            self.origin
+        );
+        self.call(
+            "Fetch.enable",
+            json!({"patterns":[{"urlPattern":path,"requestStage":"Request"}]}),
+        )?;
+        self.click("#btn-save-paper")?;
+        self.until("#btn-save-paper", "e?.disabled")?;
+        self.text("#btn-cancel-paper", "停止导入")?;
+        let end = Instant::now() + WAIT;
+        while !self.held_upload && Instant::now() < end {
+            self.eval("document.readyState")?;
+            thread::sleep(POLL);
+        }
+        if !self.held_upload {
+            return Err("Paper upload did not reach the request stage".into());
+        }
+        self.click("#btn-cancel-paper")?;
+        self.text("#paper-import-status", "论文列表已刷新")?;
+        self.call("Fetch.disable", json!({}))?;
+        self.held_upload = false;
+        self.until("#btn-save-paper", "e && !e.disabled")?;
+        self.text("#btn-cancel-paper", "取消")?;
+        self.until("#paper-file", "e?.files.length===1")
+    }
+
     pub(super) fn hold_note_save(&mut self, workspace: &str) -> Result<()> {
         let path = format!("{}/api/v1/workspaces/{workspace}/experiences", self.origin);
         self.call(
@@ -508,14 +607,14 @@ impl Page {
                 "{}?.textContent?.slice(0,140)",
                 Self::locator(selector)
             )) {
-                eprintln!("[ERROR]BROWSER_CHART_STATE: {selector} {text}");
+                crate::diagnostic::error("BROWSER_CHART_STATE", format_args!("{selector} {text}"));
             }
         }
         if let Ok(state)=self.eval("[document.title,document.readyState,document.querySelector('.tab-btn.active')?.dataset.tab]") {
-            eprintln!("[ERROR]BROWSER_PAGE_FAILED: {state}");
+            crate::diagnostic::error("BROWSER_PAGE_FAILED", state);
         }
-        if let Ok(state)=self.eval("['#status-text','#chat-hint','#reader-feedback','#reader-page-status','#record-state','#toast-container'].map(k=>[k,document.querySelector(k)?.textContent?.slice(0,130)])") {
-            eprintln!("[ERROR]BROWSER_STATE_INVALID: {state}");
+        if let Ok(state)=self.eval("['#status-text','#chat-hint','#reader-feedback','#reader-page-status','#reader-bookmark-status','#record-state','#toast-container'].map(k=>[k,document.querySelector(k)?.textContent?.slice(0,130)]).concat([['active',document.activeElement?.id]])") {
+            crate::diagnostic::error("BROWSER_STATE_INVALID", state);
         }
     }
     pub(super) fn close(&mut self) {

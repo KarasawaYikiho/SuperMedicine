@@ -12,10 +12,6 @@ import sys
 from pathlib import Path
 
 
-def missing(packages: list[str]) -> list[str]:
-    return [pkg for pkg in packages if importlib.util.find_spec(pkg) is None]
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(description="SuperMedicine Python UMAP tool")
     parser.add_argument("--input", default=None, help="CSV/TSV data matrix path")
@@ -27,31 +23,42 @@ def main() -> int:
     parser.add_argument("--seed", type=int, default=42, help="Random seed for repeatable embeddings")
     args = parser.parse_args()
 
-    required = ["numpy", "pandas", "matplotlib", "umap"]
-    unavailable = missing(required)
-    if unavailable:
-        print(json.dumps({"status": "missing", "packages": ["umap-learn" if name == "umap" else name for name in unavailable]}))
+    # Use distribution names in every report, including umap-learn's "umap" module.
+    required = {
+        "numpy": ("numpy", ("isfinite",)),
+        "pandas": ("pandas", ("DataFrame", "read_csv")),
+        "matplotlib": ("matplotlib.pyplot", ("subplots", "close")),
+        "umap-learn": ("umap", ("UMAP",)),
+    }
+    missing = [
+        name for name, (module, _) in required.items()
+        if importlib.util.find_spec(module.split(".")[0]) is None
+    ]
+    if missing:
+        print(json.dumps({"status": "missing", "packages": missing}))
         return 2
     if args.check_deps:
-        # Check imports and API availability without compiling the computation kernels.
+        # Check the API without compiling computation kernels during the probe.
         os.environ["NUMBA_DISABLE_JIT"] = "1"
-        # A package may be present but unusable because of a missing dependency
-        # or incompatible binary. Exercise imports only for this explicit check.
-        for package in required:
-            try:
-                loaded = importlib.import_module(package)
-                if package == "umap" and not callable(getattr(loaded, "UMAP", None)):
-                    raise ImportError("Missing required API")
-            except Exception as exc:
-                print(json.dumps({"status": "error", "package": package,
-                                  "error": f"Import failed ({type(exc).__name__})"}))
-                return 2
-        print(json.dumps({"status": "ok", "packages": ["umap-learn" if name == "umap" else name for name in required]}))
+    modules = {}
+    for name, (module, functions) in required.items():
+        try:
+            if name == "matplotlib":
+                importlib.import_module("matplotlib").use("Agg")
+            loaded = importlib.import_module(module)
+            if not all(callable(getattr(loaded, api, None)) for api in functions):
+                raise ImportError("Missing required API")
+            modules[name] = loaded
+        except Exception:
+            print(json.dumps({"status": "unusable", "packages": [name]}))
+            return 2
+    if args.check_deps:
+        print(json.dumps({"status": "ok", "packages": list(required)}))
         return 0
 
     try:
-        import numpy as np
-        import pandas as pd
+        np, pd = modules["numpy"], modules["pandas"]
+        plt, umap = modules["matplotlib"], modules["umap-learn"]
 
         if args.input:
             input_path = Path(args.input)
@@ -84,8 +91,6 @@ def main() -> int:
         if args.input and args.output and Path(args.output).exists() and Path(args.input).samefile(args.output):
             raise ValueError("output would replace the input")
 
-        import umap  # type: ignore[import-not-found]
-
         # Keep the original layout on both sides of the umap-learn 0.6 change.
         options = {"compatibility_layout": True} if "compatibility_layout" in inspect.signature(umap.UMAP).parameters else {}
         reducer = umap.UMAP(
@@ -107,10 +112,6 @@ def main() -> int:
             output_path = Path(args.output)
             output_path.parent.mkdir(parents=True, exist_ok=True)
             if image:
-                import matplotlib
-                matplotlib.use("Agg")
-                import matplotlib.pyplot as plt
-
                 fig, ax = plt.subplots(figsize=(8, 6))
                 try:
                     ax.scatter(embedding[:, 0], embedding[:, 1], s=50, alpha=0.7)

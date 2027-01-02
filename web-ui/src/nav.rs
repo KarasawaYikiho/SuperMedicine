@@ -11,6 +11,7 @@ pub fn page() -> String {
     PAGE.with_borrow(Clone::clone)
 }
 fn drawer(open: bool) {
+    let was_open = el("drawer-menu").class_list().contains("open");
     class(&el("drawer-menu"), "open", open);
     class(&el("drawer-overlay"), "active", open);
     attr(
@@ -20,9 +21,34 @@ fn drawer(open: bool) {
     );
     let mobile = compact();
     flag(&el("drawer-menu"), "inert", !open && mobile);
-    flag(&el("main"), "inert", open && mobile);
+    for node in query("body > header, body > .skip, #main") {
+        flag(&node, "inert", open && mobile);
+    }
     if open {
         let _ = el("drawer-close-btn").focus();
+    } else if was_open && mobile {
+        let _ = el("hamburger-btn").focus();
+    }
+}
+
+fn drawer_tab(key: &KeyboardEvent) {
+    let controls =
+        query("#drawer-menu button:enabled, #drawer-menu select:enabled, #drawer-menu a[href]");
+    let (Some(first), Some(last), Some(active)) = (
+        controls.first(),
+        controls.last(),
+        document().active_element(),
+    ) else {
+        return;
+    };
+    let (edge, next) = if key.shift_key() {
+        (first, last)
+    } else {
+        (last, first)
+    };
+    if &active == edge {
+        key.prevent_default();
+        let _ = next.unchecked_ref::<web_sys::HtmlElement>().focus();
     }
 }
 fn compact() -> bool {
@@ -211,6 +237,7 @@ fn shortcut(key: KeyboardEvent) {
             return;
         }
         let active = INDEX.get().min(matches.len() - 1);
+        let on_result = target(&key, "#finder-options button").is_some();
         let next = match key.key().as_str() {
             "ArrowDown" => (active + 1) % matches.len(),
             "ArrowUp" => (active + matches.len() - 1) % matches.len(),
@@ -224,10 +251,17 @@ fn shortcut(key: KeyboardEvent) {
             _ => return,
         };
         key.prevent_default();
-        focus_option(next);
+        if on_result {
+            let _ = matches[next]
+                .unchecked_ref::<web_sys::HtmlElement>()
+                .focus();
+        } else {
+            focus_option(next);
+        }
+    } else if el("drawer-menu").class_list().contains("open") && key.key() == "Tab" {
+        drawer_tab(&key);
     } else if key.key() == "Escape" && el("drawer-menu").class_list().contains("open") {
         close_drawer();
-        let _ = el("hamburger-btn").focus();
     } else if key.key() == "Escape" {
         if let Some(item) = ["chat-options", "connection"]
             .into_iter()
@@ -297,6 +331,15 @@ pub fn mount() -> Ui {
     }
     click("open-finder", open_finder)?;
     on("navigation-search", "input", |_| render_options())?;
+    on("finder-options", "focusin", |event| {
+        if let Some(button) = target(&event, "#finder-options button")
+            && let Some(index) = query("#finder-options button")
+                .iter()
+                .position(|b| *b == button)
+        {
+            focus_option(index);
+        }
+    })?;
     listen(&document(), "keydown", |event| {
         if let Ok(key) = event.dyn_into::<KeyboardEvent>() {
             shortcut(key);

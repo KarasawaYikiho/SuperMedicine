@@ -568,6 +568,9 @@ pre.app-dialog-body { font-size: 14px; }
         }
         :root:not([data-solid]) #tab-chat .toolbar { position: relative; z-index: 2; }
         :root:not([data-solid]) #chat-form:focus-within { z-index: 3; }
+        /* The glass composer isolates its fixed popup. Keep the open panel above
+           the header (4) and below the mobile drawer backdrop (6). */
+        :root:not([data-solid]) #chat-form:has(.context-panel:not([hidden])) { z-index: 5; }
     }
 }
 @media (prefers-reduced-motion: no-preference) {

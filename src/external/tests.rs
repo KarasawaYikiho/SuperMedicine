@@ -424,7 +424,7 @@ async fn legacy_dependency_failure_and_large_output_are_bounded() {
     let (_dir, _app, source, _) = setup(
         r#"import sys
 if "--check-deps" in sys.argv:
-    print('{"status":"missing","packages":["example"],"error":"private"}')
+    print('{"status":"missing","packages":["optional-library"],"error":"private"}')
     sys.exit(2)
 with open("output.txt", "wb") as handle:
     handle.truncate(8 * 1024 * 1024 + 1)
@@ -442,7 +442,7 @@ with open("output.txt", "wb") as handle:
     .await
     .unwrap();
     assert_eq!(missing["dependency_status"], "missing");
-    assert_eq!(missing["missing_dependencies"], json!(["example"]));
+    assert_eq!(missing["missing_dependencies"], json!(["optional-library"]));
     assert!(!missing.to_string().contains("private"));
     assert!(
         run(Invocation {

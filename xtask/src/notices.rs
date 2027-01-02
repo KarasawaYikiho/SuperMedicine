@@ -69,10 +69,11 @@ fn cargo(root: &Path, args: &[&str]) -> Result<String> {
         .args(["--locked", "--offline", "--color", "never"])
         .output()?;
     if !output.status.success() {
+        // Cargo's stderr may include local checkout paths or registry details.
         return Err(format!(
-            "cargo {}: {}\nRun cargo fetch --locked first.",
+            "cargo {} failed ({}). Run cargo fetch --locked first.",
             args.join(" "),
-            String::from_utf8_lossy(&output.stderr)
+            output.status
         )
         .into());
     }
@@ -107,7 +108,7 @@ fn tree(
         let version = fields
             .next()
             .and_then(|v| v.strip_prefix('v'))
-            .ok_or_else(|| format!("unexpected cargo tree entry: {line}"))?;
+            .ok_or("unexpected cargo tree entry")?;
         if OWN.contains(&dep) {
             if name != dep {
                 return Err(format!("unexpected product dependency: {dep}").into());

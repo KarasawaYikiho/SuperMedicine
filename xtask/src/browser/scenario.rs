@@ -88,7 +88,15 @@ fn paper(page: &mut Page, dir: &Path, name: &str, data: &[u8], count: usize) -> 
 fn reader(page: &mut Page, dir: &Path, downloads: &Path) -> Result<()> {
     page.click("[data-tab=papers]")?;
     let bytes = fixture::pdf();
-    paper(page, dir, "tiny.pdf", &bytes, 1)?;
+    let pdf = dir.join("tiny.pdf");
+    fs::write(&pdf, &bytes)?;
+    page.click("#btn-add-paper")?;
+    page.upload("#paper-file", &pdf)?;
+    page.cancel_paper_upload("demo")?;
+    page.count("#paper-tbody .reader-link", 0)?;
+    page.click("#btn-save-paper")?;
+    page.count("#paper-tbody .reader-link", 1)?;
+    page.text("#paper-import-status", "已导入")?;
     paper(
         page,
         dir,
@@ -129,12 +137,25 @@ fn reader(page: &mut Page, dir: &Path, downloads: &Path) -> Result<()> {
     page.text("#reader-text mark", "qprobe")?;
     page.key("Enter", 8)?;
     page.text("#reader-count", "2/3")?;
+    page.select_text("#reader-text mark")?;
+    page.text("#reader-save-bookmark", "保存选文")?;
+    page.click("#reader-save-bookmark")?;
+    page.text("#reader-bookmark-status", "已保存")?;
+    page.text(".reader-bookmark-jump", "Qprobe")?;
+    page.count(".reader-bookmark-row", 1)?;
     page.click("#reader-close")?;
     page.fill("#paper-filter", "report")?;
     page.text(".reader-link", "report")?;
     page.click(".reader-link")?;
     page.text("#reader-text", "quartzprobe")?;
     page.value("#reader-query", "")?;
+    page.click("#reader-show-bookmarks")?;
+    page.text("#reader-bookmark-status", "还没有书签")?;
+    page.count(".reader-bookmark-row", 0)?;
+    page.key("Escape", 0)?;
+    page.until("#reader-bookmarks", "e?.hidden")?;
+    page.until("#paper-reader", "e?.open")?;
+    super::reader_layout::check(page)?;
     page.click("#reader-close")?;
     page.fill("#paper-filter", "tiny")?;
     page.click(".reader-link")?;
@@ -142,11 +163,29 @@ fn reader(page: &mut Page, dir: &Path, downloads: &Path) -> Result<()> {
     page.click("#reader-prev")?;
     page.text("#reader-page-status", "没有可读文字")?;
     page.until("#reader-send", "e?.disabled")?;
+    page.until("#reader-scroll", "e === document.activeElement")?;
+    page.key("d", 2)?; // Ctrl+D on a blank page creates a page-only bookmark.
+    page.text("#reader-bookmark-status", "已保存")?;
+    page.count(".reader-bookmark-row", 2)?;
+    page.text(".reader-bookmark-jump", "整页")?;
+    page.click("[data-index='1'] .reader-bookmark-jump")?;
+    page.value("#reader-page", "3")?;
+    page.text("#reader-text mark", "Qprobe")?;
+    page.until("#reader-bookmarks", "e?.hidden")?;
+    page.click("#reader-show-bookmarks")?;
+    page.click("[data-index='1'] .reader-bookmark-remove")?;
+    page.text("[data-index='1'] .reader-bookmark-remove", "确认移除")?;
+    page.click("[data-index='1'] .reader-bookmark-remove")?;
+    page.text("#reader-bookmark-status", "已移除")?;
+    page.count(".reader-bookmark-row", 1)?;
+    page.click(".reader-bookmark-jump")?;
+    page.value("#reader-page", "2")?;
+    page.text("#reader-page-status", "没有可读文字")?;
     page.fill("#reader-question", "留在原论文的草稿")?;
     page.click("#reader-close")
 }
 
-fn chat(page: &mut Page, downloads: &Path) -> Result<()> {
+fn chat(page: &mut Page, downloads: &Path) -> Result<String> {
     page.click("[data-tab=chat]")?;
     page.click("#chat-context .context-trigger")?;
     page.fill("#chat-context .context-budget", "1024")?;
@@ -158,11 +197,11 @@ fn chat(page: &mut Page, downloads: &Path) -> Result<()> {
         "#messages .chat-process",
         "e && !e.open && e.dataset.active==='false'",
     )?;
-    page.check_stream(1, true)?;
+    let first = page.check_stream(1, true, None)?;
     page.fill("#chat-input", "quartzprobe report")?;
     page.click("#send-btn")?;
     page.count("#messages .chat-tools", 2)?;
-    page.check_stream(2, false)?;
+    let second = page.check_stream(2, false, Some(&first))?;
     page.until("#messages .chat-analysis", "e && !e.open")?;
     page.click("#messages .chat-analysis > summary")?;
     page.until(
@@ -203,7 +242,48 @@ fn chat(page: &mut Page, downloads: &Path) -> Result<()> {
     page.value("stats:#values", "2,4,6")?;
     page.text("stats:#output", "均值")?;
     page.click("stats:.stats-bar a")?;
-    page.until("#statistics-dialog", "e && !e.open")
+    page.until("#statistics-dialog", "e && !e.open")?;
+    Ok(second)
+}
+
+fn edit_branches(page: &mut Page, second: &str) -> Result<()> {
+    page.click("[data-tab=chat]")?;
+    page.value("#chat-input", "保留的草稿")?;
+    page.fill("#chat-input", "")?;
+    page.click("#messages [data-turn='0'] .chat-extra > summary")?;
+    page.click("#messages [data-turn='0'] [data-chat=edit]")?;
+    page.value("#chat-input", "quartzprobe")?;
+    page.fill("#chat-input", "")?;
+    page.until("#chat-editing", "e?.getClientRects().length")?;
+    page.text("#chat-edit-label", "第 1 轮")?;
+    page.until("#send-btn", "e?.disabled")?;
+
+    // A rejected request must leave both the draft and its original parent intact.
+    page.reject_chat(&"改".repeat(4001), "请填写 1 到 4000 字的问题。")?;
+    page.until(
+        "#chat-cancel-edit",
+        "e?.getClientRects().length && !e.disabled",
+    )?;
+    page.count("#messages .chat-turn", 2)?;
+    page.fill("#chat-input", "quartzprobe rewrite")?;
+    page.click("#send-btn")?;
+    page.count("#messages .chat-tools", 3)?;
+    page.check_stream(4, false, None)?;
+    page.until("#chat-editing", "e?.hidden")?;
+    page.text("#chat-context .context-turns", "1 轮 · 保留 1")?;
+    page.text("#messages [data-turn='1'] .user", "quartzprobe report")?;
+
+    // Choosing a branch while editing overrides the edit parent, not the draft.
+    page.click("#messages [data-turn='1'] .chat-extra > summary")?;
+    page.click("#messages [data-turn='1'] [data-chat=edit]")?;
+    page.fill("#chat-input", "quartzprobe fork")?;
+    page.click("#messages [data-turn='1'] [data-chat=branch]")?;
+    page.until("#chat-editing", "e?.hidden")?;
+    page.value("#chat-input", "quartzprobe fork")?;
+    page.click("#send-btn")?;
+    page.count("#messages .chat-tools", 4)?;
+    page.check_stream(5, false, Some(second))?;
+    page.text("#chat-context .context-turns", "3 轮 · 保留 2")
 }
 
 fn reader_chat(page: &mut Page) -> Result<()> {
@@ -219,9 +299,21 @@ fn reader_chat(page: &mut Page) -> Result<()> {
     page.fill("#reader-question", "quartzprobe")?;
     page.click("#reader-send")?;
     page.count("#reader-messages .chat-tools", 1)?;
-    page.check_stream(3, false)?;
+    page.check_stream(3, false, None)?;
     page.count("#reader-messages .chat-analysis", 1)?;
     page.text("#reader-messages .reader-turn > small", "选文")?;
+    page.click("#reader-messages .chat-extra > summary")?;
+    page.click("#reader-messages [data-chat=edit]")?;
+    page.value("#reader-question", "quartzprobe")?;
+    page.fill("#reader-question", "")?;
+    page.until("#reader-editing", "e?.getClientRects().length")?;
+    page.text("#reader-scope", "选文")?;
+    page.fill("#reader-question", "论文草稿")?;
+    page.click("#reader-cancel-edit")?;
+    page.until("#reader-editing", "e?.hidden")?;
+    page.value("#reader-question", "论文草稿")?;
+    page.fill("#reader-question", "")?;
+    page.click("#reader-unquote")?;
     page.click("#reader-messages .chat-references > summary")?;
     page.click("#reader-messages .source-list summary")?;
     page.click("#reader-messages [data-action=source-read]")?;
@@ -424,15 +516,19 @@ pub(super) fn check(page: &mut Page, dir: &Path, downloads: &Path, model: &Model
     reader(page, dir, downloads)?;
     super::studies::check(page, downloads)?;
     println!(
-        "[INFO]BROWSER_SCENARIO_PASSED: paper upload, original download, cross-page find and resume"
+        "[INFO]BROWSER_SCENARIO_PASSED: paper upload, original download, cross-page find, bookmarks and resume"
     );
-    chat(page, downloads)?;
+    let second = chat(page, downloads)?;
     println!(
         "[INFO]BROWSER_SCENARIO_PASSED: actual NDJSON replies, automatic summary, Markdown export, statistics"
     );
     reader_chat(page)?;
     activity(page, downloads)?;
+    edit_branches(page, &second)?;
     model.verify()?;
+    println!(
+        "[INFO]BROWSER_SCENARIO_PASSED: edit, erase, failed retry, draft cancellation and branch cursors"
+    );
     println!(
         "[INFO]BROWSER_SCENARIO_PASSED: isolated reader chat, manual compaction, clear and activity report"
     );

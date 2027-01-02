@@ -10,13 +10,18 @@ use crate::{
 };
 pub use search::source;
 use serde_json::{Value, json};
-use std::cell::{Cell, RefCell};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+};
+use web_sys::AbortController;
 
 const PAGE_SIZE: usize = 40;
 thread_local! {
     static PAPERS: RefCell<Vec<Value>> = const {RefCell::new(Vec::new())};
     static REQUEST: Cell<u64> = const {Cell::new(0)};
     static PAGE: Cell<usize> = const {Cell::new(0)};
+    static UPLOADS: RefCell<HashMap<String, AbortController>> = RefCell::default();
 }
 fn matches(paper: &Value, filter: &str) -> bool {
     filter.is_empty()
@@ -122,6 +127,7 @@ pub fn clear() {
     PAPERS.with_borrow_mut(Vec::clear);
     search::clear();
     collections::clear();
+    upload_controls();
     render();
 }
 pub async fn load() -> Ui {
@@ -310,8 +316,46 @@ fn import_status(data: &Value) {
     }
     text("paper-import-status", &status);
 }
+pub fn retire(instance: &str) {
+    if let Some(job) = UPLOADS.with_borrow_mut(|jobs| jobs.remove(instance)) {
+        job.abort();
+    }
+}
+fn current_upload() -> Option<AbortController> {
+    let project = projects::current()?;
+    UPLOADS.with_borrow(|jobs| jobs.get(&project.instance_id).cloned())
+}
+fn upload_controls() {
+    let job = current_upload();
+    let busy = job.is_some();
+    let stopping = job.is_some_and(|j| j.signal().aborted());
+    disable("btn-save-paper", busy);
+    disable("btn-cancel-paper", stopping);
+    text("btn-cancel-paper", if busy { "停止导入" } else { "取消" });
+    if busy {
+        text(
+            "paper-import-status",
+            if stopping {
+                "正在停止导入…"
+            } else {
+                "正在导入并建立索引…"
+            },
+        );
+    }
+}
+fn cancel_upload() {
+    if let Some(job) = current_upload() {
+        job.abort();
+        upload_controls();
+    } else {
+        panel("paper-form", false);
+    }
+}
 async fn upload() -> Ui {
     let project = projects::active()?;
+    if current_upload().is_some() {
+        return Ok(());
+    }
     let file = input("paper-file")
         .files()
         .and_then(|f| f.get(0))
@@ -325,12 +369,32 @@ async fn upload() -> Ui {
         encode(&file.name()),
         encode(title.trim())
     ));
-    text("paper-import-status", "正在导入并建立索引…");
-    let response = api::upload(&url, &file).await;
+    let job = AbortController::new()?;
+    let signal = job.signal();
+    UPLOADS.with_borrow_mut(|jobs| jobs.insert(project.instance_id.clone(), job));
+    upload_controls();
+    let response = api::upload(&url, &file, &signal, &project.instance_id).await;
+    // An upload which has already committed can still appear in the library.
+    // Keep the original request in charge of the stop button until refresh.
+    let cancelled = if signal.aborted() && project.is_current() {
+        Some(refresh_after_change().await)
+    } else {
+        None
+    };
+    UPLOADS.with_borrow_mut(|jobs| jobs.remove(&project.instance_id));
     if !project.is_current() {
+        if response.is_ok() {
+            projects::uploaded(&project.instance_id, &file, &title);
+        }
         return Ok(());
     }
+    upload_controls();
     text("paper-import-status", "");
+    if let Some(result) = cancelled {
+        result?;
+        text("paper-import-status", "已停止等待，论文列表已刷新。");
+        return Ok(());
+    }
     let data = response?;
     import_status(&data);
     if input("paper-file")
@@ -353,8 +417,8 @@ pub fn mount() -> Ui {
         panel("paper-form", true);
         let _ = el("paper-file").focus();
     })?;
-    click("btn-cancel-paper", || panel("paper-form", false))?;
-    action("btn-save-paper", upload)?;
+    click("btn-cancel-paper", cancel_upload)?;
+    click("btn-save-paper", || task(upload()))?;
     action("btn-refresh-papers", refresh_after_change)?;
     on("paper-filter", "input", |_| {
         PAGE.set(0);

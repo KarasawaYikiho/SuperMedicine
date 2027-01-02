@@ -198,21 +198,21 @@ pub(crate) fn sync(root: &Path, update: Option<&str>) -> Result<()> {
         let path = local(root, file)?;
         let backup = stage(&path, original)?;
         let replacement = stage(&path, updated)?;
-        writes.push((path, original, updated, replacement, backup));
+        writes.push((*file, path, original, updated, replacement, backup));
     }
-    let mut undo: Vec<(std::path::PathBuf, &str, tempfile::NamedTempFile)> = vec![];
-    for (path, original, updated, replacement, backup) in writes {
+    let mut undo: Vec<(&str, std::path::PathBuf, &str, tempfile::NamedTempFile)> = vec![];
+    for (file, path, original, updated, replacement, backup) in writes {
         if let Err(error) = (|| -> Result<()> {
             if fs::read_to_string(&path)? != *original {
-                return Err(format!("{} changed during version sync", path.display()).into());
+                return Err(format!("{file} changed during version sync").into());
             }
             replacement.persist(&path)?;
             Ok(())
         })() {
             let mut failures = vec![];
-            for (p, expected, file) in undo.into_iter().rev() {
-                if !undo_one(&p, expected, file) {
-                    failures.push(p.display().to_string());
+            for (name, p, expected, backup) in undo.into_iter().rev() {
+                if !undo_one(&p, expected, backup) {
+                    failures.push(name);
                 }
             }
             if !failures.is_empty() {
@@ -220,7 +220,7 @@ pub(crate) fn sync(root: &Path, update: Option<&str>) -> Result<()> {
             }
             return Err(error);
         }
-        undo.push((path, updated, backup));
+        undo.push((file, path, updated, backup));
     }
     println!(
         "[INFO]VERSION_SYNCHRONIZED: Beta{target} ({target}-beta.0), {} mirrors updated",

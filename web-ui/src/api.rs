@@ -147,15 +147,20 @@ pub async fn post(path: &str, body: &Value) -> Result<Value, String> {
         .map_err(|err| reason(&err))
 }
 
-pub async fn upload(path: &str, file: &web_sys::File) -> Reply {
+pub async fn upload(
+    path: &str,
+    file: &web_sys::File,
+    signal: &AbortSignal,
+    instance: &str,
+) -> Reply {
     let response = fetch(
         "POST",
         path,
         Some(file),
         "application/octet-stream",
         false,
-        None,
-        None,
+        Some(signal),
+        Some(instance),
     )
     .await?;
     decode(response).await

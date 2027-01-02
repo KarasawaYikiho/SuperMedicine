@@ -1,6 +1,6 @@
 # 安装、迁移和卸载
 
-SuperMedicine **Beta0.6.3**.
+SuperMedicine **Beta0.6.4**.
 
 [操作指南](WEB.md) · [First workspace](getting-started.md) · [排查启动问题](#troubleshooting)
 

@@ -1,8 +1,10 @@
-//! Offline checks and metadata maintenance for the Rust workspace.
+//! Workspace checks and metadata maintenance, including optional online fixtures.
 mod browser;
+mod diagnostic;
 mod docs;
 mod features;
 mod notices;
+mod plot_check;
 mod release;
 mod repository;
 mod version;
@@ -16,7 +18,7 @@ use std::{
 use tempfile::NamedTempFile;
 
 pub(crate) type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-const USAGE: &str = "cargo run --locked -p supermedicine-xtask -- <verify | version [X.Y.Z] | notices [--check] | browser [--bin PATH] [--chrome PATH] | release validate|build|verify|notes|publish>";
+const USAGE: &str = "cargo run --locked -p supermedicine-xtask -- <verify | version [X.Y.Z] | notices [--check] | plot-check | browser [--bin PATH] [--chrome PATH] | release validate|build|verify|notes|publish>";
 
 fn main() -> ExitCode {
     match env::current_dir()
@@ -25,7 +27,7 @@ fn main() -> ExitCode {
     {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("[ERROR]XTASK_FAILED: {err}");
+            diagnostic::error("XTASK_FAILED", err);
             ExitCode::FAILURE
         }
     }
@@ -55,6 +57,7 @@ fn dispatch(root: &Path, args: &[String]) -> Result<()> {
             }
         }
         [cmd] if cmd == "version" => version::sync(root, None),
+        [cmd] if cmd == "plot-check" => plot_check::run(root),
         [cmd, rest @ ..] if cmd == "browser" => browser::run(root, rest),
         [cmd, rest @ ..] if cmd == "release" => release::run(root, rest),
         [cmd, number] if cmd == "version" => version::sync(root, Some(number)),

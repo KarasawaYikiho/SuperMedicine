@@ -95,13 +95,35 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo run --locked -p supermedicine-xtask -- browser --bin target/debug/supermedicine
 
+  plots:
+    name: Python and R plotting tools
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15.3"
+      - uses: r-lib/actions/setup-r@1e03434f9fdf4224c0fdecbfa86c12cc9505979a # v2
+        with:
+          r-version: "4.6.2"
+          rtools-version: none
+      - name: Probe, render and diagnose the four shipped plotting tools
+        env:
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
+        run: cargo run --locked -p supermedicine-xtask -- plot-check
+
   package:
     uses: ./.github/workflows/package-smoke.yml
 
   required:
     name: Required Gate
     if: always()
-    needs: [contracts, test, package]
+    needs: [contracts, test, plots, package]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
@@ -109,6 +131,7 @@ jobs:
         env:
           CONTRACTS: ${{ needs.contracts.result }}
           TESTS: ${{ needs.test.result }}
+          PLOTS: ${{ needs.plots.result }}
           PACKAGE: ${{ needs.package.result }}
           ARTIFACT: ${{ needs.package.outputs.artifact_id }}
-        run: test "$CONTRACTS/$TESTS/$PACKAGE" = "success/success/success" && test -n "$ARTIFACT"
+        run: test "$CONTRACTS/$TESTS/$PLOTS/$PACKAGE" = "success/success/success/success" && test -n "$ARTIFACT"

@@ -10,10 +10,6 @@ import sys
 from pathlib import Path
 
 
-def missing(packages: list[str]) -> list[str]:
-    return [pkg for pkg in packages if importlib.util.find_spec(pkg) is None]
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(description="SuperMedicine Python heatmap tool")
     parser.add_argument("--input", default=None, help="CSV/TSV data matrix path")
@@ -22,28 +18,36 @@ def main() -> int:
     parser.add_argument("--check-deps", action="store_true")
     args = parser.parse_args()
 
-    required = ["pandas", "matplotlib", "seaborn"]
-    unavailable = missing(required)
-    if unavailable:
-        print(json.dumps({"status": "missing", "packages": unavailable}))
+    required = {
+        "pandas": ("pandas", ("DataFrame", "read_csv")),
+        "matplotlib": ("matplotlib.pyplot", ("subplots", "close")),
+        "seaborn": ("seaborn", ("heatmap",)),
+    }
+    missing = [
+        name for name, (module, _) in required.items()
+        if importlib.util.find_spec(module.split(".")[0]) is None
+    ]
+    if missing:
+        print(json.dumps({"status": "missing", "packages": missing}))
         return 2
+    modules = {}
+    for name, (module, functions) in required.items():
+        try:
+            if name == "matplotlib":
+                importlib.import_module("matplotlib").use("Agg")
+            loaded = importlib.import_module(module)
+            if not all(callable(getattr(loaded, api, None)) for api in functions):
+                raise ImportError("Missing required API")
+            modules[name] = loaded
+        except Exception:
+            print(json.dumps({"status": "unusable", "packages": [name]}))
+            return 2
     if args.check_deps:
-        # A package may be present but unusable because of a missing dependency
-        # or incompatible binary. Exercise imports only for this explicit check.
-        for package in required:
-            try:
-                loaded = importlib.import_module(package)
-                if package == "seaborn" and not callable(getattr(loaded, "heatmap", None)):
-                    raise ImportError("Missing required API")
-            except Exception as exc:
-                print(json.dumps({"status": "error", "package": package,
-                                  "error": f"Import failed ({type(exc).__name__})"}))
-                return 2
-        print(json.dumps({"status": "ok", "packages": required}))
+        print(json.dumps({"status": "ok", "packages": list(required)}))
         return 0
 
     try:
-        import pandas as pd
+        pd, plt, sns = modules["pandas"], modules["matplotlib"], modules["seaborn"]
 
         if args.input:
             input_path = Path(args.input)
@@ -75,11 +79,6 @@ def main() -> int:
 
         result: dict[str, object]
         if args.output:
-            import matplotlib
-            matplotlib.use("Agg")
-            import matplotlib.pyplot as plt
-            import seaborn as sns  # type: ignore[import-untyped]
-
             output_path = Path(args.output)
             output_path.parent.mkdir(parents=True, exist_ok=True)
             fig, ax = plt.subplots(figsize=(8, 6))

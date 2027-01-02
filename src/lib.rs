@@ -12,6 +12,7 @@ pub mod install;
 pub mod journal;
 pub mod library;
 pub mod online;
+mod pdf;
 pub mod records;
 pub mod research;
 pub mod studies;

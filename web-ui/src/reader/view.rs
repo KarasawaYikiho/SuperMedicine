@@ -1,4 +1,6 @@
-use super::{Paper, active, clear_quote, dialog, find, focus_page, remember_top, restore_quote};
+use super::{
+    Paper, active, bookmarks, clear_quote, dialog, find, focus_page, remember_top, restore_quote,
+};
 use crate::{api, chat, dom::*};
 use std::{cell::Cell, ops::Range};
 use wasm_bindgen::JsCast;
@@ -33,6 +35,7 @@ pub fn pane(name: &str) {
 
 pub(super) fn reset() {
     find::close(false);
+    bookmarks::reset();
     for id in [
         "reader-title",
         "reader-subtitle",
@@ -93,6 +96,14 @@ pub(super) fn heading(ws: &str, paper: &Paper) {
 }
 
 pub(super) fn loading(page: u32) {
+    // The pager is disabled during a load. Give its focus to the document
+    // before the browser falls back to <body> outside the modal reader.
+    if document()
+        .active_element()
+        .is_some_and(|node| el("reader-pager").contains(Some(&node)))
+    {
+        let _ = el("reader-scroll").focus();
+    }
     text("reader-text", "");
     text("reader-selection-info", SELECT);
     el("reader-scroll").set_scroll_top(0);
@@ -112,6 +123,7 @@ pub(super) fn ready() {
     disable("reader-prev", disabled || page <= 1);
     disable("reader-next", disabled || page >= pages);
     disable("reader-search", pages == 0);
+    bookmarks::controls();
     hide("reader-find-all", pages <= 1);
     refresh_quote();
     chat::reader_ready();
@@ -152,10 +164,11 @@ pub(super) fn render(range: Option<Range<usize>>) {
     }
     active(|r| r.selection.clear());
     text("reader-selection-info", SELECT);
+    bookmarks::controls();
     disable("reader-quote", true);
 }
 
-fn selected_text() -> Option<String> {
+pub(super) fn selection_range() -> Option<web_sys::Range> {
     let selection = document().get_selection().ok()??;
     let article = el("reader-text");
     if selection.is_collapsed()
@@ -165,15 +178,16 @@ fn selected_text() -> Option<String> {
     {
         return None;
     }
-    let range = selection.get_range_at(0).ok()?;
-    Some(String::from(range.to_string()).trim().to_owned())
+    selection.get_range_at(0).ok()
 }
 
 fn update_selection() {
     if active(|r| r.content.is_some()) != Some(true) {
         return;
     }
-    let mut value = selected_text().unwrap_or_default();
+    let mut value = selection_range()
+        .map(|range| String::from(range.to_string()).trim().to_owned())
+        .unwrap_or_default();
     let count = value.chars().take(4001).count();
     let label = match count {
         0 => SELECT.into(),
@@ -186,6 +200,7 @@ fn update_selection() {
     text("reader-selection-info", &label);
     disable("reader-quote", value.is_empty() || chat::reader_busy());
     active(|r| r.selection = value);
+    bookmarks::controls();
 }
 
 fn quote() {
@@ -272,6 +287,7 @@ pub fn mount() -> Ui {
         return Ok(());
     }
     find::mount()?;
+    bookmarks::mount()?;
     mount_grip()?;
     click("reader-close", super::close)?;
     click("reader-theme", || {
@@ -301,7 +317,9 @@ pub fn mount() -> Ui {
     })?;
     on("paper-reader", "cancel", |e| {
         e.prevent_default();
-        if !el("reader-find").hidden() && data(&dialog(), "pane") == "read" {
+        if !el("reader-bookmarks").hidden() && data(&dialog(), "pane") == "read" {
+            bookmarks::close(true);
+        } else if !el("reader-find").hidden() && data(&dialog(), "pane") == "read" {
             find::close(true);
         } else {
             super::close();

@@ -10,6 +10,7 @@ mod logs;
 mod notes;
 mod reader;
 mod studies;
+mod upload;
 
 async fn send(
     router: &Router,

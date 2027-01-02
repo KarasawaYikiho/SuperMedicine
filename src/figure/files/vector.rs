@@ -149,13 +149,10 @@ fn pdf(data: &[u8], out: &mut Value, audit: &mut Audit) -> Result<()> {
         return Err(INVALID);
     }
     let doc = Document::load_mem(data).map_err(|_| INVALID)?;
-    if doc.is_encrypted() || doc.objects.len() > 30_000 {
+    if doc.is_encrypted() || doc.was_encrypted() || doc.objects.len() > 30_000 {
         return Err(INVALID);
     }
-    let pages = doc.get_pages();
-    if !(1..=128).contains(&pages.len()) {
-        return Err(INVALID);
-    }
+    let pages = crate::pdf::pages(&doc, 128).ok_or(INVALID)?;
     let mut fonts = 0;
     let mut unembedded = 0;
     let mut type3 = 0;
@@ -175,9 +172,19 @@ fn pdf(data: &[u8], out: &mut Value, audit: &mut Audit) -> Result<()> {
             })
         })
     };
-    for id in pages.values() {
-        let page_fonts = doc.get_page_fonts(*id).map_err(|_| INVALID)?;
-        for font in page_fonts.values() {
+    for page in &pages {
+        let Some(resources) = page.resources.filter(|r| r.has(b"Font")) else {
+            continue;
+        };
+        let page_fonts = resources
+            .get_deref(b"Font", &doc)
+            .and_then(Object::as_dict)
+            .map_err(|_| INVALID)?;
+        for (_, value) in page_fonts {
+            let font = doc
+                .dereference(value)
+                .and_then(|(_, v)| v.as_dict())
+                .map_err(|_| INVALID)?;
             fonts += 1;
             if fonts > 4096 {
                 return Err(INVALID);

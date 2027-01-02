@@ -1,9 +1,14 @@
+use std::sync::{Arc, Weak};
 use std::{io, path::Path};
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use time::{Duration, OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
 use super::{ImportResult, Library, LibraryError, Metadata, Paper, Result, retrieval, storage};
+
+#[cfg(test)]
+mod cancellation;
+mod pdf;
 
 pub const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_TEXT_BYTES: usize = 16 * 1024 * 1024;
@@ -173,13 +178,43 @@ fn encode(values: &[String]) -> Result<String> {
     serde_json::to_string(values).map_err(|_| LibraryError::InvalidMetadata)
 }
 
-struct TextLimit {
-    bytes: Vec<u8>,
-    remaining: usize,
+// Only an HTTP upload has a request owner. Local, terminal and legacy
+// imports are durable operations and have no externally cancellable lifetime.
+#[derive(Clone, Copy, Default)]
+struct ImportRequest<'a>(Option<&'a Weak<()>>);
+
+impl ImportRequest<'_> {
+    fn active(self) -> bool {
+        self.0.is_none_or(|request| request.strong_count() != 0)
+    }
+
+    fn check(self) -> Result<()> {
+        self.active()
+            .then_some(())
+            .ok_or(LibraryError::ImportCancelled)
+    }
+
+    // Upgrade once inside the transaction, after waiting for the database
+    // and checking the workspace instance. Cancellation cannot split writes.
+    fn claim(self) -> Result<Option<Arc<()>>> {
+        self.0
+            .map(|request| request.upgrade().ok_or(LibraryError::ImportCancelled))
+            .transpose()
+    }
 }
 
-impl io::Write for TextLimit {
+struct TextLimit<'a> {
+    bytes: Vec<u8>,
+    remaining: usize,
+    request: ImportRequest<'a>,
+}
+
+impl io::Write for TextLimit<'_> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if !self.request.active() {
+            // write_all retries Interrupted, so cancellation must be terminal.
+            return Err(io::Error::other("upload cancelled"));
+        }
         if bytes.len() > self.remaining {
             return Err(io::Error::other("text budget exceeded"));
         }
@@ -193,27 +228,31 @@ impl io::Write for TextLimit {
     }
 }
 
-fn extract_pdf(bytes: &[u8]) -> Option<Vec<String>> {
+fn extract_pdf(bytes: &[u8], request: ImportRequest<'_>) -> Option<Vec<String>> {
+    request.check().ok()?;
     let mut doc = pdf_extract::Document::load_mem(bytes).ok()?;
+    request.check().ok()?;
     if doc.is_encrypted() {
         doc.decrypt("").ok()?;
     }
-    let count = doc.get_pages().len();
-    if !(1..=MAX_PAGES).contains(&count) {
-        return None;
-    }
+    pdf::omit_image_data(&mut doc);
+    let checked = crate::pdf::pages(&doc, MAX_PAGES)?;
     let mut remaining = MAX_TEXT_BYTES;
-    let mut pages = Vec::with_capacity(count);
+    let mut pages = Vec::with_capacity(checked.len());
     // The library's convenience iterator treats a parse error as EOF. Check
     // each expected page explicitly so a truncated PDF cannot appear complete.
-    for page in 1..=count {
+    for (index, page) in checked.iter().enumerate() {
+        request.check().ok()?;
+        pdf::check_content(&doc, page, request)?;
+        request.check().ok()?;
         let mut writer = TextLimit {
             bytes: Vec::new(),
             remaining,
+            request,
         };
         {
             let mut output = pdf_extract::PlainTextOutput::new(&mut writer as &mut dyn io::Write);
-            pdf_extract::output_doc_page(&doc, &mut output, page as u32).ok()?;
+            pdf_extract::output_doc_page(&doc, &mut output, (index + 1) as u32).ok()?;
         }
         remaining = writer.remaining;
         pages.push(String::from_utf8(writer.bytes).ok()?);
@@ -278,6 +317,15 @@ pub(super) fn text_page(bytes: &[u8]) -> Option<&str> {
 
 impl Document {
     pub(super) fn parse(filename: &str, bytes: &[u8], metadata: Metadata) -> Result<Self> {
+        Self::parse_requested(filename, bytes, metadata, ImportRequest::default())
+    }
+
+    fn parse_requested(
+        filename: &str,
+        bytes: &[u8],
+        metadata: Metadata,
+        request: ImportRequest<'_>,
+    ) -> Result<Self> {
         if bytes.is_empty() || bytes.len() > MAX_FILE_BYTES {
             return Err(LibraryError::InvalidSize);
         }
@@ -290,9 +338,11 @@ impl Document {
         let format = format!(".{}", extension.to_ascii_lowercase());
         let (status, pages) = match format.as_str() {
             ".pdf" => {
-                let extracted = std::panic::catch_unwind(|| extract_pdf(bytes))
+                let extracted = std::panic::catch_unwind(|| extract_pdf(bytes, request))
                     .ok()
                     .flatten();
+                // A cancelled parse must not archive the original as a failed index.
+                request.check()?;
                 match extracted {
                     None => ("imported_with_index_error", Vec::new()),
                     Some(pages) if pages.iter().all(|p| p.trim().is_empty()) => {
@@ -494,10 +544,28 @@ impl Library {
         bytes: &[u8],
         metadata: Metadata,
     ) -> Result<ImportResult> {
+        self.import_bytes_for_request(ws, filename, bytes, metadata, None)
+    }
+
+    pub(crate) fn import_bytes_for_request(
+        &self,
+        ws: &str,
+        filename: &str,
+        bytes: &[u8],
+        metadata: Metadata,
+        owner: Option<&Weak<()>>,
+    ) -> Result<ImportResult> {
+        let request = ImportRequest(owner);
+        request.check()?;
         let selection = self.workspace(ws)?;
-        let document = Document::parse(filename, bytes, metadata)?;
+        request.check()?;
+        let document = Document::parse_requested(filename, bytes, metadata, request)?;
+        request.check()?;
         self.for_workspace(ws, &selection.instance_id)
-            .transaction(Some(ws), true, |db| document.store(db, ws, bytes))
+            .transaction(Some(ws), true, |db| {
+                let _commit = request.claim()?;
+                document.store(db, ws, bytes)
+            })
     }
 
     pub fn update_paper(

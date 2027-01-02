@@ -266,7 +266,7 @@ fn replay(surface: Surface, index: usize, edit: bool) {
         session.borrow_mut().editing = Some(index);
         set(surface.editor(), &q.text);
         surface.update_draft();
-        surface.feedback("编辑后发送将从原问题前继续。", false);
+        surface.feedback("", false);
         surface.focus();
     } else {
         request::submit(surface, session, q, Some(index), true);
@@ -339,6 +339,7 @@ fn action(surface: Surface, trigger: Element, index: usize) -> Ui {
             state.history.active = Some(index);
             state.editing = None;
             drop(state);
+            surface.controls();
             surface.feedback(&format!("下一条问题将从第 {} 轮继续。", index + 1), false);
             panel::update(surface);
             surface.focus();

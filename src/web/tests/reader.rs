@@ -10,6 +10,60 @@ fn import(app: &App, ws: &str, text: &[u8]) -> String {
 }
 
 #[tokio::test]
+async fn reader_bookmarks_bind_each_write_to_the_import_and_workspace_instance() {
+    let root = tempfile::tempdir().unwrap();
+    let app = App::isolated(root.path()).unwrap();
+    let workspace = app.library.create_workspace("one", None).unwrap();
+    let token = Some(workspace.instance_id.as_str());
+    let paper = import(&app, "one", "论文\n🧭第一章".as_bytes());
+    let stamp = app.library.paper("one", &paper).unwrap().imported_at;
+    let path = format!("/workspaces/one/papers/{paper}/bookmarks");
+    let server = router(app.clone(), 8421);
+    let body = json!({"page":1,"imported_at":stamp,"start_byte":11,"excerpt":"第一章"});
+    assert_eq!(
+        send(&server, "POST", &path, body.clone(), None).await.0,
+        403
+    );
+    let (code, saved) = send(&server, "POST", &path, body.clone(), token).await;
+    assert_eq!(code, 200, "{saved}");
+    assert_eq!(saved["excerpt"], "第一章");
+    assert_eq!(
+        send(&server, "POST", &path, body.clone(), token).await.1,
+        saved
+    );
+    let (code, list) = send(&server, "GET", &path, Value::Null, token).await;
+    assert_eq!(code, 200);
+    assert_eq!(
+        list,
+        json!({"paper_id":paper,"imported_at":stamp,"items":[saved]})
+    );
+    for (field, value, status) in [
+        ("imported_at", json!("stale"), 409),
+        ("page", json!(2), 404),
+        ("start_byte", json!(1), 422),
+        ("excerpt", json!("别的原文"), 422),
+    ] {
+        let mut bad = body.clone();
+        bad[field] = value;
+        assert_eq!(send(&server, "POST", &path, bad, token).await.0, status);
+    }
+    let item = format!("{path}/{}", saved["id"].as_str().unwrap());
+    assert_eq!(
+        send(&server, "DELETE", &item, Value::Null, token).await.0,
+        200
+    );
+    assert_eq!(
+        send(&server, "DELETE", &item, Value::Null, token).await.0,
+        404
+    );
+    app.library.delete_workspace("one", "one").unwrap();
+    app.library.create_workspace("one", None).unwrap();
+    import(&app, "one", "论文\n🧭第一章".as_bytes());
+    assert_eq!(send(&server, "POST", &path, body, token).await.0, 409);
+    assert_eq!(send(&server, "GET", &path, Value::Null, token).await.0, 409);
+}
+
+#[tokio::test]
 async fn original_download_preserves_bytes_and_refuses_stale_or_unbound_clients() {
     let root = tempfile::tempdir().unwrap();
     let app = App::isolated(root.path()).unwrap();

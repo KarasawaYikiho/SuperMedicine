@@ -54,10 +54,15 @@ pub(super) fn open(full: bool) {
         return;
     }
     super::pane("read");
+    let resume = el("reader-find").hidden() && !value("reader-query").trim().is_empty();
     hide("reader-find", false);
+    super::bookmarks::fit_panels(false);
     attr(&el("reader-search"), "aria-expanded", "true");
-    if full && active(|r| !r.finder.whole) == Some(true) {
+    let switch_mode = full && active(|r| !r.finder.whole) == Some(true);
+    if switch_mode {
         mode(true);
+    }
+    if switch_mode || resume {
         search(false, false);
     }
     let field = input("reader-query");
@@ -65,10 +70,16 @@ pub(super) fn open(full: bool) {
     field.select();
 }
 
-pub(super) fn close(restore_focus: bool) {
+// Folding the toolbar on short screens must not replace the selected text
+// while it is being bookmarked. Reopening resumes the query on that page.
+pub(super) fn collapse() {
     reset();
     hide("reader-find", true);
     attr(&el("reader-search"), "aria-expanded", "false");
+}
+
+pub(super) fn close(restore_focus: bool) {
+    collapse();
     set("reader-query", "");
     mode(false);
     view::render(None);

@@ -27,6 +27,9 @@ Invoke-RestMethod -Uri "$api/workspaces/demo/papers" -Headers $headers
 | `GET /workspaces/{ws}/search?q=term` | 返回来源、页码、段落和分数。加 `diagnostics=true` 后改为返回 `hits` 和检索统计 `diagnostics` |
 | `GET /workspaces/{ws}/papers/{id}/pages/{page}` | 读取指定原文页 |
 | `GET /workspaces/{ws}/papers/{id}/original` | 获取原件 |
+| `GET /workspaces/{ws}/papers/{id}/bookmarks` | 按页码和原文位置列出本篇书签 |
+| `POST /workspaces/{ws}/papers/{id}/bookmarks` | 提交 `imported_at` 和 `page` 保存整页。保存选文时同时传入 `start_byte` 和 `excerpt` |
+| `DELETE /workspaces/{ws}/papers/{id}/bookmarks/{key}` | 按书签的 `id` 移除一条标记 |
 | `GET /workspaces/{ws}/collections`、`POST /workspaces/{ws}/collections` | 列出或保存证据集。保存时提交 `key` 和完整检索结果数组 `data` |
 | `POST /workspaces/{ws}/collections/export` | 用 `key` 和 `id` 校验并导出来源 |
 | `GET /llm/current` | 获取模型版本。发起问答前核对目标 |
@@ -44,6 +47,8 @@ Invoke-RestMethod -Uri "$api/workspaces/demo/papers" -Headers $headers
 | `POST /logs` | 写入 `message`，可选 `level` 和 `session_id`。服务端生成事件、来源和时间 |
 
 笔记导出的 JSON 响应为数组，Markdown 响应包含 `content`、`count` 和 `format`。文件由客户端保存。单篇修订不匹配时返回 409。
+
+书签使用从 1 开始的页码和从 0 开始的 UTF-8 字节偏移。`imported_at` 来自当前文献元数据。服务端核对原文，重复保存同一位置返回相同书签。读取时，`excerpt` 为空字符串表示整页，为 `null` 表示该位置与当前正文不符。
 
 ## 流式问答
 

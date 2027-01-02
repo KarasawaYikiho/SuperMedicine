@@ -18,8 +18,9 @@ const TOOLS: &[(&str, &str, &str, &str)] = &[
 ];
 
 struct Example {
-    _root: TempDir,
+    // Close SQLite handles before removing their directory on Windows.
     app: App,
+    _root: TempDir,
     lang: &'static str,
     id: &'static str,
 }
@@ -42,8 +43,8 @@ impl Example {
         import(lib, "fixture", &source, digest).unwrap();
         assert_eq!(show(lib, "fixture", lang, id).unwrap()["digest"], digest);
         Self {
-            _root: root,
             app,
+            _root: root,
             lang,
             id,
         }
@@ -68,7 +69,11 @@ impl Example {
 }
 
 fn output(value: &Value) -> Vec<u8> {
-    assert_eq!(value["status"], "completed", "{value}");
+    assert_eq!(
+        value["status"], "completed",
+        "{}",
+        value["dependency_status"]
+    );
     let raw = STANDARD
         .decode(value["output"]["base64"].as_str().unwrap())
         .unwrap();
@@ -77,7 +82,11 @@ fn output(value: &Value) -> Vec<u8> {
 }
 
 fn stdout(value: &Value) -> Value {
-    assert_eq!(value["status"], "completed", "{value}");
+    assert_eq!(
+        value["status"], "completed",
+        "{}",
+        value["dependency_status"]
+    );
     serde_json::from_str(value["stdout"].as_str().unwrap()).unwrap()
 }
 
@@ -189,22 +198,49 @@ async fn shipped_base_tools_check_and_analyze_real_csv_and_tsv_rows() {
 
 #[tokio::test]
 async fn shipped_plots_probe_and_render_or_report_unavailable_packages() {
-    let mode = std::env::var("SM_TEST_PLOTS").unwrap_or_default();
-    if mode != "1" && mode != "missing" {
-        return;
-    }
+    let mode = match std::env::var("SM_TEST_PLOTS") {
+        Err(std::env::VarError::NotPresent) => return,
+        Ok(mode) if mode == "0" => return,
+        Ok(mode) if matches!(mode.as_str(), "1" | "missing" | "unusable") => mode,
+        _ => panic!("SM_TEST_PLOTS must be 0, 1, missing or unusable"),
+    };
     for i in 3..TOOLS.len() {
         let tool = Example::import(i);
+        let plan = tool.plan(json!({"check_dependencies":true})).unwrap();
+        let declared = &plan["dependencies"];
+        assert!(!declared.as_array().unwrap().is_empty());
         let deps = tool.run(json!({"check_dependencies":true})).await;
-        if mode == "missing" {
-            assert_eq!(deps["dependency_status"], "missing", "{deps}");
-            let result = tool.run(json!({})).await;
-            assert_eq!(result["dependency_status"], "missing", "{result}");
-            assert_eq!(result["missing_dependencies"], deps["missing_dependencies"]);
-            assert!(result.get("stdout").is_none() && result.get("output").is_none());
+        if mode != "1" {
+            // The empty runtimes have none of the declared packages. In the
+            // damaged copies a package is discoverable but its API cannot load.
+            let (key, packages, hint) = if mode == "missing" {
+                ("missing_dependencies", declared.clone(), "补齐")
+            } else {
+                let broken = match tool.id {
+                    "heatmap" => "seaborn",
+                    "umap" => "umap-learn",
+                    _ => "readr",
+                };
+                ("unusable_dependencies", json!([broken]), "兼容性")
+            };
+            for result in [deps, tool.run(json!({"output_format":"png"})).await] {
+                assert_eq!(result["status"], "failed", "{}", tool.id);
+                assert_eq!(result["exit_code"], 2);
+                assert_eq!(result["dependency_status"], mode, "{}", tool.id);
+                assert_eq!(result[key], packages, "{}", tool.id);
+                let message = result["dependency_message"].as_str().unwrap();
+                assert!(message.contains(hint));
+                for package in packages.as_array().unwrap() {
+                    assert!(message.contains(package.as_str().unwrap()));
+                }
+                for private in ["stdout", "stderr", "output", "error"] {
+                    assert!(result.get(private).is_none());
+                }
+            }
             continue;
         }
-        assert_eq!(stdout(&deps)["status"], "ok", "{deps}");
+        assert_eq!(deps["dependency_status"], "check_completed", "{}", tool.id);
+        assert_eq!(stdout(&deps), json!({"status":"ok","packages":declared}));
         let request = if i < 5 {
             json!({"input":"left,right,tag\n1,3,A\n2,4,B\n5,7,C\n","output_format":"png"})
         } else {

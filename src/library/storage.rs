@@ -93,6 +93,7 @@ pub(super) fn health(db: &Connection) -> Result<()> {
                 FROM study_records INDEXED BY records_by_workspace LIMIT 0",
     )
     .map_err(|_| LibraryError::Integrity)?;
+    super::bookmarks::health(db)?;
     Ok(())
 }
 
@@ -155,6 +156,7 @@ pub(super) fn open(root: &Path) -> Result<Connection> {
             tx.execute_batch(include_str!("records.sql"))?;
             tx.pragma_update(None, "user_version", VERSION)?;
         }
+        super::bookmarks::install(&tx)?;
         health(&tx)?;
         crate::journal::logs::install(&tx)?;
         tx.commit()?;

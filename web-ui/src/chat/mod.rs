@@ -92,8 +92,34 @@ impl Surface {
     fn ready(self) -> bool {
         self.current().is_some() && (self == Workspace || reader::question_scope().is_some())
     }
+    fn edit_bar(self, busy: bool) {
+        let editing = self.current().and_then(|s| s.borrow().editing);
+        hide(
+            self.name("chat-editing", "reader-editing"),
+            editing.is_none(),
+        );
+        if let Some(index) = editing {
+            let label = self.name("chat-edit-label", "reader-edit-label");
+            let hint = format!("正在编辑第 {} 轮，发送将从原问题前继续。", index + 1);
+            if el(label).text_content().as_deref() != Some(&hint) {
+                text(label, &hint);
+            }
+            disable(self.name("chat-cancel-edit", "reader-cancel-edit"), busy);
+        }
+    }
+    fn cancel_edit(self) {
+        if !self.busy()
+            && let Some(session) = self.current()
+        {
+            session.borrow_mut().editing = None;
+            self.feedback("已退出编辑，输入内容已保留。", false);
+            self.controls();
+            self.focus();
+        }
+    }
     fn controls(self) {
         let busy = self.busy();
+        self.edit_bar(busy);
         let empty = self
             .current()
             .is_none_or(|s| s.borrow().history.log.is_empty());
@@ -131,11 +157,9 @@ impl Surface {
     }
     fn update_draft(self) {
         if let Some(session) = self.current() {
-            let mut state = session.borrow_mut();
-            state.draft = value(self.editor());
-            if state.draft.is_empty() {
-                state.editing = None;
-            }
+            // Deleting the old text is a normal part of rewriting a turn.
+            // An empty input event must never redirect it to a newer branch.
+            session.borrow_mut().draft = value(self.editor());
         }
         self.controls();
     }
@@ -351,6 +375,10 @@ pub fn mount() -> Ui {
         click(surface.name("cancel-chat", "reader-stop"), move || {
             surface.cancel()
         })?;
+        click(
+            surface.name("chat-cancel-edit", "reader-cancel-edit"),
+            move || surface.cancel_edit(),
+        )?;
         click(surface.name("new-chat", "reader-clear"), move || {
             request::manage(surface, true)
         })?;

@@ -3,7 +3,7 @@
 [English](README.md) · [安装与迁移](docs/guides/INSTALL.md) · [版本记录](CHANGELOG.md)
 
 <!-- BEGIN GENERATED: release-metadata -->
-源码版本 **Beta0.6.3** · [下载发布包](https://github.com/KarasawaYikiho/SuperMedicine/releases)
+源码版本 **Beta0.6.4** · [下载发布包](https://github.com/KarasawaYikiho/SuperMedicine/releases)
 <!-- END GENERATED: release-metadata -->
 
 <a id="product"></a>
@@ -30,7 +30,7 @@
 ## 精读第一篇论文
 
 1. 在「工作区」新建项目。在「论文库」导入有文字层的 PDF、UTF-8 文本或 Markdown。
-2. 打开论文。按 Ctrl+F 搜本页，按 Ctrl+Shift+F 搜全文。没有配置模型时也能检索、批注和整理证据。
+2. 打开论文。按 Ctrl+F 搜本页，按 Ctrl+Shift+F 搜全文，按 Ctrl+D 收藏选文或当前页。检索、书签、笔记和证据集均可离线使用。
 3. 在「设置 → 模型服务」选择服务与模型。可填写本地模型或反向代理的 BaseURL。
 4. 选中文字，点击「引用选文」，询问“作者在这里给出了哪些依据？”逐条点开引用核对，再将结论保存为笔记。
 

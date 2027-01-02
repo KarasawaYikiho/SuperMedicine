@@ -1,4 +1,9 @@
 /* Shared by the workspace and paper composers. */
+.chat-edit-bar:not([hidden]) {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    color: var(--muted); font-size: 13px; line-height: 1.45; margin-bottom: 6px;
+}
+.chat-edit-bar button { flex-shrink: 0; color: var(--accent); }
 .context-control {
     --meter-color: var(--accent);
     display: inline-flex; align-items: center; gap: 8px; margin-left: auto;
