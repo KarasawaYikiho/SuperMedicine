@@ -68,7 +68,7 @@ impl View {
             let token = v.inspection_id.get();
             let view = Rc::clone(v);
             toggle(&v.el("inspect-run"), "disabled", true);
-            v.text("inspect-result", "正在本机检查…");
+            v.text("inspect-result", "正在检查…");
             spawn_local(async move {
                 let result = view.inspect(token).await;
                 if token != view.inspection_id.get() {

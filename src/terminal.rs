@@ -99,7 +99,7 @@ const HELP: &str = concat!(
     "Ctrl+N 新建，Alt+←/→ 按编号切换，保留草稿。F3 查看对话。\n",
     "/clear 清空当前问答    /delete [编号] 删除对话和草稿，须手动输入 YES。\n",
     "每个工作区最多 32 个对话，最多保留 16 个工作区，仅在本次终端内有效。\n",
-    "/history 最近八轮     /find 关键词    Ctrl+R 调回问题\n",
+    "/history 最近八轮     /find 关键词    Ctrl+R 调回最近的匹配问题\n",
     "/save [标题] 手动输入 YES，将当前对话最近八轮保存到本地工作区。\n",
     "/archives [关键词] 检索存档标题和问答，/archive 编号 只读查看。\n",
     "/next 下一页，/prev 上一页，/back 返回存档列表，/history 返回当前对话。\n",
@@ -207,6 +207,7 @@ struct Screen {
     transcript: Transcript,
     reader_targets: Vec<ReaderTarget>,
     reader: Option<reader::Reader>,
+    paused_reader: Option<reader::Paused>,
     template_ids: Vec<String>,
     previous_page: usize,
     query: String,
@@ -251,6 +252,7 @@ impl Screen {
             transcript: Transcript::default(),
             reader_targets: Vec::new(),
             reader: None,
+            paused_reader: None,
             template_ids: Vec::new(),
             previous_page: 0,
             query: String::new(),
@@ -419,6 +421,10 @@ impl Screen {
         self.focus(Focus::Nav);
     }
     fn select(&mut self, page: usize, app: &App) {
+        let auxiliary = matches!(page, 10 | THEME);
+        if auxiliary && !matches!(self.page, 10 | THEME) {
+            self.paused_reader = self.pause_reader();
+        }
         if page != DIAGNOSTICS {
             self.diagnostic_details = false;
         }
@@ -434,9 +440,20 @@ impl Screen {
         self.page = page;
         self.cursor = self.text().len();
         self.scroll = 0;
+        if !auxiliary
+            && let Some(paused) = self.paused_reader.take()
+            && page == self.previous_page
+        {
+            if let Err(error) = self.resume_reader(app, paused) {
+                self.body.clear();
+                self.failure(error);
+            }
+            return;
+        }
         self.refresh_page(app, false);
     }
     fn switch_workspace(&mut self, workspace: Workspace) {
+        self.paused_reader = None;
         self.cancel();
         self.transcript = Transcript::default();
         self.drafts[1].clear();
@@ -802,6 +819,7 @@ impl Screen {
         self.notice = error.to_string();
     }
     fn retire_workspace(&mut self) {
+        self.paused_reader = None;
         self.catalog = catalog::Catalog::default();
         if let Some(workspace) = self.ws.take() {
             self.parked.remove(&workspace.instance_id);

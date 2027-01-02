@@ -29,6 +29,7 @@ CI 的各平台测试在任务临时目录设置 `SM_WASM_BUILD_DIR`。同一源
 ```sh
 cargo build --locked -p supermedicine --bin supermedicine -p supermedicine-xtask --bin supermedicine-xtask
 cargo run --locked -p supermedicine-xtask -- browser --scenario diagnostics
+cargo run --locked -p supermedicine-xtask -- browser --scenario access
 cargo run --locked -p supermedicine-xtask -- browser
 ```
 
@@ -37,6 +38,8 @@ cargo run --locked -p supermedicine-xtask -- browser
 模型列表测试使用临时端口和带路径前缀的模拟服务。检查实际请求次数、凭据隔离、模型过滤和确认保存。默认地址测试只核对生成的请求，避免访问开发机正在运行的 Ollama。
 
 配置诊断场景使用独立的临时配置、模拟密钥和环境限制，检查来源优先级、密钥隐藏、键盘展开、刷新和窄屏布局。存档场景比较浏览器与 CLI 导出的 Markdown，并检查取消、切换工作区、拒绝覆盖和删除确认。
+
+访问认证场景使用 OpenSSL 创建临时回环证书，仅为本次无头浏览器进程指定证书公钥指纹。场景验证错误密钥、登录失效后保留草稿与手动重试、原件下载、PDF 预览、退出和独立统计页。测试不改系统信任库。
 
 阅读器用带扫描页的 PDF 检查原版面、缩放、横竖屏切换和文字查找。浏览器会核对实际解码的像素，并确认没有文字的页面无法直接发起问答。两个可执行入口的管道测试使用临时目录，不打开桌面窗口。
 

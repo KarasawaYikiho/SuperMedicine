@@ -1,5 +1,6 @@
 //! Embedded local application. No runtime directory is ever exposed as a
 //! static-file root. Only the assets compiled into this binary can be served.
+mod access;
 mod appearance;
 mod artifacts;
 mod chat_archives;
@@ -8,11 +9,16 @@ mod frontend;
 pub(crate) use frontend::embedded_inventory;
 mod library;
 mod records;
+mod server;
 mod studies;
 mod system;
 #[cfg(test)]
 mod tests;
 mod tools;
+mod transport;
+
+use server::Boundary;
+pub use server::Server;
 
 use crate::app::{App, Error, Result};
 use axum::{
@@ -91,13 +97,13 @@ fn single<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     let value = values.next()?.to_str().ok()?;
     values.next().is_none().then_some(value)
 }
-fn permitted(request: &Request, authority: &str) -> bool {
+fn permitted(request: &Request, scope: &Boundary) -> bool {
     let h = request.headers();
-    if single(h, "host") != Some(authority) {
+    if !single(h, "host").is_some_and(|host| scope.allows_host(host)) {
         return false;
     }
     if h.contains_key("origin")
-        && single(h, "origin") != Some(format!("http://{authority}").as_str())
+        && !single(h, "origin").is_some_and(|origin| scope.allows_origin(origin))
     {
         return false;
     }
@@ -115,11 +121,25 @@ fn permitted(request: &Request, authority: &str) -> bool {
     }
     true
 }
-async fn boundary(State(authority): State<String>, req: Request, next: Next) -> Response {
-    let mut res = if permitted(&req, &authority) {
-        next.run(req).await
-    } else {
+async fn boundary(State(scope): State<Boundary>, req: Request, next: Next) -> Response {
+    let mut res = if !permitted(&req, &scope) {
         Error::Forbidden.into_response()
+    } else if let Some(token) = &scope.token
+        && !frontend::public_asset(req.method(), req.uri().path())
+        && !token.accepts(req.headers())
+    {
+        let mut denied = error_response(
+            StatusCode::UNAUTHORIZED,
+            "access_required",
+            "请使用有效的访问密钥登录。",
+        );
+        denied.headers_mut().insert(
+            header::WWW_AUTHENTICATE,
+            axum::http::HeaderValue::from_static("Bearer realm=\"SuperMedicine\""),
+        );
+        denied
+    } else {
+        next.run(req).await
     };
     if (res.status().is_client_error() || res.status().is_server_error())
         && res
@@ -188,7 +208,14 @@ fn router(app: App, port: u16) -> Router {
     routes(app, port, Control(None), false)
 }
 
+#[cfg(test)]
 fn routes(app: App, port: u16, control: Control, desktop: bool) -> Router {
+    let local = Boundary::new((std::net::Ipv4Addr::LOCALHOST, port).into(), None).unwrap();
+    application(app, local, control, desktop)
+}
+
+fn application(app: App, scope: Boundary, control: Control, desktop: bool) -> Router {
+    let protected = scope.token.is_some();
     let api = Router::new()
         .merge(library::routes())
         .merge(collections::routes())
@@ -196,31 +223,56 @@ fn routes(app: App, port: u16, control: Control, desktop: bool) -> Router {
         .merge(records::routes())
         .merge(studies::routes())
         .merge(artifacts::routes())
-        .merge(system::routes())
         .merge(tools::routes())
         .route("/health", get(health))
-        .route("/shutdown", post(shutdown))
+        .route(
+            "/access",
+            get(|| async { Json(json!({"authenticated": true})) }),
+        )
         .route(
             "/status",
-            get(|State(app): State<App>| async move { payload(app.status()?) }),
+            get(move |State(app): State<App>| async move {
+                let mut status = app.status()?;
+                if protected {
+                    if let Some(caps) = status["capabilities"].as_array_mut() {
+                        caps.retain(|c| {
+                            !matches!(
+                                c.as_str(),
+                                Some(
+                                    "models" | "permissions" | "logs" | "diagnostics" | "adapters"
+                                )
+                            )
+                        });
+                    }
+                    if let Some(obj) = status.as_object_mut() {
+                        obj.remove("credential_storage");
+                    }
+                }
+                payload(status)
+            }),
         )
         .route("/analysis", post(system::analysis))
         .route("/figure", post(system::figure))
         .route("/standards", post(system::standards));
-    let api = if desktop {
+    // Local administration never becomes a remote endpoint, even with the
+    // right token. Include the research routes above and no management API.
+    let api = if protected {
+        api
+    } else {
+        api.merge(system::routes())
+            .route("/shutdown", post(shutdown))
+    };
+    let api = if desktop && !protected {
         api.merge(appearance::routes())
     } else {
         api
     };
-    frontend::routes(desktop, control.0.is_some())
+    frontend::routes(desktop, control.0.is_some(), protected)
         .nest("/api/v1", api)
         .fallback(|| async { Error::Missing })
         .with_state(app)
         .layer(axum::Extension(control))
-        .layer(middleware::from_fn_with_state(
-            format!("127.0.0.1:{port}"),
-            boundary,
-        ))
+        .layer(middleware::from_fn_with_state(scope, boundary))
 }
 
 /// Bind first. The desktop window is created only after a real readiness probe.
@@ -234,31 +286,21 @@ pub async fn serve(
     listener: TcpListener,
     stop: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> Result<()> {
-    let port = listener.local_addr().map_err(|_| Error::Internal)?.port();
-    axum::serve(listener, routes(app, port, Control(None), true))
+    let local = Boundary::new(listener.local_addr().map_err(|_| Error::Internal)?, None)?;
+    axum::serve(listener, application(app, local, Control(None), true))
         .with_graceful_shutdown(stop)
         .await
         .map_err(|_| Error::Internal)
 }
 
-/// Only the owning process can opt into API shutdown. A desktop window
-/// always owns its server, even when another local process calls this route.
+/// Start a local workbench for an existing loopback listener.
 pub async fn serve_with_control(
     app: App,
     listener: TcpListener,
     allow_shutdown: bool,
     stop: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> Result<()> {
-    let port = listener.local_addr().map_err(|_| Error::Internal)?.port();
-    let signal = std::sync::Arc::new(tokio::sync::Notify::new());
-    let control = Control(allow_shutdown.then(|| signal.clone()));
-    axum::serve(listener, routes(app, port, control, false))
-        .with_graceful_shutdown(async move {
-            tokio::select! {
-                _ = stop => {}
-                _ = signal.notified() => {}
-            }
-        })
+    Server::local(listener, allow_shutdown)?
+        .serve(app, stop)
         .await
-        .map_err(|_| Error::Internal)
 }

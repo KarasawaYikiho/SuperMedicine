@@ -3,7 +3,7 @@
 | 入口 | 调用路径 |
 | --- | --- |
 | `supermedicine` | 由 `src/main.rs` 进入 Clap。无参数在 Windows 请求桌面窗口。 |
-| `supermedicine web` | 在回环地址启动 Axum，嵌入 WebAssembly 工作台。默认由启动进程关闭。 |
+| `supermedicine web` | 在回环地址启动 Axum，嵌入 WebAssembly 工作台。指定具体 IP 和完整凭据可启动[受保护的 HTTPS 服务](../guides/INSTALL.md#https)。 |
 | `supermedicine tui` | 使用 Ratatui 和 Crossterm。`--dry-run` 检查初始化并输出运行状态。 |
 | `supermedicine-gui` | Windows 窗口入口。`--self-test` 在临时目录执行自检。 |
 | `supermedicine-installer` | 预览、安装、更新与卸载。`--self-test` 使用合成文件。 |

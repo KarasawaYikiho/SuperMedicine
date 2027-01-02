@@ -165,7 +165,7 @@ pub(super) fn save(thread: Thread) {
         editing(true);
         if let Some(saved) = request.fetch::<Summary>("POST", "", Some(&body)).await {
             if saved.valid() && saved.turn_count == count {
-                browse("已保存到本机。");
+                browse("已保存到工作区。");
             } else {
                 status(INVALID, true);
             }

@@ -847,15 +847,15 @@
     {
       "feature_id": "cli:web",
       "category": "cli",
-      "entrypoint": "supermedicine web",
-      "expected_result": "Starts a loopback-only HTTP listener with host and origin checks.",
+      "entrypoint": "supermedicine web [--host IP --auth-token-file FILE --tls-cert FILE --tls-key FILE]",
+      "expected_result": "Start on loopback by default. Sharing requires an explicit IP, HTTPS and a file-backed access token. Validate Host, Origin and request headers before routing.",
       "rust": {
-        "status": "partial",
+        "status": "replacement",
         "evidence": [
           "cli",
-          "web"
-        ],
-        "gap": "The Web server does not support authenticated non-loopback binding."
+          "web",
+          "web_access"
+        ]
       }
     },
     {
@@ -5060,6 +5060,30 @@
       }
     },
     {
+      "feature_id": "web:GET /api/v1/access",
+      "category": "web",
+      "entrypoint": "GET /api/v1/access",
+      "expected_result": "Verify one bearer credential on a protected connection. Reject missing, incorrect and repeated credentials without issuing a cookie or exposing local management routes.",
+      "rust": {
+        "status": "implemented",
+        "evidence": [
+          "web_access"
+        ]
+      }
+    },
+    {
+      "feature_id": "native:workbench-login",
+      "category": "native",
+      "entrypoint": "Web > 登录研究工作台 | 登录统计分析",
+      "expected_result": "Keep the access key in one tab. Preserve drafts when a login expires and wait for an explicit retry. A confirmed sign-out clears the current tab without stopping the service.",
+      "rust": {
+        "status": "implemented",
+        "evidence": [
+          "web_access"
+        ]
+      }
+    },
+    {
       "feature_id": "llm:profile-repair",
       "category": "llm",
       "entrypoint": "Web / Desktop > 设置 > 模型服务 > 重新配置 | Terminal > edit",
@@ -5105,6 +5129,21 @@
           "web-ui/src/lib.rs"
         ],
         "verify": "Exercise same-origin requests, reject mismatched hosts and missing API headers, and require explicit shutdown support."
+      },
+      "web_access": {
+        "files": [
+          "src/web.rs",
+          "src/web/server.rs",
+          "src/web/transport.rs",
+          "src/web/access.rs",
+          "shared/access_token.rs",
+          "src/web/tests/access_gate.rs",
+          "web-ui/src/access/mod.rs",
+          "web-ui/src/access/session.rs",
+          "web-ui/src/api.rs",
+          "xtask/src/browser/auth.rs"
+        ],
+        "verify": "Use a disposable HTTPS listener and a pinned local certificate. Check authentication, draft recovery without replay, PDF downloads, logout and standalone statistics. Verify that local administration is unavailable."
       },
       "workspace": {
         "files": [
@@ -5396,9 +5435,10 @@
         "files": [
           "src/terminal.rs",
           "src/terminal/reader.rs",
+          "src/terminal/reader/tests.rs",
           "src/terminal/view.rs"
         ],
-        "verify": "Open a numbered search match, resize the terminal, toggle a page bookmark and reopen it from another client. Return to the search results and check the scroll position. Changing the paper must invalidate the old match."
+        "verify": "Open a numbered search match, resize the terminal, toggle a bookmark and check it in another client. After help or a theme change, verify reading position, result order and draft caret. Reject a stale target after the paper or workspace changes."
       },
       "term_chat": {
         "files": [
@@ -5660,7 +5700,7 @@
           "web-ui/src/chat/switcher/archives/record.rs",
           "xtask/src/browser/scenario/archives.rs"
         ],
-        "verify": "Save a branched conversation, compare CLI and browser exports, reject credentials and damaged branches, and confirm a recreated workspace sees no earlier archives."
+        "verify": "Save a branched conversation, compare CLI and browser exports and reject credentials and damaged branches. Delete a terminal archive in another client before paging. A recreated workspace must not show earlier archives."
       },
       "bookmarks": {
         "files": [

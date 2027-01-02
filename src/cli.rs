@@ -80,10 +80,22 @@ enum Command {
     Settings(Settings),
     /// 查看权限和模板边界
     Sandbox,
-    /// 在本机启动工作台
+    /// 启动 Web 工作台。默认绑定本机，跨设备访问须配置 HTTPS 和访问密钥
     Web {
+        /// 监听一个具体的本机 IP 地址
+        #[arg(long, default_value = "127.0.0.1")]
+        host: std::net::IpAddr,
         #[arg(long, default_value_t = 8000)]
         port: u16,
+        /// 单行 Bearer 访问密钥文件
+        #[arg(long, requires_all = ["tls_cert", "tls_key"], conflicts_with = "allow_shutdown")]
+        auth_token_file: Option<PathBuf>,
+        /// PEM 证书链，首张证书对应本机 IP
+        #[arg(long, requires = "auth_token_file")]
+        tls_cert: Option<PathBuf>,
+        /// 与首张证书匹配的未加密 PEM 私钥文件
+        #[arg(long, requires = "auth_token_file")]
+        tls_key: Option<PathBuf>,
         /// 允许同机管理程序通过本地 API 正常关闭此服务
         #[arg(long)]
         allow_shutdown: bool,
@@ -741,18 +753,30 @@ pub fn run() -> Result<()> {
             outcome
         }
         Command::Web {
+            host,
             port,
+            auth_token_file,
+            tls_cert,
+            tls_key,
             allow_shutdown,
         } => rt.block_on(async move {
-            let tcp = web::listen(port).await?;
+            let service = web::Server::bind(
+                (host, port).into(),
+                auth_token_file.as_deref(),
+                tls_cert.as_deref(),
+                tls_key.as_deref(),
+                allow_shutdown,
+            )
+            .await?;
             eprintln!(
-                "[INFO]WEB_SERVER_STARTED: http://{}  ·  Ctrl+C 退出",
-                tcp.local_addr().map_err(|_| Error::Internal)?
+                "[INFO]WEB_SERVER_STARTED: {}  ·  Ctrl+C 退出",
+                service.origin()
             );
-            web::serve_with_control(app, tcp, allow_shutdown, async {
-                let _ = tokio::signal::ctrl_c().await;
-            })
-            .await
+            service
+                .serve(app, async {
+                    let _ = tokio::signal::ctrl_c().await;
+                })
+                .await
         }),
         Command::Tui { dry_run: true } => {
             print_data(json!({"runtime":"ratatui","status":app.status()?}))
@@ -1239,6 +1263,35 @@ fn old_database_read_is_default_and_raw_copy_requires_both_options() {
     assert!(args(&["--backup", "new.db", "--confirm"]).is_ok());
     assert!(args(&["--backup", "new.db"]).is_err());
     assert!(args(&["--confirm"]).is_err());
+}
+
+#[test]
+fn web_accepts_only_complete_https_options_and_a_single_ip() {
+    let parse = |extra: &[&str]| {
+        Cli::try_parse_from(["sm", "web"].into_iter().chain(extra.iter().copied()))
+    };
+    assert!(matches!(parse(&[]).unwrap().command, Some(Command::Web {
+        host, port: 8000, auth_token_file: None, tls_cert: None, tls_key: None, allow_shutdown: false
+    }) if host.is_loopback()));
+    assert!(parse(&["--host", "127.0.0.1", "--port", "0", "--allow-shutdown"]).is_ok());
+    assert!(parse(&["--host", "https://example.test"]).is_err());
+    assert!(parse(&["--tls-cert", "cert"]).is_err());
+    assert!(parse(&["--tls-key", "key"]).is_err());
+    assert!(parse(&["--auth-token-file", "token"]).is_err());
+    assert!(parse(&["--auth-token-file", "token", "--tls-cert", "cert"]).is_err());
+    let mut args = vec![
+        "--host",
+        "2001:db8::1",
+        "--auth-token-file",
+        "token",
+        "--tls-cert",
+        "cert",
+        "--tls-key",
+        "key",
+    ];
+    assert!(parse(&args).is_ok());
+    args.push("--allow-shutdown");
+    assert!(parse(&args).is_err());
 }
 
 #[test]

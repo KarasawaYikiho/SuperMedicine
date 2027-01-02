@@ -446,7 +446,7 @@ pub async fn status() -> Ui {
     let data = match res {
         Ok(v) => v,
         Err(e) => {
-            text("project-status", "暂时无法连接本机服务。");
+            text("project-status", "暂时无法连接服务。");
             return Err(e);
         }
     };

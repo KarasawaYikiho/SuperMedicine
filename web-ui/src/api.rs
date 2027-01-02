@@ -1,5 +1,6 @@
 //! Same-origin API client. Bind every workspace request to the instance selected
 //! before the first await, including uploads and streamed conversation requests.
+use crate::access;
 use js_sys::Uint8Array;
 use serde_json::Value;
 use wasm_bindgen::{JsCast, JsValue};
@@ -44,6 +45,7 @@ impl Problem {
 }
 
 fn failure(problem: Option<Problem>, text: &str) -> JsValue {
+    let text = access::safe_error(text);
     match problem {
         Some(problem) => {
             let error = js_sys::Error::new(text);
@@ -94,6 +96,13 @@ fn check_path(path: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
+// Receiving the headers does not finish a response. A sign-out, expired
+// credential or restored tab must also invalidate pending body reads.
+struct Incoming {
+    response: Response,
+    session: u64,
+}
+
 async fn fetch(
     method: &str,
     path: &str,
@@ -102,7 +111,7 @@ async fn fetch(
     stream: bool,
     signal: Option<&AbortSignal>,
     instance: Option<&str>,
-) -> Result<Response, JsValue> {
+) -> Result<Incoming, JsValue> {
     check_path(path)?;
     let options = RequestInit::new();
     options.set_method(method);
@@ -111,8 +120,11 @@ async fn fetch(
     options.set_signal(signal);
     let headers = web_sys::Headers::new()?;
     headers.set("X-SuperMedicine", "1")?;
+    let session = access::authorize(method, path, &headers)?;
     let current = crate::workspace();
-    if let Some(token) = instance.or_else(|| current.as_ref().map(|(_, key)| key.as_str())) {
+    if path != access::VERIFY
+        && let Some(token) = instance.or_else(|| current.as_ref().map(|(_, key)| key.as_str()))
+    {
         headers.set("X-Workspace-Instance", token)?;
     }
     if stream {
@@ -128,20 +140,26 @@ async fn fetch(
         .await
         .map_err(|_| JsValue::from_str(CONNECTION))?
         .dyn_into::<Response>()?;
-    if !response.ok() {
-        let error = decode(response).await?;
+    access::check_response(session, response.status())?;
+    let incoming = Incoming { response, session };
+    if !incoming.response.ok() {
+        if path == access::VERIFY {
+            return Err(CONNECTION.into());
+        }
+        let error = decode(incoming).await?;
         return Err(message(&error));
     }
-    Ok(response)
+    Ok(incoming)
 }
 
-async fn decode(response: Response) -> Reply {
+async fn decode(Incoming { response, session }: Incoming) -> Reply {
     if response.status() == 204 {
         return Ok(Value::Null);
     }
     let bytes = JsFuture::from(response.array_buffer()?)
         .await
         .map_err(|_| JsValue::from_str(CONNECTION))?;
+    access::ensure_current(session)?;
     serde_json::from_slice(&Uint8Array::new(&bytes).to_vec()).map_err(|_| FORMAT.into())
 }
 
@@ -219,8 +237,10 @@ pub async fn upload(
 }
 
 pub async fn file_bytes(path: &str, instance: &str) -> Result<Vec<u8>, JsValue> {
-    let response = fetch("GET", path, None, "", false, None, Some(instance)).await?;
+    let Incoming { response, session } =
+        fetch("GET", path, None, "", false, None, Some(instance)).await?;
     let data = JsFuture::from(response.array_buffer()?).await?;
+    access::ensure_current(session)?;
     Ok(Uint8Array::new(&data).to_vec())
 }
 
@@ -235,7 +255,8 @@ pub async fn page_image(
     instance: &str,
     signal: &AbortSignal,
 ) -> Result<(web_sys::Blob, PreviewQuality), JsValue> {
-    let response = fetch("GET", path, None, "", false, Some(signal), Some(instance)).await?;
+    let Incoming { response, session } =
+        fetch("GET", path, None, "", false, Some(signal), Some(instance)).await?;
     let headers = response.headers();
     if headers.get("content-type")?.as_deref() != Some("image/png") {
         return Err(FORMAT.into());
@@ -250,6 +271,7 @@ pub async fn page_image(
         .await
         .map_err(|_| JsValue::from_str(CONNECTION))?
         .dyn_into::<web_sys::Blob>()?;
+    access::ensure_current(session)?;
     if !(57.0..=9_437_184.0).contains(&blob.size()) {
         return Err(FORMAT.into());
     }
@@ -274,7 +296,7 @@ pub async fn stream(
     mut event: impl FnMut(&str, &str),
 ) -> Reply {
     let content = JsValue::from_str(&body.to_string());
-    let response = fetch(
+    let Incoming { response, session } = fetch(
         "POST",
         path,
         Some(&content),
@@ -301,6 +323,10 @@ pub async fn stream(
         let next = JsFuture::from(reader.read())
             .await
             .map_err(|_| JsValue::from_str(CONNECTION))?;
+        if session != access::revision() {
+            let _ = reader.cancel();
+            return Err(access::LOCKED.into());
+        }
         if signal.aborted() {
             return Err("已停止接收。".into());
         }

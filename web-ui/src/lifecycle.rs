@@ -10,7 +10,7 @@ thread_local! {
     static QUEUED:Cell<bool>=const {Cell::new(false)};
     static LEAVING:Cell<bool>=const {Cell::new(false)};
 }
-fn dirty() -> bool {
+pub(super) fn dirty() -> bool {
     !records::can_leave()
         || projects::has_drafts()
         || statistics::has_input()
@@ -129,7 +129,7 @@ pub fn mount() -> Ui {
         }
     })?;
     listen(&window(), "beforeunload", |event| {
-        if !LEAVING.get() && dirty() {
+        if !LEAVING.get() && !crate::access::signing_out() && dirty() {
             event.prevent_default();
             if let Some(before) = event.dyn_ref::<web_sys::BeforeUnloadEvent>() {
                 before.set_return_value("还有未保存的内容。");

@@ -34,8 +34,9 @@ fn drawer(open: bool) {
 }
 
 fn drawer_tab(key: &KeyboardEvent) {
-    let controls =
-        query("#drawer-menu button:enabled, #drawer-menu select:enabled, #drawer-menu a[href]");
+    let controls = query(
+        "#drawer-menu button:enabled:not([hidden]), #drawer-menu select:enabled, #drawer-menu a[href]",
+    );
     let (Some(first), Some(last), Some(active)) = (
         controls.first(),
         controls.last(),
@@ -88,6 +89,11 @@ fn resize_drawer(mobile: bool, active: Option<Element>) {
 }
 
 pub fn settings(name: &str) {
+    let name = if crate::access::required() {
+        "appearance"
+    } else {
+        name
+    };
     for button in query("[data-settings]") {
         let key = data(&button, "settings");
         let active = key == name;
@@ -106,6 +112,9 @@ fn clear_key() {
     crate::system::clear_credentials();
 }
 pub fn go(page: &str, start: &str) {
+    if crate::access::required() && matches!(page, "logs" | "diagnose") {
+        return;
+    }
     if page == "statistics" {
         close_drawer();
         if statistics::show().is_err() {
@@ -192,7 +201,10 @@ fn render_options() {
             "appearance".to_owned(),
         ),
     ];
-    for item in query(".drawer-nav [data-tab], #open-statistics") {
+    if crate::access::required() {
+        items.retain(|(_, _, start)| start != "models");
+    }
+    for item in query(".drawer-nav [data-tab]:not([hidden]), #open-statistics") {
         let page = if item.id() == "open-statistics" {
             "statistics".to_owned()
         } else {
@@ -307,7 +319,7 @@ fn shortcut(key: KeyboardEvent) {
                 task(crate::lifecycle::quit());
             }
         } else if let Ok(i @ 1..=9) = key.key().parse::<usize>()
-            && let Some(tab) = query(".drawer-nav .tab-btn").get(i - 1)
+            && let Some(tab) = query(".drawer-nav .tab-btn:not([hidden])").get(i - 1)
         {
             key.prevent_default();
             tab.unchecked_ref::<web_sys::HtmlElement>().click();
@@ -344,6 +356,14 @@ fn contours() -> Ui {
     Ok(())
 }
 pub fn mount() -> Ui {
+    if crate::access::required() {
+        for item in query(
+            "[data-tab=logs], [data-tab=diagnose], [data-go=diagnose], [data-start=models], #tab-settings > .settings-tabs",
+        ) {
+            flag(&item, "hidden", true);
+        }
+        settings("appearance");
+    }
     contours()?;
     close_drawer();
     attr(&el("navigation-search"), "autocomplete", "off");

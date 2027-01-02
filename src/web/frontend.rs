@@ -89,9 +89,17 @@ pub(crate) fn embedded_inventory() -> std::collections::BTreeMap<&'static str, b
     checks
 }
 
-pub(super) fn routes(desktop: bool, allow_shutdown: bool) -> Router<App> {
+pub(super) fn public_asset(method: &axum::http::Method, path: &str) -> bool {
+    matches!(*method, axum::http::Method::GET | axum::http::Method::HEAD)
+        && (matches!(path, "/" | "/statistics")
+            || ASSETS.iter().any(|(asset, _, _)| path == *asset))
+}
+
+pub(super) fn routes(desktop: bool, allow_shutdown: bool, protected: bool) -> Router<App> {
     let html = move |body: &'static str| {
-        Html(if desktop {
+        Html(if protected {
+            body.replacen("<html ", "<html data-auth-required=\"true\" ", 1)
+        } else if desktop {
             body.replacen("<html ", "<html data-desktop=\"true\" ", 1)
         } else if allow_shutdown {
             body.replacen("<html ", "<html data-allow-shutdown=\"true\" ", 1)

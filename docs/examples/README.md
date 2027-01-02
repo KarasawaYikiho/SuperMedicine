@@ -186,6 +186,7 @@ $body | supermedicine -w demo external run python python-data-analysis --approva
 | ↑、↓、PageUp、PageDown、滚轮 | 滚动原文 |
 | B | 添加或移除当前页的整页书签 |
 | M | 打开整页书签列表，用 ↑、↓ 选择，Enter 跳转 |
+| F1 | 打开帮助，按 Esc 回到原来的阅读或检索位置 |
 | Esc | 从书签返回原文，或从原文返回之前的列表位置 |
 
 终端显示论文文字。查看 PDF 原版图表、扫描件和选文书签时，请打开桌面或网页阅读器。
@@ -208,7 +209,7 @@ $body | supermedicine -w demo external run python python-data-analysis --approva
 | F3、`/chats 关键词` | 在列表和正文之间切换，按名称、草稿或近期问答搜索 |
 | Alt+←、Alt+→、`/switch 2` | 按编号切换对话 |
 | `/rename 日期复核`、`/pin` | 改名或切换置顶 |
-| `/history`、`/find 关键词`、Ctrl+R | 查看或搜索最近八轮，调回上个问题 |
+| `/history`、`/find 关键词`、Ctrl+R | 查看或搜索最近八轮。输入框为空时，Ctrl+R 调回最近的匹配问题 |
 | `/save 标题` | 保存最近八轮到工作区。核对轮次范围后手动输入 `YES` |
 | `/archives 关键词`、`/archive 2` | 搜索存档，按列表编号打开。省略关键词可查看全部 |
 | `/prev`、`/next`、`/back` | 在列表或长正文中翻页，返回原检索列表。用 `/history` 回到当前问答 |

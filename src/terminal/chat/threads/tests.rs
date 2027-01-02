@@ -50,6 +50,36 @@ fn seed(s: &mut Screen, question: &str, answer: &str) {
 }
 
 #[test]
+fn recall_uses_the_current_history_filter_and_never_a_hidden_question() {
+    let (_root, app, rt, mut s) = setup();
+    let question = "较早的提问👩‍🔬\n待核对的第二行";
+    seed(&mut s, question, "needle");
+    seed(&mut s, "最新一轮不匹配", "other");
+    command(&mut s, &app, &rt, "/find NEEDLE");
+    assert!(s.body.contains("匹配 1 轮"));
+    key(&mut s, &app, &rt, Key::Char('r'), Mod::CONTROL);
+    assert_eq!(s.text(), question);
+    key(&mut s, &app, &rt, Key::Left, Mod::NONE);
+    let caret = s.cursor;
+    key(&mut s, &app, &rt, Key::Char('r'), Mod::CONTROL);
+    assert_eq!((s.text(), s.cursor), (question, caret));
+    s.drafts[4].clear();
+    s.cursor = 0;
+    command(&mut s, &app, &rt, "/find absent");
+    key(&mut s, &app, &rt, Key::Char('r'), Mod::CONTROL);
+    assert!(s.text().is_empty() && !s.notice.is_empty());
+    command(&mut s, &app, &rt, "/find");
+    key(&mut s, &app, &rt, Key::Char('r'), Mod::CONTROL);
+    assert!(s.text().is_empty());
+    command(&mut s, &app, &rt, "/chats");
+    key(&mut s, &app, &rt, Key::Char('r'), Mod::CONTROL);
+    assert!(s.text().is_empty());
+    command(&mut s, &app, &rt, "/history");
+    key(&mut s, &app, &rt, Key::Char('r'), Mod::CONTROL);
+    assert_eq!(s.text(), "最新一轮不匹配");
+}
+
+#[test]
 fn stable_numbers_search_and_history_survive_new_pin_and_switch() {
     let (_root, app, rt, mut s) = setup();
     command(&mut s, &app, &rt, "/new");

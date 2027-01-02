@@ -18,6 +18,31 @@ fn clean(s: &str) -> String {
     s.chars().filter(|&c| c == '\n' || printable(c)).collect()
 }
 
+// A byte boundary can still be inside a combined glyph. Ratatui filters
+// control characters, so count only from the last hard break.
+pub(super) fn section_end(text: &str, at: usize, desired: usize) -> usize {
+    if desired >= text.len() {
+        return text.len();
+    }
+    let limit = text.floor_char_boundary(desired);
+    let tail = text[at..limit]
+        .rsplit(char::is_control)
+        .next()
+        .unwrap_or_default();
+    let mut end = limit - tail.len();
+    if end == limit {
+        return end;
+    }
+    let span = Span::raw(&text[end..]);
+    for glyph in span.styled_graphemes(Style::default()) {
+        end += glyph.symbol.len();
+        if end >= limit {
+            break;
+        }
+    }
+    end
+}
+
 // Use the exact same graphemes as Paragraph. Byte offsets remain valid for
 // String::replace_range, including after a paste joins two grapheme clusters.
 pub(super) fn caret(text: &str, offset: usize) -> (usize, usize, usize) {

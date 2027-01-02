@@ -8,11 +8,13 @@ SuperMedicine is a Cargo workspace. The product crate owns the application and t
 | --- | --- |
 | CLI | Parse commands, read structured input, collect explicit consent and print results |
 | Ratatui | Own terminal input, focus, wrapping and cancellation while services work in the background |
-| Axum | Serve an allowlist of embedded resources and the loopback HTTP API |
+| Axum | Serve embedded resources and a loopback HTTP or authenticated HTTPS API |
 | Browser | Render each workspace and keep separate drafts, branches, quotes and reading positions for its conversations and papers |
 | Windows desktop | Bind a private listener, probe health, open WebView2 and close its service when the window exits |
 
-The desktop window accepts a small set of messages from its own workbench document for draft state and exit. The WebView has no general-purpose filesystem or command bridge. The standalone Web server can opt into graceful shutdown.
+The desktop window accepts a small set of messages from its own workbench document for draft state and exit. The WebView has no general-purpose filesystem or command bridge. Only the standalone loopback HTTP server can opt into browser shutdown.
+
+The HTTPS server validates the certificate and key pair before binding a specific IP. Rustls limits incoming handshakes to 32 at once and expires each after five seconds. The server keeps the digest of the access token. The browser stores its token in memory and checks the session again after reading response bodies. A new login cannot replay a write from an earlier session. The protected router omits local administration and shutdown routes.
 
 ## Application services
 

@@ -152,7 +152,7 @@ fn render_row(table: &HtmlElement, item: &Value, instance: &str) {
             );
             if action == "prepare" && !state.enabled {
                 flag(&node, "disabled", true);
-                attr(&node, "title", "工具已停用，请在本机命令行启用后刷新。");
+                attr(&node, "title", "工具已停用，请在服务端命令行启用后刷新。");
                 continue;
             }
         }
@@ -374,7 +374,7 @@ impl Tool {
         };
         if edit {
             if self.external().is_some_and(|s| !s.enabled) {
-                return Err("工具已停用，请在本机命令行启用后刷新。".into());
+                return Err("工具已停用，请在服务端命令行启用后刷新。".into());
             }
             return editor::prepare(self, meta).await;
         }
@@ -388,13 +388,13 @@ impl Tool {
             dialog.line("修订号", &state.revision);
             dialog.line(
                 "管理方式",
-                "启用、停用和替换只在本机命令行操作。更改后请刷新工具清单。",
+                "在服务端命令行启用、停用或替换工具。更改后请刷新工具清单。",
             );
             dialog.line("入口文件", field(meta, "entrypoint"));
             dialog.line("已声明的依赖", &strings(meta, "dependencies"));
             dialog.line("参数", &editor::options(meta));
             dialog.line("导入内容摘要（SHA-256）", field(&source, "digest"));
-            dialog.line("本机授权", field(&source, "warning"));
+            dialog.line("执行授权", field(&source, "warning"));
         }
         dialog.show("", false).await;
         Ok(())
@@ -416,7 +416,7 @@ async fn help() -> Ui {
         "使用电子表格",
         "如需直接粘贴表格并选列，请打开页面上方的「统计分析」。",
     );
-    dialog.line("外部工具","可查看 Python 和 R 工具的清单、状态与修订号，仅对已启用的工具预检参数。这里不会启动脚本。启用、停用和替换请在本机命令行操作，更改后刷新清单并重新预检。");
+    dialog.line("外部工具","可查看 Python 和 R 工具的清单与状态，预检已启用工具的参数。在服务端命令行更改或运行脚本，更改后刷新清单并重新预检。");
     dialog.show("", false).await;
     Ok(())
 }

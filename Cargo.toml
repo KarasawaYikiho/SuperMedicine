@@ -1,6 +1,6 @@
 [package]
 name = "supermedicine"
-version = "0.6.13-beta.0"
+version = "0.6.14-beta.0"
 edition = "2024"
 license-file = "LICENSE"
 description = "Local-first research library, evidence review and analysis workbench"
@@ -30,6 +30,7 @@ axum = "0.8"
 base64 = "0.23.1"
 cap = "=0.1.2"
 clap = { version = "4.5", features = ["derive"] }
+constant_time_eq = "0.6.2"
 crossterm = "0.29"
 directories = "6"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
@@ -53,9 +54,11 @@ thiserror = "2"
 tempfile = "3"
 time = { version = "0.3", features = ["formatting", "parsing", "macros"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "sync", "time", "net", "fs", "process", "io-util"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
 unicode-width = "0.2"
 uuid = { version = "1", features = ["v4"] }
 yaml_serde = "0.10.7"
+zeroize = "1.9.2"
 
 [target.'cfg(windows)'.dependencies]
 winapi-util = "0.1.11"

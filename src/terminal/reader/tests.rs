@@ -112,6 +112,117 @@ impl Fixture {
 }
 
 #[test]
+fn help_and_theme_return_to_the_same_page_and_ranked_result() {
+    let text = format!("{}needle\n{}", "资料\n".repeat(80), "原文\n".repeat(140));
+    let mut f = Fixture::new("long.txt", text.as_bytes(), 3);
+    f.input("needle").unwrap();
+    f.press(Key::PageDown).unwrap();
+    let origin = (f.screen.body.clone(), f.screen.scroll);
+    f.input("#1").unwrap();
+    f.press(Key::PageDown).unwrap();
+    let scroll = f.screen.scroll;
+    let body = f.screen.body.clone();
+    for event in [
+        KeyEvent::new(Key::F(1), Mod::NONE),
+        KeyEvent::new(Key::Char('?'), Mod::NONE),
+        KeyEvent::new(Key::Char('t'), Mod::CONTROL),
+    ] {
+        f.screen.event(Event::Key(event), &f.app, &f.rt).unwrap();
+        f.draw();
+        assert!(matches!(f.screen.page, 10 | super::super::THEME));
+        f.press(Key::Esc).unwrap();
+        f.draw();
+        assert!(f.screen.reader.is_some() && f.screen.focus == Focus::Nav);
+        assert_eq!((&f.screen.body, f.screen.scroll), (&body, scroll));
+    }
+    f.press(Key::Esc).unwrap();
+    assert_eq!((f.screen.body, f.screen.scroll), origin);
+}
+
+#[test]
+fn help_preserves_a_ranked_list_and_its_caret_but_retires_invalid_row_numbers() {
+    let text = format!("{}关键词{}", "资料\n".repeat(80), "原文\n".repeat(140));
+    let mut f = Fixture::new("long.txt", text.as_bytes(), 3);
+    f.input("关键词").unwrap();
+    f.press(Key::PageDown).unwrap();
+    let origin = (f.screen.body.clone(), f.screen.scroll);
+    assert!(origin.1 > 0);
+    for draft in ["新👩‍🔬检索", "#1"] {
+        f.screen.insert(draft);
+        f.press(Key::Left).unwrap();
+        let cursor = f.screen.cursor;
+        f.press(Key::F(1)).unwrap();
+        f.draw();
+        f.press(Key::Esc).unwrap();
+        f.draw();
+        assert_eq!((&f.screen.body, f.screen.scroll), (&origin.0, origin.1));
+        assert!(f.screen.focus == Focus::Editor && !f.screen.reader_targets.is_empty());
+        assert_eq!((f.screen.text(), f.screen.cursor), (draft, cursor));
+        f.screen.drafts[3].clear();
+        f.screen.cursor = 0;
+    }
+    f.screen.insert("#1");
+    f.press(Key::F(1)).unwrap();
+    f.library
+        .delete_paper("one", &f.paper.id, &f.paper.id)
+        .unwrap();
+    f.press(Key::Esc).unwrap();
+    assert!(f.screen.text().is_empty() && f.screen.reader_targets.is_empty());
+    assert!(f.screen.body.is_empty() && f.screen.paused_reader.is_none());
+}
+
+#[test]
+fn help_return_rejects_a_retired_hit_or_recreated_workspace() {
+    for replace_workspace in [false, true] {
+        let mut f = Fixture::new("words.txt", b"private excerpt", 3);
+        f.input("private").unwrap();
+        f.input("#1").unwrap();
+        f.press(Key::F(1)).unwrap();
+        f.draw();
+        assert!(f.screen.reader.is_none() && f.screen.paused_reader.is_some());
+        if replace_workspace {
+            f.app.library.delete_workspace("one", "one").unwrap();
+            f.app.library.create_workspace("one", None).unwrap();
+        } else {
+            f.library
+                .delete_paper("one", &f.paper.id, &f.paper.id)
+                .unwrap();
+        }
+        f.press(Key::Esc).unwrap();
+        assert!(f.screen.reader.is_none() && f.screen.paused_reader.is_none());
+        assert!(f.screen.body.is_empty() && f.screen.reader_targets.is_empty());
+        assert_eq!(f.screen.ws.is_none(), replace_workspace);
+        assert!(!f.screen.notice.is_empty());
+    }
+}
+
+#[test]
+fn returning_from_help_rechecks_changed_bookmarks_and_reflows_the_original_text() {
+    let text = format!("{}定位{}", "前".repeat(198), "后".repeat(500));
+    let mut f = Fixture::new("资料.txt", text.as_bytes(), 2);
+    let mark = f.web_mark(1, "");
+    f.input("#1").unwrap();
+    f.screen.scroll = 6;
+    assert!(f.draw().contains("定位"));
+    f.press(Key::Char('m')).unwrap();
+    f.press(Key::F(1)).unwrap();
+    f.draw_at(38, 12);
+    f.library
+        .remove_bookmark("one", &f.paper.id, &mark)
+        .unwrap();
+    f.press(Key::Esc).unwrap();
+    assert!(f.draw_at(38, 12).contains("定位"));
+    assert_eq!(f.screen.scroll, 11);
+    assert!(!f.screen.reader.as_ref().unwrap().menu_open());
+    assert!(f.screen.notice.contains("书签已变更"));
+    f.press(Key::F(1)).unwrap();
+    f.screen.select(4, &f.app);
+    f.screen.select(2, &f.app);
+    assert!(f.screen.reader.is_none() && f.screen.paused_reader.is_none());
+    assert!(!f.screen.body.contains("定位"));
+}
+
+#[test]
 fn direct_open_pages_include_blanks_and_share_whole_page_marks_without_removing_selections() {
     let mut f = Fixture::new("three.pdf", &sample_pdf(), 2);
     let selection = f.web_mark(1, "alpha");
@@ -380,7 +491,7 @@ fn narrow_reader_pins_the_page_and_keeps_chinese_and_combined_glyphs_intact() {
         let raw = format!("开头\r\n甲\t中{glyph}尾");
         let start = raw.find(glyph).unwrap();
         for inside in 1..glyph.len() {
-            let end = Reader::boundary(&raw, 0, start + inside);
+            let end = view::section_end(&raw, 0, start + inside);
             assert!(end == start || end == start + glyph.len());
         }
     }

@@ -5,6 +5,7 @@ use axum::{
 };
 use tower::ServiceExt;
 
+mod access_gate;
 mod chat_archives;
 mod conversation;
 mod logs;
@@ -46,6 +47,7 @@ async fn send(
 #[test]
 fn browser_boundary_requires_local_host_and_explicit_api_header() {
     let host = "127.0.0.1:8421";
+    let scope = Boundary::new(host.parse().unwrap(), None).unwrap();
     for (origin, declared, header, ok) in [
         ("http://127.0.0.1:8421", host, "1", true),
         ("http://127.0.0.1:8421", host, "0", false),
@@ -61,7 +63,7 @@ fn browser_boundary_requires_local_host_and_explicit_api_header() {
             .header("x-supermedicine", header)
             .body(Body::empty())
             .unwrap();
-        assert_eq!(permitted(&req, host), ok);
+        assert_eq!(permitted(&req, &scope), ok);
     }
 }
 

@@ -125,8 +125,22 @@ kbd { font: 11px/18px "Segoe UI", sans-serif; color: var(--muted); border: 1px s
     border: 1px solid var(--border);
     box-shadow: var(--shadow);
 }
-#web-auth-token { width: 100%; margin: 6px 0 14px; }
 #web-auth-save { width: 100%; }
+#web-auth-controls #access-logout { width: 100%; margin-top: 8px; }
+/* Keep both shells out of view until the first successful verification.
+   The modal also makes any open reader or statistics dialog inert on expiry. */
+html[data-auth-required="true"]:not([data-authenticated]) body > :not(#access-dialog) { display: none !important; }
+#access-dialog { width: min(420px, calc(100vw - 28px)); max-height: calc(100dvh - 28px); overflow: auto; }
+#access-dialog::backdrop { background: var(--bg); }
+#access-form { display: grid; padding: clamp(20px, 6vw, 32px); background: var(--surface); border: 0; border-radius: inherit; }
+.access-brand { color: var(--accent); font-weight: 700; letter-spacing: .01em; }
+#access-title { margin: 6px 0 10px; font-size: 24px; }
+#access-help { color: var(--muted); line-height: 1.65; margin: 0 0 20px; }
+#access-form label { font-weight: 600; }
+#access-key { margin: 6px 0 0; min-height: 44px; font-size: 16px; width: 100%; }
+#access-status { color: var(--danger); margin: 6px 0 12px; min-height: 1.6em; }
+#access-submit { width: 100%; min-height: 44px; }
+#access-submit:disabled { opacity: .7; }
 .drawer-menu {
     position: fixed;
     inset: 0 auto 0 0;
@@ -270,7 +284,7 @@ select { text-overflow: ellipsis; }
 .panel .section-intro { margin-top: 5px; }
 #tab-tools > .panel { margin-bottom: 28px; }
 .field-help, .diagnostic-checked-at, .text-dim { font-size: 13px; margin: 8px 0; }
-#llm-api-key, #web-auth-token { font-family: inherit; }
+#llm-api-key, #access-key { font-family: inherit; }
 .data-table-container { overflow: auto; }
 .data-table-container h3 { padding: 18px; }
 .data-table { width: 100%; border-collapse: collapse; text-align: left; }

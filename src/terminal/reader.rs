@@ -5,7 +5,6 @@ use super::{
     Runtime, Screen, view,
 };
 use crate::library::{PageAction, ReaderPage};
-use ratatui::{style::Style, text::Span};
 use std::{fmt::Write, mem, ops::Range};
 
 #[cfg(test)]
@@ -22,6 +21,26 @@ pub(super) struct Reader {
     menu: Option<(usize, u16, u16)>,
 }
 
+// Help and theme settings temporarily occupy the whole screen. Keep the
+// reader only for a direct return to its original workspace generation.
+pub(super) struct Paused {
+    view: PausedView,
+    targets: Vec<ReaderTarget>,
+    instance: String,
+    scroll: u16,
+    width: u16,
+}
+
+enum PausedView {
+    Paper(Box<Reader>),
+    Results {
+        body: String,
+        selection: Option<String>,
+        focus: Focus,
+        cursor: usize,
+    },
+}
+
 impl Reader {
     pub(super) fn menu_open(&self) -> bool {
         self.menu.is_some()
@@ -33,31 +52,6 @@ impl Reader {
         } else {
             " ←→ 翻页  B 书签  M 列表  Esc 返回"
         }
-    }
-
-    // A byte boundary can still be inside a combined glyph. Ratatui filters
-    // control characters, so count only from the last hard break.
-    fn boundary(text: &str, at: usize, desired: usize) -> usize {
-        if desired >= text.len() {
-            return text.len();
-        }
-        let limit = text.floor_char_boundary(desired);
-        let tail = text[at..limit]
-            .rsplit(char::is_control)
-            .next()
-            .unwrap_or_default();
-        let mut end = limit - tail.len();
-        if end == limit {
-            return end;
-        }
-        let span = Span::raw(&text[end..]);
-        for glyph in span.styled_graphemes(Style::default()) {
-            end += glyph.symbol.len();
-            if end >= limit {
-                break;
-            }
-        }
-        end
     }
 
     fn set_parts(&mut self) {
@@ -76,7 +70,7 @@ impl Reader {
             if at < self.target.start {
                 end = end.min(self.target.start);
             }
-            let end = Self::boundary(text, at, end);
+            let end = view::section_end(text, at, end);
             self.parts.push(at..end);
             at = end;
         }
@@ -154,6 +148,87 @@ impl Reader {
 }
 
 impl Screen {
+    pub(super) fn pause_reader(&mut self) -> Option<Paused> {
+        let instance = self.ws.as_ref()?.instance_id.clone();
+        let view = if let Some(reader) = self.reader.take() {
+            PausedView::Paper(Box::new(reader))
+        } else if self.page == 3 && !self.reader_targets.is_empty() {
+            let (focus, cursor) = if self.focus == Focus::Palette {
+                self.palette.origin.unwrap_or((Focus::Nav, 0))
+            } else {
+                (self.focus, self.cursor)
+            };
+            // A numbered command belongs to these results only. Normal search
+            // text stays in its workspace draft even if this view is retired.
+            PausedView::Results {
+                body: mem::take(&mut self.body),
+                selection: self
+                    .reader_request()
+                    .then(|| mem::take(&mut self.drafts[3])),
+                focus,
+                cursor,
+            }
+        } else {
+            return None;
+        };
+        Some(Paused {
+            view,
+            targets: mem::take(&mut self.reader_targets),
+            instance,
+            scroll: self.scroll,
+            width: self.body_area.width,
+        })
+    }
+
+    pub(super) fn resume_reader(&mut self, app: &App, paused: Paused) -> Result<()> {
+        let (lib, ws) = self.scoped(app)?;
+        if ws.instance_id != paused.instance {
+            return Err(crate::library::LibraryError::StaleWorkspace.into());
+        }
+        if self.page == 3 {
+            lib.check_reader_targets(&ws.id, &paused.targets)?;
+        }
+        let mut reader = match paused.view {
+            PausedView::Paper(reader) => *reader,
+            PausedView::Results {
+                body,
+                selection,
+                focus,
+                cursor,
+            } => {
+                self.scroll =
+                    view::paper_scroll(&body, paused.width, self.body_area.width, paused.scroll);
+                self.body = body;
+                self.reader_targets = paused.targets;
+                if let Some(command) = selection {
+                    self.drafts[3] = command;
+                }
+                self.focus(focus);
+                self.cursor = cursor;
+                return Ok(());
+            }
+        };
+        let page = lib.reader_page(&ws.id, &reader.target, PageAction::Read)?;
+        let (mut scroll, mut width) = (paused.scroll, paused.width);
+        if page.marks != reader.page.marks
+            && let Some((_, old_scroll, old_width)) = reader.menu.take()
+        {
+            (scroll, width) = (old_scroll, old_width);
+            self.notice = "书签已变更，请按 M 重新查看。".into();
+        }
+        reader.page = page;
+        self.body = reader.render(self.body_area.height);
+        self.scroll = view::paper_scroll(
+            self.body.split_once("\n\n").map_or("", |(_, text)| text),
+            width,
+            self.body_area.width,
+            scroll,
+        );
+        self.reader_targets = paused.targets;
+        self.reader = Some(reader);
+        Ok(())
+    }
+
     pub(super) fn search_reader(
         &mut self,
         app: &App,

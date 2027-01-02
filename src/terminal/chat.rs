@@ -308,9 +308,18 @@ impl Screen {
             self.notice = "已保留当前草稿。请清空后再调回问题。".into();
             return;
         }
+        if self.browsing_archives() || self.transcript.listing {
+            self.notice = "请先用 /history 返回当前对话，再调回问题。".into();
+            return;
+        }
+        let filter = self.transcript.filter.as_deref();
         if let Some(question) = self
             .chat()
-            .and_then(|c| c.recent.front())
+            .and_then(|c| {
+                c.recent
+                    .iter()
+                    .find(|turn| filter.is_none_or(|key| !key.is_empty() && turn.matches(key)))
+            })
             .map(|turn| turn.question.clone())
             .filter(|q| !q.is_empty())
         {
@@ -322,7 +331,10 @@ impl Screen {
 
     fn show_turns(&mut self, filter: Option<String>, expanded: bool) -> String {
         if filter.as_deref() == Some("") {
-            self.transcript = Transcript::default();
+            self.transcript = Transcript {
+                filter,
+                ..Transcript::default()
+            };
             return "输入 /find 关键词，在最近八轮问答中查找。".into();
         }
         let matches = self

@@ -15,6 +15,14 @@ use std::{
 };
 use tungstenite::{Message, WebSocket, client};
 
+// A navigation refresh and a form submission can use the same URL. Only the
+// response to the selected method and CDP request ID can satisfy this check.
+struct ExpectedDenial {
+    method: &'static str,
+    path: &'static str,
+    network_id: Option<String>,
+}
+
 pub(super) struct Page {
     chrome: Process,
     socket: WebSocket<TcpStream>,
@@ -24,6 +32,8 @@ pub(super) struct Page {
     finished: Vec<String>,
     expect_chat_error: bool,
     expect_provider_conflict: bool,
+    expect_access_denied: Option<ExpectedDenial>,
+    workspace_creates: usize,
     origin: String,
     cancel_reload: Option<bool>,
     held_request: Option<String>,
@@ -35,6 +45,29 @@ pub(super) struct Page {
 
 impl Page {
     pub(super) fn launch(exe: &Path, dir: &Path, downloads: &Path, origin: &str) -> Result<Self> {
+        Self::start(exe, dir, downloads, origin, None)
+    }
+
+    pub(super) fn launch_https(
+        exe: &Path,
+        dir: &Path,
+        downloads: &Path,
+        origin: &str,
+        spki: [u8; 32],
+    ) -> Result<Self> {
+        if !origin.starts_with("https://127.0.0.1:") {
+            return Err("Test certificate must be bound to loopback".into());
+        }
+        Self::start(exe, dir, downloads, origin, Some(spki))
+    }
+
+    fn start(
+        exe: &Path,
+        dir: &Path,
+        downloads: &Path,
+        origin: &str,
+        spki: Option<[u8; 32]>,
+    ) -> Result<Self> {
         let profile = dir.join("profile");
         fs::create_dir(&profile)?;
         let mut cmd = isolated(exe, dir);
@@ -53,6 +86,13 @@ impl Page {
             if let Some(value) = std::env::var_os(key) {
                 cmd.env(key, value);
             }
+        }
+        if let Some(hash) = spki {
+            // Trust just the fresh fixture key in this disposable profile.
+            cmd.arg(format!(
+                "--ignore-certificate-errors-spki-list={}",
+                STANDARD.encode(hash)
+            ));
         }
         cmd.args([
             "--headless=new",
@@ -101,6 +141,8 @@ impl Page {
             finished: Vec::new(),
             expect_chat_error: false,
             expect_provider_conflict: false,
+            expect_access_denied: None,
+            workspace_creates: 0,
             origin: origin.to_owned(),
             cancel_reload: None,
             held_request: None,
@@ -125,11 +167,67 @@ impl Page {
         for method in ["Page.enable", "Runtime.enable", "Network.enable"] {
             page.call(method, json!({}))?;
         }
-        let navigation = page.call("Page.navigate", json!({"url":format!("{origin}/")}))?;
+        page.navigate_local(&format!("{origin}/"))?;
+        Ok(page)
+    }
+
+    pub(super) fn navigate_local(&mut self, url: &str) -> Result<()> {
+        if !url.starts_with(&format!("{}/", self.origin)) {
+            return Err("Refusing a non-fixture navigation".into());
+        }
+        let navigation = self.call("Page.navigate", json!({"url":url}))?;
         if let Some(error) = navigation["errorText"].as_str() {
             return Err(format!("Cannot navigate to local test server: {error}").into());
         }
-        Ok(page)
+        Ok(())
+    }
+
+    pub(super) fn expect_access_denied(&mut self) {
+        self.expect_access_denied = Some(ExpectedDenial {
+            method: "GET",
+            path: "/api/v1/access",
+            network_id: None,
+        });
+    }
+
+    /// Drop authorization on a single fixture write. The real server must
+    /// reject it, and signing in again must not replay the form submission.
+    pub(super) fn expire_workspace_create(&mut self) -> Result<()> {
+        let path = "/api/v1/workspaces";
+        self.expect_access_denied = Some(ExpectedDenial {
+            method: "POST",
+            path,
+            network_id: None,
+        });
+        self.call(
+            "Fetch.enable",
+            json!({"patterns": [{
+                "urlPattern":format!("{}{path}", self.origin), "requestStage":"Request"
+            }]}),
+        )?;
+        self.click("#btn-save-workspace")?;
+        self.wait_for_intercept("Missing protected workspace creation")?;
+        let id = self
+            .held_request
+            .take()
+            .ok_or("Expected a paused workspace creation")?;
+        self.call(
+            "Fetch.continueRequest",
+            json!({"requestId":id, "headers":[
+                {"name":"X-SuperMedicine","value":"1"},
+                {"name":"Content-Type","value":"application/json"}
+            ]}),
+        )?;
+        self.call("Fetch.disable", json!({}))?;
+        self.text("#access-status", "不会自动重试")?;
+        self.check_workspace_creates(1)
+    }
+
+    pub(super) fn check_workspace_creates(&self, expected: usize) -> Result<()> {
+        if self.expect_access_denied.is_some() || self.workspace_creates != expected {
+            return Err("Unexpected authentication result or repeated workspace submission".into());
+        }
+        Ok(())
     }
 
     fn call(&mut self, method: &str, params: Value) -> Result<Value> {
@@ -194,10 +292,16 @@ impl Page {
                     self.held_upload = true;
                     return Ok(());
                 }
-                let request_stage = self.reject_preflight.as_ref().is_some_and(|url| {
-                    params["request"]["url"] == url.as_str()
-                        && params.get("responseStatusCode").is_none()
-                });
+                let request_stage = params.get("responseStatusCode").is_none()
+                    && (self
+                        .reject_preflight
+                        .as_ref()
+                        .is_some_and(|url| params["request"]["url"] == url.as_str())
+                        || self.expect_access_denied.as_ref().is_some_and(|expected| {
+                            params["request"]["method"] == expected.method
+                                && params["request"]["url"]
+                                    == format!("{}{}", self.origin, expected.path)
+                        }));
                 let notes = params["request"]["method"] == "GET"
                     && params["request"]["url"]
                         .as_str()
@@ -225,6 +329,15 @@ impl Page {
             "Inspector.targetCrashed" => return Err("Chrome test renderer crashed".into()),
             "Network.requestWillBeSent" => {
                 let url = params["request"]["url"].as_str().unwrap_or_default();
+                if let Some(expected) = &mut self.expect_access_denied
+                    && params["request"]["method"] == expected.method
+                    && url.strip_prefix(&self.origin) == Some(expected.path)
+                {
+                    if request.is_empty() || expected.network_id.is_some() {
+                        return Err("Expected exactly one protected request".into());
+                    }
+                    expected.network_id = Some(request.to_owned());
+                }
                 if url.contains("/chat-archives") {
                     if url.contains('?') {
                         return Err("Archive search leaked data into the URL".into());
@@ -252,6 +365,9 @@ impl Page {
                     }
                 }
                 let path = url.split('?').next().unwrap_or_default();
+                if path.ends_with("/api/v1/workspaces") && params["request"]["method"] == "POST" {
+                    self.workspace_creates += 1;
+                }
                 if path.contains("/tools/rust/") && path.ends_with("/run") {
                     self.native_runs += 1;
                 }
@@ -277,6 +393,19 @@ impl Page {
                 if let Some(path) = url.strip_prefix(&self.origin)
                     && path.starts_with("/api/")
                 {
+                    if self.expect_access_denied.as_ref().is_some_and(|expected| {
+                        expected.path == path && expected.network_id.as_deref() == Some(request)
+                    }) {
+                        self.expect_access_denied = None;
+                        if response["status"].as_f64() != Some(401.) {
+                            return Err(format!(
+                                "Expected HTTP 401 for {path}, received {}",
+                                response["status"]
+                            )
+                            .into());
+                        }
+                        return Ok(());
+                    }
                     if self.reject_preflight.as_deref() == Some(url) {
                         self.reject_preflight = None;
                         if response["status"].as_f64() != Some(422.) {

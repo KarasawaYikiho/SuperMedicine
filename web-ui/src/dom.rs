@@ -227,7 +227,11 @@ pub fn notify(message: &str) {
     toast(message, false);
 }
 pub fn warn(message: &str) {
-    toast(message, true);
+    // The access prompt already explains the failure. Do not leave a stale
+    // toast over the composer after a successful re-login.
+    if message != crate::access::LOCKED {
+        toast(message, true);
+    }
 }
 fn toast(message: &str, error: bool) {
     let doc = document();

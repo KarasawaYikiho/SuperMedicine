@@ -145,6 +145,7 @@ impl Screen {
 // Bound each redraw below the terminal's u16 scroll range even for an
 // imported archive consisting almost entirely of newlines.
 struct Detail {
+    id: String,
     text: String,
     pages: Vec<Range<usize>>,
     index: usize,
@@ -178,10 +179,12 @@ impl Detail {
             {
                 end = start + n + 1;
             }
+            end = crate::terminal::view::section_end(&text, start, end);
             pages.push(start..end);
             start = end;
         }
         Self {
+            id: archive.summary.id,
             text,
             pages,
             index: 0,
@@ -244,7 +247,12 @@ impl Browser {
             return Ok(());
         }
         let (offset, step, total) = match &self.detail {
-            Some(doc) => (doc.index, 1, doc.pages.len()),
+            Some(doc) => {
+                // A web client may have deleted the immutable archive since
+                // this page was drawn. Never turn to another cached page then.
+                lib.chat_archive(ws, &doc.id)?;
+                (doc.index, 1, doc.pages.len())
+            }
             None => (self.page.offset, self.page.limit, self.page.total),
         };
         let next = if command == "/next" {
@@ -310,8 +318,16 @@ impl Screen {
             .archives
             .as_mut()
             .ok_or(Error::Invalid("请先用 /archives [关键词] 查看存档列表。"))?;
-        if command != "/archives" {
-            browser.navigate(&library, &ws.id, command, args)?;
+        if command != "/archives"
+            && let Err(error) = browser.navigate(&library, &ws.id, command, args)
+        {
+            if matches!(error.code(), "chat_archive_not_found" | "library_integrity") {
+                browser.detail = None;
+                browser.page.items.clear();
+                self.body = "存档已失效。输入 /back 刷新列表，或按 Esc 返回当前对话。".into();
+                self.scroll = 0;
+            }
+            return Err(error);
         }
         self.body = browser.render();
         self.drafts[4].clear();

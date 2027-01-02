@@ -142,6 +142,13 @@ fn read_only_view_cannot_send_a_question_or_modify_the_underlying_live_chat() {
     let id = insert_archive(&app, &lib, "跨端记录", "仅存档中可见");
     command(&mut s, &app, &rt, "/archives");
     command(&mut s, &app, &rt, "/archive 1");
+    s.event(
+        Event::Key(KeyEvent::new(Key::Char('r'), Mod::CONTROL)),
+        &app,
+        &rt,
+    )
+    .unwrap();
+    assert!(s.text().is_empty() && s.browsing_archives());
     for cmd in [
         "/compact",
         "/clear",
@@ -175,6 +182,53 @@ fn read_only_view_cannot_send_a_question_or_modify_the_underlying_live_chat() {
     assert_eq!(s.drafts[4], "这是草稿");
     assert_eq!(s.context().unwrap().cursor, "never-cursor-1");
     assert_eq!(lib.chat_archives("one", "", 0).unwrap().items[0].id, id);
+}
+
+#[test]
+fn deleted_archive_is_retired_before_paging_without_opening_its_replacement() {
+    let (_root, app, rt, mut s, lib) = setup();
+    seed(&mut s, 1, "正在进行的对话");
+    let answer = format!("原先的第一页{}原先的末页", "文字\n".repeat(5000));
+    let id = insert_archive(&app, &lib, "测试记录", &answer);
+    command(&mut s, &app, &rt, "/archives");
+    command(&mut s, &app, &rt, "/archive 1");
+    assert!(s.body.contains("原先的第一页") && !s.body.contains("原先的末页"));
+    lib.delete_chat_archive("one", &id, &id).unwrap();
+    insert_archive(&app, &lib, "新记录", "新记录的内容");
+    s.insert("/next");
+    let err = s.submit(&app, &rt).unwrap_err();
+    assert_eq!(err.code(), "chat_archive_not_found");
+    s.failure(err);
+    assert!(s.browsing_archives() && s.text() == "/next");
+    assert!(
+        !s.body.contains("原先的") && !s.body.contains("新记录") && !s.body.contains("正在进行")
+    );
+    s.drafts[4].clear();
+    s.cursor = 0;
+    s.insert("/archive 1");
+    assert!(s.submit(&app, &rt).is_err() && !s.body.contains("新记录"));
+    s.drafts[4].clear();
+    s.cursor = 0;
+    command(&mut s, &app, &rt, "/back");
+    assert!(s.body.contains("新记录") && !s.body.contains("测试记录"));
+}
+
+#[test]
+fn archive_pagination_never_splits_a_combined_glyph() {
+    let (_root, app, _rt, _s, lib) = setup();
+    let id = insert_archive(&app, &lib, "长文", "marker");
+    let mut archive = lib.chat_archive("one", &id).unwrap();
+    let start = Detail::new(lib.chat_archive("one", &id).unwrap())
+        .text
+        .find("marker")
+        .unwrap();
+    let first = "a".repeat(32 * 1024 - start - 4);
+    archive.turns[0].answer = format!("{first}👩‍🔬后续内容");
+    let mut detail = Detail::new(archive);
+    assert_eq!(detail.pages.len(), 2);
+    let head = detail.render();
+    detail.index = 1;
+    assert!(head.contains("👩‍🔬") || detail.render().contains("👩‍🔬"));
 }
 
 #[test]

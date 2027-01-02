@@ -1,6 +1,15 @@
-# 本机 HTTP API
+# 工作台 HTTP API
 
-运行 `supermedicine web --port 0`，从终端读取 `http://127.0.0.1:<port>`。下表路径以 `/api/v1` 为前缀。请求来自同一台计算机，所有 API 请求均带 `X-SuperMedicine: 1`。浏览器需要同源，Host 必须与监听地址一致。
+运行 `supermedicine web --port 0`，从终端读取 `http://127.0.0.1:<port>`。下表路径以 `/api/v1` 为前缀。所有 API 请求均带 `X-SuperMedicine: 1`。浏览器需要同源，Host 必须与监听地址一致。
+
+<a id="authentication"></a>
+## 认证
+
+[启用 HTTPS](../guides/INSTALL.md#https) 后，每个 API 请求再提供一个 `Authorization: Bearer <token>` 请求头。密钥使用 32 至 512 个 ASCII 字符，可用字母、数字和 `-._~+/`，末尾可带 `=` 填充。填充计入长度上限，前面至少需要 32 个字符。
+
+用 `GET /access` 验证连接。通过后返回 `{"authenticated":true}`。401 表示需要重新登录，403 表示来源、请求头或操作授权未通过。先核对提交结果再重试写入。访问密钥不替代工作区实例和资源修订号。
+
+受保护服务开放研究与分析接口。本机管理接口 `/settings`、`/llm`、`/permissions`、`/multi-agent`、`/logs`、`/diagnose` 和 `/shutdown` 在此模式下返回 404。通过 `GET /status` 的 `model` 字段核对当前模型及修订号。
 
 ## 第一次请求
 

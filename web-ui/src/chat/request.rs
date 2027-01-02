@@ -73,6 +73,10 @@ impl Operation {
         if !self.current() {
             return Ok(None);
         }
+        if crate::access::required() && (model["key_locked"] == true || model["configured"] != true)
+        {
+            return Err("模型暂不可用，请在服务器上检查模型设置。".into());
+        }
         if model["key_locked"] == true {
             return Err("当前密钥不可用，请在模型设置中重新输入或清除。".into());
         }

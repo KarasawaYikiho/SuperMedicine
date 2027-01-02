@@ -1,6 +1,6 @@
 # 安装、迁移和卸载
 
-SuperMedicine **Beta0.6.13**.
+SuperMedicine **Beta0.6.14**.
 
 [操作指南](WEB.md) · [First workspace](getting-started.md) · [排查启动问题](#troubleshooting)
 
@@ -32,6 +32,21 @@ Expand-Archive -LiteralPath $zip -DestinationPath .\SuperMedicineDownload
 ```
 
 浏览器打开 <http://127.0.0.1:8000>，按 Ctrl+C 停止服务。要使用终端界面，运行 `.\SuperMedicine.exe tui`。
+
+<a id="https"></a>
+## 从其他设备访问
+
+在可信网络内，先选定服务所在计算机的 IP 和数据目录。持有访问密钥的人可以读写、导出或删除该目录内的所有工作区，并调用已配置的模型。需要隔离资料时，为不同使用者分别指定 `--data-dir`、端口和密钥。
+
+1. 准备客户端信任的 PEM 证书链，首张证书的 IP SAN 应包含监听地址。另存与它匹配的未加密 PEM 私钥。
+2. 用密码管理器生成随机访问密钥，例如 64 个随机十六进制字符，单行保存为 UTF-8 无 BOM 文件。密钥和私钥放在仅服务账户可读的本机目录，使用普通文件。
+3. 将下面的示例地址、目录和文件名换成实际值。按需在防火墙中限制可连接的设备。
+
+```powershell
+.\SuperMedicine.exe --data-dir D:\Research\Shared web --host 192.0.2.10 --port 8443 --auth-token-file D:\Keys\access.txt --tls-cert D:\Keys\chain.pem --tls-key D:\Keys\server.key
+```
+
+在另一台设备打开终端显示的 HTTPS 地址，核对证书后[登录工作台](WEB.md#login)。无法连接时，检查地址、证书和防火墙。服务只绑定单个具体 IP。要轮换访问密钥，按 Ctrl+C 停止服务，替换文件后重新启动。
 
 ## 备份与更新
 

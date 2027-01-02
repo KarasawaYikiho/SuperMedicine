@@ -1,4 +1,5 @@
 //! SuperMedicine's local, shared Web and Desktop renderer.
+mod access;
 mod activity;
 mod api;
 mod appearance;
@@ -69,6 +70,13 @@ fn refresh_page(page: &str) {
 
 #[wasm_bindgen(start)]
 pub fn start() -> Result<(), JsValue> {
+    if access::required() {
+        return access::mount();
+    }
+    mount_app()
+}
+
+fn mount_app() -> Result<(), JsValue> {
     appearance::mount()?;
     statistics::mount()?;
     if document().get_element_by_id("main").is_none() {
@@ -76,7 +84,9 @@ pub fn start() -> Result<(), JsValue> {
     }
     records::mount()?;
     nav::mount()?;
-    system::mount()?;
+    if !access::required() {
+        system::mount()?;
+    }
     papers::mount()?;
     reader::mount()?;
     chat::mount()?;

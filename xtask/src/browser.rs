@@ -1,5 +1,6 @@
 //! Run a compiled workbench against disposable storage, a loopback model and
 //! a private headless Chrome profile. No Python, WebDriver or model key needed.
+mod auth;
 mod cdp;
 mod conversations;
 mod diagnostics;
@@ -177,15 +178,19 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
             .any(|flag| pairs.iter().filter(|pair| pair[0] == *flag).count() > 1)
         || pairs.iter().any(|a| match a[0].as_str() {
             "--bin" | "--chrome" => a[1].is_empty(),
-            "--scenario" => a[1] != "diagnostics",
+            "--scenario" => !matches!(a[1].as_str(), "diagnostics" | "access"),
             _ => true,
         })
     {
         return Err(
-            "Expected browser [--bin PATH] [--chrome PATH] [--scenario diagnostics]".into(),
+            "Expected browser [--bin PATH] [--chrome PATH] [--scenario diagnostics|access]".into(),
         );
     }
-    let diagnostics_only = pairs.iter().any(|p| p[0] == "--scenario");
+    let scenario = pairs
+        .iter()
+        .find(|p| p[0] == "--scenario")
+        .map(|p| p[1].as_str());
+    let diagnostics_only = scenario == Some("diagnostics");
     let app = executable(
         root,
         args,
@@ -205,6 +210,9 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
     let dir = folder.path();
     let downloads = dir.join("downloads");
     fs::create_dir(&downloads)?;
+    if scenario == Some("access") {
+        return auth::run(&app, &chrome, dir, &downloads);
+    }
     let model = fixture::Model::start()?;
     let mut server = isolated(&app, dir);
     server

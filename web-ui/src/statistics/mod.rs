@@ -1,5 +1,5 @@
 //! Standalone and embedded statistics use one compiled template and the same
-//! local-only, explicitly submitted workflow. The dialog survives Escape.
+//! explicitly submitted workflow. The dialog survives Escape.
 mod data;
 mod figures;
 mod input;
@@ -107,6 +107,11 @@ fn embed(doc: &Document) -> Result<(Element, HtmlDialogElement), JsValue> {
         .query_selector("body > .stats-bar")?
         .ok_or("统计页面加载失败。")?;
     let back = bar.query_selector("a")?.ok_or("统计页面加载失败。")?;
+    if crate::access::required()
+        && let Some(label) = bar.query_selector("span")?
+    {
+        label.set_text_content(Some("服务端计算"));
+    }
     let dialog = doc
         .create_element("dialog")?
         .dyn_into::<HtmlDialogElement>()?;
@@ -148,6 +153,11 @@ pub fn mount() -> Result<(), JsValue> {
         })?;
         (root, Some(dialog))
     };
+    if crate::access::required()
+        && let Some(help) = root.query_selector(".lede")?
+    {
+        help.set_text_content(Some("点击“开始计算”会将分析数据发送至服务器。请确认数据可以上传，并核对分析条件。结果需手动导出。"));
+    }
     let view = Rc::new(View {
         root,
         dialog,
@@ -339,7 +349,7 @@ impl View {
         if body.to_string().len() > 2 * 1024 * 1024 {
             return Err("计算请求超过 2 MB，请减少数据行数或所选列数。".into());
         }
-        self.text("result-status", "正在本机处理…");
+        self.text("result-status", "正在计算…");
         self.text("output", "");
         let token = self.revision.get();
         let view = Rc::clone(self);

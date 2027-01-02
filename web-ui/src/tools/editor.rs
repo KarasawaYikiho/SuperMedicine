@@ -221,11 +221,11 @@ async fn preflight_report(name: &str, result: &Value) {
     let dialog = Dialog::new(&format!("{name} · 预检通过"));
     dialog.line(
         "执行状态",
-        "已检查参数，未启动脚本。脚本和依赖需要在本机另行授权检查。",
+        "已检查参数，未启动脚本。脚本和依赖检查需要在服务端命令行授权。",
     );
     let status = match field(result, "dependency_status") {
         "none_declared" => "工具未声明依赖",
-        "missing_runtime" => "未找到本机解释器",
+        "missing_runtime" => "未找到解释器",
         _ => "尚未检查依赖是否可用",
     };
     dialog.line("依赖状态", status);
@@ -238,7 +238,7 @@ async fn preflight_report(name: &str, result: &Value) {
     dialog.line("缺少的运行环境", field(result, "missing_runtime"));
     dialog.line("清单声明的依赖", &strings(result, "dependencies"));
     dialog.line("传入参数", &strings(result, "arguments"));
-    dialog.line("本机执行须知", field(result, "warning"));
+    dialog.line("执行须知", field(result, "warning"));
     dialog.show("", false).await;
 }
 
