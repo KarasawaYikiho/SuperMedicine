@@ -29,11 +29,11 @@ pub fn handle_click(event: &Event) -> Result<bool, JsValue> {
             pre.set_attribute("data-wrap", state)?;
             button.set_attribute("aria-pressed", state)?;
         }
-        Some(kind @ ("copy-code" | "copy-url")) => {
-            let (container, selector) = if kind == "copy-code" {
-                (".chat-code", "pre > code")
-            } else {
-                (".chat-link", "bdi")
+        Some(kind @ ("copy-code" | "copy-url" | "copy-math")) => {
+            let (container, selector) = match kind {
+                "copy-code" => (".chat-code", "pre > code"),
+                "copy-math" => (".chat-math", ".chat-math-source"),
+                _ => (".chat-link", "bdi"),
             };
             let Some(value) = descendant(&button, container, selector)? else {
                 return Ok(false);

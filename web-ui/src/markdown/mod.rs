@@ -2,6 +2,7 @@
 //! Pass only reviewed public text. The application delegates clicks to
 //! [handle_click] and retains ownership of the original Markdown for export.
 mod actions;
+mod math;
 mod parse;
 mod resources;
 mod sections;
@@ -45,6 +46,9 @@ fn action(doc: &Document, parent: &Node, kind: &str, label: &str) -> Result<()> 
             ("data-sm-md-action", kind),
         ],
     )?;
+    if kind == "copy-math" {
+        button.set_attribute("title", "复制公式原文")?;
+    }
     if kind == "wrap" {
         button.set_attribute("aria-pressed", "false")?;
     } else {
@@ -130,7 +134,7 @@ fn body(
 ) -> Result<()> {
     let mut stack = vec![parent.clone()];
     let mut table = false;
-    parse::walk(source, |op| {
+    let complete = parse::walk(source, |op| {
         if *budget == 0 || stack.len() > 128 {
             *budget = 0;
             return Err(JsValue::UNDEFINED);
@@ -163,6 +167,7 @@ fn body(
                     text(doc, target, value)?;
                 }
             }
+            Op::Math(formula) => math::render(doc, target, formula, budget)?,
             Op::Code(value) => child(doc, target, "code", &[])?.set_text_content(Some(value)),
             Op::Block(language, code) => code_block(doc, target, language, code)?,
             Op::Link(label, url) => web_link(doc, target, label, url)?,
@@ -212,7 +217,12 @@ fn body(
             }
         }
         Ok(())
-    })
+    })?;
+    if !complete {
+        *budget = 0;
+        return Err(JsValue::UNDEFINED);
+    }
+    Ok(())
 }
 
 pub fn render(target: &Element, text: &str, animate: bool) -> std::result::Result<(), JsValue> {

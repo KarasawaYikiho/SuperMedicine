@@ -173,6 +173,15 @@ pub(super) fn check(page: &mut Page, model: &Model) -> Result<()> {
     page.until("#chat-editing", "e.hidden")?;
     page.text("#chat-context .context-count", "0 / 1024")?;
     page.click("#send-btn")?;
+    page.text(
+        "#messages .pending .chat-process summary",
+        "正在接收模型响应",
+    )?;
+    page.until(
+        "#messages",
+        "!/private-fixture|原生服务/.test(e.textContent) && e.querySelector('.pending .chat-prose')?.childNodes.length === 0",
+    )?;
+    model.finish_native_answer()?;
     page.count("#messages .chat-tools", 1)?;
     page.check_stream(8, false, None)?;
     page.text("#messages", "原生服务")?;

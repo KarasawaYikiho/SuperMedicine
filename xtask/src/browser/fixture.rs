@@ -8,6 +8,7 @@ use std::{
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
+        mpsc,
     },
     thread,
     time::{Duration, Instant},
@@ -30,6 +31,7 @@ pub(super) struct Model {
     port: u16,
     state: Arc<Mutex<Calls>>,
     stop: Arc<AtomicBool>,
+    resume: mpsc::Sender<()>,
     worker: Option<thread::JoinHandle<()>>,
 }
 impl Model {
@@ -39,11 +41,12 @@ impl Model {
         listener.set_nonblocking(true)?;
         let state = Arc::new(Mutex::new(Calls::default()));
         let stop = Arc::new(AtomicBool::new(false));
+        let (resume, gate) = mpsc::channel();
         let (calls, done) = (Arc::clone(&state), Arc::clone(&stop));
         let worker = thread::spawn(move || {
             while !done.load(Ordering::Relaxed) {
                 let result = match listener.accept() {
-                    Ok((stream, _)) => reply(stream, &calls),
+                    Ok((stream, _)) => reply(stream, &calls, &gate),
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                         thread::sleep(POLL);
                         continue;
@@ -60,6 +63,7 @@ impl Model {
             port,
             state,
             stop,
+            resume,
             worker: Some(worker),
         })
     }
@@ -68,6 +72,11 @@ impl Model {
     }
     pub(super) fn ollama(&self) -> String {
         format!("http://{LOCAL}:{}{OLLAMA}", self.port)
+    }
+    pub(super) fn finish_native_answer(&self) -> Result<()> {
+        self.resume
+            .send(())
+            .map_err(|_| "Native model exited early".into())
     }
     pub(super) fn inventories(&self, expected: usize) -> Result<()> {
         let observed = self
@@ -109,6 +118,7 @@ impl Model {
 impl Drop for Model {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        let _ = self.resume.send(());
         if let Some(handle) = self.worker.take() {
             let _ = handle.join();
         }
@@ -180,7 +190,7 @@ fn read_request(stream: &mut TcpStream) -> Result<Request> {
     })
 }
 
-fn reply(mut stream: TcpStream, state: &Mutex<Calls>) -> Result<()> {
+fn reply(mut stream: TcpStream, state: &Mutex<Calls>, gate: &mpsc::Receiver<()>) -> Result<()> {
     // Windows can inherit the listener's nonblocking mode. Read a complete
     // request with timeouts even when the client's body arrives later.
     stream.set_nonblocking(false)?;
@@ -199,7 +209,7 @@ fn reply(mut stream: TcpStream, state: &Mutex<Calls>) -> Result<()> {
         ]}))?;
         return respond(&mut stream, "application/json", &data);
     };
-    if native != (request["model"] == "sample:local") || (native && request["stream"] != false) {
+    if native != (request["model"] == "sample:local") || (native && request["stream"] != true) {
         return Err("Model format did not match its configured endpoint".into());
     }
     let messages = &request["messages"];
@@ -225,6 +235,14 @@ fn reply(mut stream: TcpStream, state: &Mutex<Calls>) -> Result<()> {
             "## 核对日期\n\n五月 [1]\n\n{}",
             "报告日期复核。".repeat(180)
         )
+    } else if index == 3 {
+        concat!(
+            "## 分析过程\n资料提到五月 [1]。\n## 结论\n已找到日期 [1]。\n\n",
+            "示例 $x^2$，另有一式\n\n$$\\frac{a}{b}$$\n\n",
+            "保留原文 $\\unknown{x}$ 和行内代码 `$x^3$`。\n",
+            "## 局限性\n时间精度仅到月份。"
+        )
+        .into()
     } else {
         "## 分析过程\n资料提到五月 [1]。\n## 结论\n已找到日期 [1]。\n## 局限性\n时间精度仅到月份。"
             .into()
@@ -249,16 +267,34 @@ fn reply(mut stream: TcpStream, state: &Mutex<Calls>) -> Result<()> {
             )?,
         )
     };
+    if native {
+        // Hold the HTTP body open until the browser has seen progress but
+        // neither the draft answer nor private reasoning from the first line.
+        let end = data
+            .iter()
+            .position(|&byte| byte == b'\n')
+            .ok_or("Missing first native frame")?
+            + 1;
+        response_headers(&mut stream, mime, data.len())?;
+        stream.write_all(&data[..end])?;
+        gate.recv_timeout(super::WAIT)?;
+        stream.write_all(&data[end..])?;
+        return Ok(());
+    }
     respond(&mut stream, mime, &data)
 }
 
 fn respond(stream: &mut TcpStream, mime: &str, data: &[u8]) -> Result<()> {
+    response_headers(stream, mime, data.len())?;
+    stream.write_all(data)?;
+    Ok(())
+}
+
+fn response_headers(stream: &mut TcpStream, mime: &str, len: usize) -> Result<()> {
     write!(
         stream,
-        "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        data.len()
+        "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n"
     )?;
-    stream.write_all(data)?;
     Ok(())
 }
 

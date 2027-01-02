@@ -124,7 +124,31 @@
 .chat-table [data-align="center"] { text-align: center; }
 .chat-table tbody tr:last-child td { border-bottom: 0; }
 .chat-table tbody tr:hover { background: var(--tint); }
-.chat-literal { white-space: pre-wrap; overflow-wrap: anywhere; }
+.chat-literal, .chat-math-source { white-space: pre-wrap; overflow-wrap: anywhere; }
+.chat-math { display: inline-flex; align-items: center; gap: .3em; min-width: 0; max-width: 100%; vertical-align: middle; }
+.chat-math-block { display: flex; margin-block: .65em; }
+.chat-math-view { display: none; min-width: 0; overflow: auto; overscroll-behavior-x: contain; padding-block: .15em; }
+.chat-math-block .chat-math-view { flex: 1; }
+.chat-math-view math { width: max-content; }
+.chat-math-block math { margin-inline: auto; }
+.chat-math-view:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.chat-math-view .math-right { text-align: right; justify-items: end; padding-right: 0; }
+.chat-math-view .math-left { text-align: left; justify-items: start; padding-left: 0; }
+.chat-math-view :is(.math-case,.math-condition) { text-align: left; justify-items: start; padding-right: 0; }
+.chat-math-view .math-condition { padding-left: 1em; }
+.chat-math button { flex: none; white-space: nowrap; background: var(--soft); padding: 2px 5px; }
+.chat-math:not(.chat-math-block) button:not([data-sm-copying]) {
+    display: inline-grid; place-items: center; width: 22px; height: 24px; font-size: 0; padding: 0; background: transparent;
+}
+.chat-math:not(.chat-math-block) button:not([data-sm-copying])::before {
+    content: ""; width: 8px; height: 10px; border: 1px solid; border-radius: 2px;
+    box-shadow: 2px -2px 0 -1px var(--surface), 2px -2px currentColor;
+}
+@supports (math-style: normal) {
+    .chat-math-view { display: block; }
+    .chat-math-source { display: none; }
+}
+@media print { .chat-math button { display: none; } }
 .chat-prose .chat-task { color: var(--accent); }
 .chat-prose hr { border: 0; border-top: 1px solid var(--border); }
 .chat-prose :is(ol,ul) :is(ol,ul) { margin-block: .32em; }

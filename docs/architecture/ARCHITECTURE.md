@@ -20,7 +20,9 @@ The application resolves the current workspace and model, retrieves local eviden
 
 The browser and the service compile the same Rust parser from `shared/endpoint.rs`. Each checks the normalized target against its own URL implementation. Provider edits keep the revision originally opened by the user. Updates, selection and deletion check that revision in the same transaction as the write. A damaged route can be replaced without displaying it or reusing a credential.
 
-The gateway reader accepts complete JSON and validated sequences of SSE or NDJSON events. Native Ollama uses the loopback `/api/chat` route. A model reply must pass completion and citation checks before a client receives answer text.
+The gateway reader accepts complete JSON and validated sequences of SSE or NDJSON events. Interactive clients request native Ollama streaming over loopback. The first response chunk updates progress. Completion and citation checks still precede all answer text. The HTTP client never retries a model POST automatically.
+
+The Markdown renderer converts bounded LaTeX expressions into MathML in the browser. It validates element names, attributes and nesting before constructing the nodes. Unsupported expressions, original code and exported Markdown retain their source text.
 
 Native analytics consume structured values. The same implementations serve CLI, Web and desktop requests. A registered tool has a fixed identifier and a typed input contract. External tools are reviewed and imported as manifest and script snapshots. Execution is a separate local CLI decision tied to a specific invocation.
 

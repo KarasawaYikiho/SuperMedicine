@@ -344,12 +344,17 @@ impl Page {
             .collect::<std::result::Result<Vec<_>, _>>()?;
         let phases = frames
             .iter()
-            .filter(|f| f["type"] == "phase")
+            .take_while(|f| f["type"] == "phase")
             .filter_map(|f| f["phase"].as_str())
-            .collect::<BTreeSet<_>>();
-        let delta = frames
-            .iter()
-            .any(|f| f["type"] == "delta" && f["text"].as_str().is_some_and(|s| !s.is_empty()));
+            .collect::<Vec<_>>();
+        let mut expected = vec!["retrieving", "generating", "receiving", "reviewing"];
+        if compact {
+            expected.push("compacting");
+        }
+        let delta = frames.len() > phases.len() + 1
+            && frames[phases.len()..frames.len() - 1]
+                .iter()
+                .all(|f| f["type"] == "delta" && f["text"].as_str().is_some_and(|s| !s.is_empty()));
         let done = frames.iter().filter(|f| f["type"] == "done").count() == 1
             && frames
                 .last()
@@ -357,9 +362,11 @@ impl Page {
         if !text.ends_with('\n')
             || !done
             || !delta
-            || !phases.contains("generating")
-            || !phases.contains("reviewing")
-            || phases.contains("compacting") != compact
+            || phases != expected
+            || frames
+                .iter()
+                .take(phases.len())
+                .any(|frame| frame.as_object().is_none_or(|obj| obj.len() != 2))
         {
             return Err(format!("Incomplete chat stream {expected_count}: phases={phases:?}, delta={delta}, done={done}").into());
         }

@@ -4736,6 +4736,33 @@
       }
     },
     {
+      "feature_id": "conversation:receiving",
+      "category": "conversation",
+      "entrypoint": "Web / Desktop / Terminal > 对话 > 处理步骤",
+      "expected_result": "Report the first upstream response chunk before the evidence check. Wait for a complete, reviewed answer to display any text. No automatic retry on a failed model request.",
+      "rust": {
+        "status": "implemented",
+        "evidence": [
+          "models",
+          "stream",
+          "browser"
+        ]
+      }
+    },
+    {
+      "feature_id": "conversation:math",
+      "category": "conversation",
+      "entrypoint": "Web / Desktop > 证据问答或论文阅读器 > 复制公式",
+      "expected_result": "Render inline and display LaTeX using local MathML. Keep unsupported expressions readable and retain the original delimiters for copy and Markdown export.",
+      "rust": {
+        "status": "implemented",
+        "evidence": [
+          "renderer",
+          "browser"
+        ]
+      }
+    },
+    {
       "feature_id": "llm:profile-repair",
       "category": "llm",
       "entrypoint": "Web / Desktop > 设置 > 模型服务 > 重新配置 | Terminal > edit",
@@ -4954,7 +4981,7 @@
           "src/terminal/chat.rs",
           "src/research/model/stream.rs"
         ],
-        "verify": "Check complete JSON, SSE and NDJSON gateway bodies, truncated terminal events and split Unicode. Expose only public phases, reviewed text and one terminal response to clients."
+        "verify": "Pause a response after the first chunk. Check the receiving phase and absence of answer text. Resume or cancel, and check JSON, SSE and NDJSON completion, cumulative usage, split Unicode and truncated terminal events."
       },
       "tools": {
         "files": [
@@ -5133,10 +5160,12 @@
           "web-ui/src/markdown/mod.rs",
           "web-ui/src/markdown/resources.rs",
           "web-ui/src/markdown/parse.rs",
+          "web-ui/src/markdown/math.rs",
+          "web-ui/src/markdown/math/spans.rs",
           "web-ui/src/chat/render.rs",
           "web-ui/src/nav.rs"
         ],
-        "verify": "Render split image data and Markdown as inert content. Check that sensitive or remote links are not loaded automatically."
+        "verify": "Render local math, split image data and Markdown as inert content. Check fallback text, code blocks and exported notation. Check that sensitive or remote links are not loaded automatically."
       },
       "tool_results": {
         "files": [

@@ -62,6 +62,7 @@ impl Activity {
                 Phase::Retrieving => "检索文献",
                 Phase::Reviewing => "复核证据",
                 Phase::Generating => "生成回答",
+                Phase::Receiving => "接收模型响应",
                 Phase::Compacting => "压缩上下文",
             };
             if self.steps.last() != Some(&label) {
@@ -513,10 +514,19 @@ mod tests {
         assert_eq!(activity.label(Duration::ZERO), activity.label(tick));
         activity.animate = true;
         assert_ne!(activity.label(Duration::ZERO), activity.label(tick));
+        sender.try_send(Phase::Receiving).unwrap();
+        activity.animate = false;
+        assert_eq!(activity.status(), "正在接收模型响应…  Esc 取消");
         sender.try_send(Phase::Compacting).unwrap();
         assert_eq!(
             activity.finish(),
-            ["检索文献", "复核证据", "生成回答", "压缩上下文"]
+            [
+                "检索文献",
+                "复核证据",
+                "生成回答",
+                "接收模型响应",
+                "压缩上下文"
+            ]
         );
     }
 

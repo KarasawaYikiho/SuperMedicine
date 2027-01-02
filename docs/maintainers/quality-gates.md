@@ -20,7 +20,9 @@ cargo deny --workspace --all-features --locked check advisories sources
 
 完成七个工具的环境准备后，加上 `SM_TEST_PLOTS=1` 验证热图、UMAP 图片和坐标。使用不含绘图依赖的独立解释器时，设置 `SM_TEST_PLOTS=missing` 检查缺包提示。两种环境分开运行。
 
-Windows x64 可直接运行 `cargo run --locked -p supermedicine-xtask -- plot-check`。先将工作流指定的 Python 和 R 放入 PATH。此命令联网下载固定版本的 Python 二进制包与指定日期的 R 仓库快照，在独立临时目录中依次检查缺包、正常绘图和依赖损坏。全程使用解释器副本或独立虚拟环境。
+Windows x64 可直接运行 `cargo run --locked -p supermedicine-xtask -- plot-check`。先将工作流指定的 Python 和 R 放入 PATH。此命令并行准备 Python 虚拟环境与 R 副本，检查缺包提示后并行下载固定版本的 Python 二进制包和指定日期的 R 仓库快照。两侧使用独立的缓存和临时目录。依赖检查全部通过后依次验证正常绘图和依赖损坏。
+
+CI 的各平台测试在任务临时目录设置 `SM_WASM_BUILD_DIR`。同一源码路径、同一版本的不同原生配置会复用浏览器目标目录，每次仍通过 Cargo 核验锁文件和源文件变化。生成的绑定写入各配置自己的 `OUT_DIR`。默认本地构建保持完全隔离。
 
 ## 无头浏览器
 
@@ -32,6 +34,8 @@ cargo run --locked -p supermedicine-xtask -- browser
 自定义目标目录时，传入 `--bin` 和可执行文件路径。可用 `--chrome` 指定浏览器。回归使用独立浏览器配置、临时工作区和回环模型，检查真实表单、流式响应、文件下载、快捷键与退出。浏览器和 CLI 共同访问临时库，验证旧配置提交不会覆盖并发修改。对话用例覆盖论文选文、独立草稿、切换模型后的失效恢复，以及 OpenAI 兼容和原生 Ollama 两条路径。
 
 模型列表测试使用临时端口和带路径前缀的模拟服务。检查实际请求次数、凭据隔离、模型过滤和确认保存。默认地址测试只核对生成的请求，避免访问开发机正在运行的 Ollama。
+
+流式回归暂停模拟服务的首个数据块，确认界面先显示接收进度，复核后才显示正文。检查数学公式的实际 MathML 节点、无法解析时的原文、行内代码及 Markdown 导出。
 
 ## 更新依赖
 

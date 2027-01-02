@@ -1,5 +1,5 @@
 //! Emit a short allow-list of DOM operations, never an HTML serialization.
-use super::{resources, tables};
+use super::{math, resources, tables};
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use std::ops::Range;
 
@@ -7,6 +7,7 @@ pub(super) enum Op<'a> {
     Open(&'static str, &'a [(&'static str, &'a str)]),
     Close,
     Text(&'a str),
+    Math(math::Formula<'a>),
     Code(&'a str),
     Block(&'a str, &'a str),
     Link(&'a str, &'a str),
@@ -90,9 +91,16 @@ pub fn plain_text(source: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ")
 }
-pub(super) fn walk<E>(input: &str, mut emit: impl FnMut(Op<'_>) -> Result<(), E>) -> Result<(), E> {
+/// False means a protected expression moved outside a text event (for
+/// example, after GFM reinterpreted a row). Discard the detached fragment.
+pub(super) fn walk<E>(
+    input: &str,
+    mut emit: impl FnMut(Op<'_>) -> Result<(), E>,
+) -> Result<bool, E> {
     use Op::*;
-    let source = tables::prepare(input);
+    let prepared = math::spans::Spans::new(input);
+    let source = tables::prepare(&prepared.source);
+    let mut formulas = prepared.indexed(&source).peekable();
     let options =
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     let mut events = Parser::new_ext(&source, options).into_offset_iter();
@@ -188,7 +196,7 @@ pub(super) fn walk<E>(input: &str, mut emit: impl FnMut(Op<'_>) -> Result<(), E>
                 emit(Close)?;
             }
             Event::End(_) => emit(Close)?,
-            Event::Text(s) => emit(Text(&s))?,
+            Event::Text(s) => math::spans::split(&source, range, &s, &mut formulas, &mut emit)?,
             Event::Code(s) => emit(Code(&s))?,
             Event::SoftBreak | Event::HardBreak => emit(Break)?,
             Event::Rule => emit(Rule)?,
@@ -203,5 +211,5 @@ pub(super) fn walk<E>(input: &str, mut emit: impl FnMut(Op<'_>) -> Result<(), E>
             _ => emit(Text(&source[range]))?,
         }
     }
-    Ok(())
+    Ok(formulas.next().is_none())
 }

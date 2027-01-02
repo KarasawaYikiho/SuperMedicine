@@ -6,9 +6,7 @@ use regex::Regex;
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
     path::Path,
-    process::Command,
     sync::LazyLock,
 };
 
@@ -21,75 +19,6 @@ const ANCHORS: &[&str] = &[
     "documentation",
     "license",
 ];
-
-pub(super) fn files(root: &Path) -> Result<Paths> {
-    if root.join(".git").exists() {
-        let mut cmd = Command::new("git");
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x08000000);
-        }
-        let out = cmd
-            .current_dir(root)
-            .args([
-                "ls-files",
-                "--cached",
-                "--others",
-                "--exclude-standard",
-                "-z",
-            ])
-            .output()?;
-        if !out.status.success() {
-            return Err("git ls-files failed".into());
-        }
-        let raw = String::from_utf8(out.stdout)?;
-        return Ok(raw
-            .split('\0')
-            .filter(|s| !s.is_empty() && root.join(s).is_file())
-            .map(str::to_owned)
-            .collect());
-    }
-    // Source archives do not contain a Git index. Do not traverse runtime
-    // data, links, dependency trees or generated build directories.
-    fn walk(dir: &Path, base: &str, files: &mut Paths) -> Result<()> {
-        for entry in fs::read_dir(dir)? {
-            let entry = entry?;
-            let name = entry
-                .file_name()
-                .into_string()
-                .map_err(|_| "non-UTF-8 repository filename")?;
-            if matches!(
-                name.to_lowercase().as_str(),
-                ".git"
-                    | ".supermedicine"
-                    | "node_modules"
-                    | "target"
-                    | "workspaces"
-                    | "dist"
-                    | "build"
-                    | "temp"
-                    | "self_evolution"
-                    | ".venv"
-                    | "__pycache__"
-                    | ".pytest_cache"
-            ) {
-                continue;
-            }
-            let path = local(dir, &name)?;
-            let relative = format!("{base}{name}");
-            if path.is_dir() {
-                walk(&path, &format!("{relative}/"), files)?;
-            } else if path.is_file() {
-                files.insert(relative);
-            }
-        }
-        Ok(())
-    }
-    let mut all = Paths::new();
-    walk(root, "", &mut all)?;
-    Ok(all)
-}
 
 fn examples(text: &str) -> Result<()> {
     let mut fence = None;
@@ -242,12 +171,11 @@ fn resolve(source: &str, raw: &str) -> Result<Option<(String, String)>> {
     Ok(Some((destination, fragment)))
 }
 
-pub(super) fn check(root: &Path) -> Result<()> {
+pub(super) fn check(root: &Path, files: &crate::repository::Paths) -> Result<()> {
     let manifest: Value = yaml_serde::from_str(&read(root, "docs/manifest.yaml")?)?;
     if manifest["schema_version"] != 1 {
         return Err("docs/manifest.yaml: expected schema_version 1".into());
     }
-    let files = files(root)?;
     let mut pages = BTreeMap::new();
     let version = version::current(root)?;
     for record in manifest["documents"]
@@ -280,7 +208,7 @@ pub(super) fn check(root: &Path) -> Result<()> {
         }
     }
     let mut problems = vec![];
-    for path in &files {
+    for path in files {
         if path.to_lowercase().ends_with(".md") && !pages.contains_key(path.as_str()) {
             problems.push(format!("docs/manifest.yaml: unindexed {path}"));
         }

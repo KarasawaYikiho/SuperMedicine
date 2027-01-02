@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::guard::{controls, sensitive};
 use super::settings::{Profile, api_path, ollama_cloud, validated_base};
-use super::{ResearchError as E, Result, Run};
+use super::{ResearchError as E, Result, Run, progress};
 
 const MAX_RESPONSE: usize = 2 * 1024 * 1024;
 const MAX_TEXT: usize = 256 * 1024;
@@ -52,7 +52,7 @@ impl Profile {
             _ => return Err(E::Config),
         };
         if ollama {
-            body["stream"] = false.into();
+            body["stream"] = progress::interactive().into();
             // Apply the same cap to both answers and conversation summaries.
             for (name, value) in &self.generation {
                 let option = if name == "max_tokens" {
@@ -70,6 +70,8 @@ impl Profile {
         let client = Client::builder()
             .no_proxy()
             .redirect(redirect::Policy::none())
+            // A provider POST can incur a charge. Never replay it implicitly.
+            .retry(reqwest::retry::never())
             .connect_timeout(Duration::from_secs(12))
             .timeout(Duration::from_secs_f64(self.timeout))
             .build()
@@ -116,6 +118,9 @@ impl Profile {
             if chunk.len() > MAX_RESPONSE - bytes.len() {
                 return Err(E::Incomplete);
             }
+            if bytes.is_empty() && !chunk.is_empty() {
+                progress::receiving();
+            }
             bytes.extend_from_slice(&chunk);
         }
         let mime = response
@@ -144,6 +149,15 @@ impl Profile {
             "prompt_tokens",
             "prompt_eval_count",
         ));
+        // Anthropic reports cached input separately. Other protocols already
+        // include cached tokens in their input count.
+        if self.api_format == "anthropic" {
+            for key in ["cache_creation_input_tokens", "cache_read_input_tokens"] {
+                usage.input_tokens = usage
+                    .input_tokens
+                    .saturating_add(tokens[key].as_u64().unwrap_or(0));
+            }
+        }
         usage.output_tokens = usage.output_tokens.saturating_add(count(
             "output_tokens",
             "completion_tokens",
@@ -164,6 +178,9 @@ fn transport_error(error: reqwest::Error) -> E {
 fn blocks(value: &Value, kind: &str) -> Result<String> {
     let mut parts = Vec::new();
     for item in value.as_array().ok_or(E::Incomplete)? {
+        if rejected(item) {
+            return Err(E::Incomplete);
+        }
         match item["type"].as_str() {
             Some(t) if t == kind => parts.push(item["text"].as_str().ok_or(E::Incomplete)?),
             Some("thinking" | "redacted_thinking") => continue,
@@ -173,23 +190,28 @@ fn blocks(value: &Value, kind: &str) -> Result<String> {
     Ok(parts.join(""))
 }
 
+fn rejected(value: &Value) -> bool {
+    !value["error"].is_null()
+        || value["type"] == "error"
+        || !value["refusal"].is_null()
+        || !value["function_call"].is_null()
+        || !value["tool_call_id"].is_null()
+        || (!value["tool_calls"].is_null()
+            && !value["tool_calls"].as_array().is_some_and(Vec::is_empty))
+}
+
 fn assistant(message: &Value) -> bool {
     message.is_object()
         && message.get("role").is_none_or(|role| role == "assistant")
-        && message["refusal"].is_null()
-        && (message["tool_calls"].is_null()
-            || message["tool_calls"].as_array().is_some_and(Vec::is_empty))
-        && message["function_call"].is_null()
+        && !rejected(message)
 }
 
 fn ollama_part(data: &Value) -> Result<&str> {
     let done = data["done"].as_bool().ok_or(E::Incomplete)?;
-    if !data["error"].is_null()
+    if rejected(data)
         || !data["remote_model"].is_null()
         || !data["remote_host"].is_null()
         || data["model"].as_str().is_some_and(ollama_cloud)
-        || !data["tool_calls"].is_null()
-        || !data["refusal"].is_null()
     {
         return Err(E::Incomplete);
     }
@@ -213,11 +235,14 @@ fn ollama_part(data: &Value) -> Result<&str> {
     if !assistant(message) || message["role"] != "assistant" {
         return Err(E::Incomplete);
     }
+    if !done && message.get("content").is_none() && message["thinking"].is_string() {
+        return Ok("");
+    }
     message["content"].as_str().ok_or(E::Incomplete)
 }
 
 pub(super) fn parse(format: &str, data: &Value) -> Result<String> {
-    if !data.is_object() || !data["error"].is_null() {
+    if !data.is_object() || rejected(data) {
         return Err(E::Incomplete);
     }
     let text = match format {
@@ -233,7 +258,7 @@ pub(super) fn parse(format: &str, data: &Value) -> Result<String> {
             }
             let choice = &data["choices"][0];
             let message = &choice["message"];
-            if choice["finish_reason"] != "stop" || !assistant(message) {
+            if choice["finish_reason"] != "stop" || rejected(choice) || !assistant(message) {
                 return Err(E::Incomplete);
             }
             match &message["content"] {
@@ -244,6 +269,7 @@ pub(super) fn parse(format: &str, data: &Value) -> Result<String> {
         "anthropic" => {
             if data["stop_reason"] != "end_turn"
                 || data.get("role").is_some_and(|role| role != "assistant")
+                || !data["stop_details"].is_null()
             {
                 return Err(E::Incomplete);
             }
@@ -256,6 +282,9 @@ pub(super) fn parse(format: &str, data: &Value) -> Result<String> {
             if let Some(items) = data["output"].as_array() {
                 let mut parts = Vec::new();
                 for item in items {
+                    if rejected(item) {
+                        return Err(E::Incomplete);
+                    }
                     if item["type"] == "reasoning" {
                         continue;
                     }
@@ -265,7 +294,15 @@ pub(super) fn parse(format: &str, data: &Value) -> Result<String> {
                     {
                         return Err(E::Incomplete);
                     }
-                    parts.push(blocks(&item["content"], "output_text")?);
+                    let text = blocks(&item["content"], "output_text")?;
+                    // A completed response can contain earlier assistant
+                    // commentary alongside its final answer.
+                    match &item["phase"] {
+                        Value::Null => parts.push(text),
+                        phase if phase == "final_answer" => parts.push(text),
+                        phase if phase == "commentary" => (),
+                        _ => return Err(E::Incomplete),
+                    }
                 }
                 parts.join("\n")
             } else if !data.as_object().is_some_and(|v| v.contains_key("output")) {

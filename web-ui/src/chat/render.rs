@@ -59,7 +59,8 @@ fn process_label(phase: &str) -> &'static str {
         "generating" => "生成回答",
         "reviewing" => "复核证据",
         "compacting" => "压缩上下文",
-        "receiving" => "接收回答",
+        "receiving" => "接收模型响应",
+        "revealing" => "显示回答",
         _ => "核对模型",
     }
 }
@@ -139,7 +140,7 @@ impl Response {
             self.add_step(value);
             panel::live(self.surface, process_label(value));
         } else {
-            self.add_step("receiving");
+            self.add_step("revealing");
             if markdown::append_delta(&self.answer, value).is_err() {
                 self.answer.set_text_content(Some("正在整理回答…"));
             }

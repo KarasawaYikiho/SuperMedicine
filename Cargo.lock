@@ -2121,6 +2121,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "kstring"
+version = "2.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7a09b82a7f771ed02dc0dd9b27130a0fa5499fa15ed3027116c1e5e4e591bd9e"
+dependencies = [
+ "static_assertions",
+]
+
+[[package]]
 name = "kurbo"
 version = "0.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2292,6 +2301,42 @@ name = "matchit"
 version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
+
+[[package]]
+name = "math-core"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "990d5368a52ee19be244e8ef6ed8aa1b79ce43da4c8434e295c4de5cb4635dfc"
+dependencies = [
+ "hashbrown 0.17.2",
+ "kstring",
+ "math-core-renderer-internal",
+ "memchr",
+ "phf",
+ "rustc-hash",
+ "serde",
+ "static_assertions",
+ "strum",
+ "strum_macros",
+]
+
+[[package]]
+name = "math-core-renderer-internal"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3e0cad11ec5de29a2abbf1511a835d7183086e666b2a654b7f1154e4592c6fb5"
+dependencies = [
+ "bitflags",
+ "dtoa",
+ "hashbrown 0.17.2",
+ "kstring",
+ "percent-encoding",
+ "rustc-hash",
+ "serde",
+ "stable-arena",
+ "static_assertions",
+ "strum_macros",
+]
 
 [[package]]
 name = "matrixmultiply"
@@ -3947,6 +3992,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "stable-arena"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e016625b2c482bea7d5a301e88c75f40ffb2a3bc9c7f8bc16c68e05156fb6807"
+
+[[package]]
 name = "stable_deref_trait"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4050,7 +4101,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "supermedicine"
-version = "0.6.6-beta.0"
+version = "0.6.7-beta.0"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -4091,12 +4142,14 @@ dependencies = [
 
 [[package]]
 name = "supermedicine-ui"
-version = "0.6.6-beta.0"
+version = "0.6.7-beta.0"
 dependencies = [
  "futures-channel",
  "js-sys",
+ "math-core",
  "pulldown-cmark",
  "regex",
+ "roxmltree",
  "serde",
  "serde_json",
  "unicode-segmentation",

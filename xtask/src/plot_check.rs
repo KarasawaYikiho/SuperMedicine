@@ -175,10 +175,34 @@ fn copy_r(source: &Path, dest: &Path) -> Result<()> {
     Ok(())
 }
 
-fn install(work: &Path) -> Result<()> {
+// Only one extra worker. Keep Cargo and all three regression modes outside
+// this scope, and always wait for both runtimes before testing or cleanup.
+fn python_and_r(
+    python: impl FnOnce() -> Result<()> + Send,
+    r: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    std::thread::scope(|scope| {
+        // xtask errors need not be Send. Transfer only the worker's diagnostic.
+        let worker = std::thread::Builder::new()
+            .name("plot-python".into())
+            .spawn_scoped(scope, move || python().map_err(|e| e.to_string()))?;
+        let r = r();
+        let python = worker
+            .join()
+            .unwrap_or_else(|_| Err("worker panicked".into()));
+        match (python, r) {
+            (Ok(()), Ok(())) => Ok(()),
+            (Err(py), Ok(())) => Err(format!("Python: {py}").into()),
+            (Ok(()), Err(r)) => Err(format!("R: {r}").into()),
+            (Err(py), Err(r)) => Err(format!("Python: {py}\nR: {r}").into()),
+        }
+    })
+}
+
+fn install_python(work: &Path, scratch: &Path) -> Result<()> {
     let python = local(work, "p/Scripts/python.exe")?;
     let pip = || -> Result<Command> {
-        let mut cmd = isolated(&python, work)?;
+        let mut cmd = isolated(&python, scratch)?;
         cmd.args([
             "-I",
             "-B",
@@ -204,8 +228,10 @@ fn install(work: &Path) -> Result<()> {
             .args(WHEELS),
         "install plotting wheels",
     )?;
-    require(pip()?.arg("check"), "verify plotting wheels")?;
+    require(pip()?.arg("check"), "verify plotting wheels")
+}
 
+fn install_r(work: &Path, scratch: &Path) -> Result<()> {
     // Supply the destination and repository as argv, never R source. Both
     // the selected interpreter and its library live in this temporary tree.
     let r = work.join("r");
@@ -217,7 +243,7 @@ fn install(work: &Path) -> Result<()> {
         "install.packages(a[-c(1,2)], lib=a[1], repos=a[2], type='binary')"
     );
     require(
-        isolated(&script, work)?
+        isolated(&script, scratch)?
             .env("R_HOME", &r)
             .args(["--vanilla", "-e", INSTALL])
             .arg(&library)
@@ -303,34 +329,97 @@ fn check_paths(work: &Path) -> Result<()> {
     Ok(())
 }
 
+fn with_fixture(check: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
+    let temp = tempfile::Builder::new().prefix("sm-p").tempdir()?;
+    let result = check(temp.path());
+    // TempDir::drop cannot report a cleanup failure, including when a check fails.
+    match (result, temp.close()) {
+        (result, Ok(())) => result,
+        (Ok(()), Err(cleanup)) => Err(format!("plot fixture cleanup: {cleanup}").into()),
+        (Err(check), Err(cleanup)) => {
+            Err(format!("{check}\nplot fixture cleanup: {cleanup}").into())
+        }
+    }
+}
+
 pub(super) fn run(root: &Path) -> Result<()> {
     if !cfg!(all(windows, target_arch = "x86_64")) {
         return Err("plot-check uses Windows x64 binary packages".into());
     }
     let python = runtime("python.exe")?;
     let script = runtime("Rscript.exe")?;
-    let temp = tempfile::Builder::new().prefix("sm-p").tempdir()?;
-    let work = temp.path();
-    check_paths(work)?;
-    require(
-        isolated(&python, work)?
-            .args(["-I", "-B", "-m", "venv"])
-            .arg(work.join("p")),
-        "create the plotting venv",
-    )?;
-    copy_r(r_home(&script)?, &work.join("r"))?;
-    test(root, work, "missing")?;
-    install(work)?;
-    test(root, work, "1")?;
-    damage(work)?;
-    test(root, work, "unusable")?;
-    temp.close()?;
-    Ok(())
+    let source = r_home(&script)?;
+    with_fixture(|work| {
+        check_paths(work)?;
+        // The installers must not share a working directory, HOME or temp files.
+        let py_temp = work.join("py-tmp");
+        let r_temp = work.join("r-tmp");
+        fs::create_dir(&py_temp)?;
+        fs::create_dir(&r_temp)?;
+        python_and_r(
+            || {
+                require(
+                    isolated(&python, &py_temp)?
+                        .args(["-I", "-B", "-m", "venv"])
+                        .arg(work.join("p")),
+                    "create the plotting venv",
+                )
+            },
+            || copy_r(source, &work.join("r")),
+        )?;
+        test(root, work, "missing")?;
+        python_and_r(
+            || install_python(work, &py_temp),
+            || install_r(work, &r_temp),
+        )?;
+        test(root, work, "1")?;
+        damage(work)?;
+        test(root, work, "unusable")
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preparation_overlaps_and_waits_for_both_errors_before_cleanup() {
+        use std::{sync::mpsc, time::Duration};
+        let (ready, started) = mpsc::channel();
+        let (release, resume) = mpsc::channel();
+        let timeout = Duration::from_secs(10);
+        let mut fixture = PathBuf::new();
+        let err = with_fixture(|work| {
+            fixture = work.to_owned();
+            let result = python_and_r(
+                move || {
+                    ready.send(())?;
+                    resume.recv_timeout(timeout)?;
+                    fs::write(work.join("finished"), b"done")?;
+                    Err("wheel failed".into())
+                },
+                || {
+                    started.recv_timeout(timeout)?;
+                    release.send(())?;
+                    Err("package failed".into())
+                },
+            );
+            assert!(work.join("finished").is_file());
+            result
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("Python: wheel failed") && err.contains("R: package failed"));
+        assert!(!fixture.exists());
+    }
+
+    #[test]
+    fn neither_installer_can_mask_a_failure() -> Result<()> {
+        python_and_r(|| Ok(()), || Ok(()))?;
+        assert!(python_and_r(|| Err("pip check".into()), || Ok(())).is_err());
+        assert!(python_and_r(|| Ok(()), || Err("CRAN download".into())).is_err());
+        Ok(())
+    }
 
     #[test]
     fn accepts_windows_r_layouts_and_measures_utf16_path_lengths() {

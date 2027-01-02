@@ -1,9 +1,80 @@
 //! Keep application code in Rust and imported tools separate from the host.
 //! Check the release inputs as files, without calling any interpreter.
-use crate::{Result, docs, local, read};
+use crate::{Result, local, read};
 use regex::Regex;
 use serde_json::Value;
-use std::{collections::BTreeSet, path::Path, sync::LazyLock};
+use std::{collections::BTreeSet, fs, path::Path, process::Command, sync::LazyLock};
+
+pub(super) type Paths = BTreeSet<String>;
+
+pub(super) fn files(root: &Path) -> Result<Paths> {
+    if root.join(".git").exists() {
+        let mut cmd = Command::new("git");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
+        }
+        let out = cmd
+            .current_dir(root)
+            .args([
+                "ls-files",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+                "-z",
+            ])
+            .output()?;
+        if !out.status.success() {
+            return Err("git ls-files failed".into());
+        }
+        let raw = String::from_utf8(out.stdout)?;
+        return Ok(raw
+            .split('\0')
+            .filter(|s| !s.is_empty() && root.join(s).is_file())
+            .map(str::to_owned)
+            .collect());
+    }
+    // Source archives do not contain a Git index. Do not traverse runtime
+    // data, links, dependency trees or generated build directories.
+    fn walk(dir: &Path, base: &str, files: &mut Paths) -> Result<()> {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let name = entry
+                .file_name()
+                .into_string()
+                .map_err(|_| "non-UTF-8 repository filename")?;
+            if matches!(
+                name.to_lowercase().as_str(),
+                ".git"
+                    | ".supermedicine"
+                    | "node_modules"
+                    | "target"
+                    | "workspaces"
+                    | "dist"
+                    | "build"
+                    | "temp"
+                    | "self_evolution"
+                    | ".venv"
+                    | "__pycache__"
+                    | ".pytest_cache"
+            ) {
+                continue;
+            }
+            let path = local(dir, &name)?;
+            let relative = format!("{base}{name}");
+            if path.is_dir() {
+                walk(&path, &format!("{relative}/"), files)?;
+            } else if path.is_file() {
+                files.insert(relative);
+            }
+        }
+        Ok(())
+    }
+    let mut all = Paths::new();
+    walk(root, "", &mut all)?;
+    Ok(all)
+}
 
 fn tool_path(path: &str) -> Option<(&str, &str)> {
     let (dir, file) = path.strip_prefix("external-tools/")?.split_once('/')?;
@@ -92,11 +163,10 @@ fn text(path: &str, body: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn check(root: &Path) -> Result<()> {
-    let files = docs::files(root)?;
+pub(super) fn check(root: &Path, files: &Paths) -> Result<()> {
     let mut tools = BTreeSet::new();
     let mut names = BTreeSet::new();
-    for path in &files {
+    for path in files {
         if !names.insert(path.to_lowercase()) {
             return Err(format!("case-insensitive filename collision: {path}").into());
         }

@@ -186,7 +186,13 @@ async fn reader_stream_sends_only_phases_until_compaction_commits_then_lossless_
     let body = json!({"page":1,"message":"Explain","request_id":id,
         "expected_revision":client.app.research.status().revision,"conversation":{"budget":1024}});
     let mut stream = client.stream(&path, body).await;
-    for phase in ["retrieving", "generating", "reviewing", "compacting"] {
+    for phase in [
+        "retrieving",
+        "generating",
+        "receiving",
+        "reviewing",
+        "compacting",
+    ] {
         assert_eq!(
             frame(&mut stream).await,
             json!({"type":"phase","phase":phase})
@@ -278,7 +284,14 @@ async fn http_disconnect_cancels_an_inflight_summary_before_publication() {
     client.next_call().await;
     client.next_call().await;
     let mut wire = Vec::new();
-    while wire.iter().filter(|&&b| b == b'\n').count() < 4 {
+    let expected = [
+        "retrieving",
+        "generating",
+        "receiving",
+        "reviewing",
+        "compacting",
+    ];
+    while wire.iter().filter(|&&b| b == b'\n').count() < expected.len() {
         wire.extend_from_slice(&response.chunk().await.unwrap().unwrap());
     }
     let events = std::str::from_utf8(&wire)
@@ -288,8 +301,7 @@ async fn http_disconnect_cancels_an_inflight_summary_before_publication() {
         .collect::<Vec<_>>();
     assert_eq!(
         events,
-        ["retrieving", "generating", "reviewing", "compacting"]
-            .map(|phase| json!({"type":"phase","phase":phase}))
+        expected.map(|phase| json!({"type":"phase","phase":phase}))
     );
     drop(response);
     drop(http);
@@ -330,6 +342,12 @@ async fn streamed_failures_are_terminal_and_never_expose_a_draft_or_provider_bod
             assert_eq!(
                 frame(&mut stream).await,
                 json!({"type":"phase","phase":phase})
+            );
+        }
+        if expected != "request_error" {
+            assert_eq!(
+                frame(&mut stream).await,
+                json!({"type":"phase","phase":"receiving"})
             );
         }
         if expected == "invalid_citation" {

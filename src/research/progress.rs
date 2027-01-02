@@ -3,6 +3,7 @@
 use super::{ResearchError as E, Result};
 use serde::Serialize;
 use std::{
+    cell::Cell,
     collections::HashMap,
     sync::{Arc, Mutex},
 };
@@ -16,6 +17,7 @@ pub(crate) enum Phase {
     Retrieving,
     Reviewing,
     Generating,
+    Receiving,
     Compacting,
 }
 
@@ -35,17 +37,48 @@ struct Request {
 }
 
 tokio::task_local! { static REQUEST: Request; }
-tokio::task_local! { static EVENTS: mpsc::Sender<Phase>; }
+struct Observer {
+    events: mpsc::Sender<Phase>,
+    phase: Cell<Phase>,
+}
+
+tokio::task_local! { static EVENTS: Observer; }
 
 /// The HTTP body drives this future directly. Dropping it cancels the operation
 /// as well as its progress registration. No worker survives a closed stream.
 pub(crate) fn observe<T>(
     operation: impl Future<Output = T>,
 ) -> (impl Future<Output = T>, mpsc::Receiver<Phase>) {
-    // At most five events are emitted. A stalled reader must never hold a grant
+    // At most six events are emitted. A stalled reader must never hold a grant
     // or a database transaction open while waiting to enqueue another phase.
     let (sender, receiver) = mpsc::channel(8);
-    (EVENTS.scope(sender, operation), receiver)
+    let observer = Observer {
+        events: sender,
+        phase: Cell::new(Phase::Idle),
+    };
+    (EVENTS.scope(observer, operation), receiver)
+}
+
+/// Polling alone does not opt a call into streaming. Compaction is a separate
+/// maintenance call, even when it shares an interactive request's observer.
+pub(super) fn interactive() -> bool {
+    EVENTS
+        .try_with(|observer| {
+            !observer.events.is_closed()
+                && matches!(observer.phase.get(), Phase::Generating | Phase::Reviewing)
+        })
+        .unwrap_or(false)
+}
+
+/// Only the final answer emits this transition. A chunk can be a keepalive
+/// or metadata, so it carries no promise about the eventual text or outcome.
+pub(super) fn receiving() {
+    if EVENTS
+        .try_with(|observer| matches!(observer.phase.get(), Phase::Generating))
+        .unwrap_or(false)
+    {
+        set(Phase::Receiving);
+    }
 }
 
 impl Drop for Request {
@@ -57,7 +90,10 @@ impl Drop for Request {
 }
 
 pub(super) fn set(phase: Phase) {
-    let _ = EVENTS.try_with(|events| events.try_send(phase));
+    let _ = EVENTS.try_with(|observer| {
+        observer.phase.set(phase);
+        observer.events.try_send(phase)
+    });
     let _ = REQUEST.try_with(|request| {
         if let Ok(mut active) = request.tracker.0.lock()
             && let Some(entry) = active.get_mut(&request.id)

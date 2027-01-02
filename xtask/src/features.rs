@@ -1,5 +1,5 @@
 //! Historical feature IDs are stable inventory keys, never files to execute.
-use crate::{Result, read};
+use crate::{Result, read, repository::Paths};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -45,7 +45,7 @@ fn review(id: &str, item: &Value, evidence: &Value) -> Result<bool> {
     Ok(pending)
 }
 
-fn checks(evidence: &Value) -> Result<()> {
+fn checks(evidence: &Value, inventory: &Paths) -> Result<()> {
     let groups = evidence.as_object().ok_or("missing verification groups")?;
     for (name, group) in groups {
         if name.is_empty() || name.trim() != name {
@@ -60,20 +60,25 @@ fn checks(evidence: &Value) -> Result<()> {
                 format!("{name}: describe observable outcomes instead of private tests").into(),
             );
         }
+        let files = group["files"]
+            .as_array()
+            .filter(|items| !items.is_empty())
+            .ok_or_else(|| format!("{name}: missing source references"))?;
         let mut seen = BTreeSet::new();
-        if !group["files"].as_array().is_some_and(|files| {
-            !files.is_empty()
-                && files
-                    .iter()
-                    .all(|path| string(path, "source").is_ok_and(|file| seen.insert(file)))
-        }) {
-            return Err(format!("{name}: missing or repeated source reference").into());
+        for path in files {
+            let file = string(path, "source")?;
+            if !inventory.contains(file) {
+                return Err(format!("{name}: missing or mis-cased source {file}").into());
+            }
+            if !seen.insert(file) {
+                return Err(format!("{name}: repeated source {file}").into());
+            }
         }
     }
     Ok(())
 }
 
-fn validate(manifest: &Value, original: &str) -> Result<usize> {
+fn validate(manifest: &Value, original: &str, inventory: &Paths) -> Result<usize> {
     if manifest["schema_version"] != 2 {
         return Err("expected schema_version 2".into());
     }
@@ -119,7 +124,7 @@ fn validate(manifest: &Value, original: &str) -> Result<usize> {
             return Err(format!("missing baseline feature: {id}").into());
         }
     }
-    checks(&manifest["rust_audit"]["evidence"])?;
+    checks(&manifest["rust_audit"]["evidence"], inventory)?;
     for (id, contract) in [
         ("plugin:rag-interface", "rag_local_query"),
         ("plugin:harness-core", "harness_checkpoint"),
@@ -141,9 +146,9 @@ fn validate(manifest: &Value, original: &str) -> Result<usize> {
     Ok(features.len())
 }
 
-pub(super) fn check(root: &Path) -> Result<()> {
+pub(super) fn check(root: &Path, inventory: &Paths) -> Result<()> {
     let data: Value = serde_json::from_str(&read(root, "feature_manifest.json")?)?;
-    let size = validate(&data, include_str!("../features-baseline.txt"))
+    let size = validate(&data, include_str!("../features-baseline.txt"), inventory)
         .map_err(|e| format!("feature_manifest.json: {e}"))?;
     let count = |status: &str| {
         data["features"]
@@ -170,17 +175,22 @@ mod tests {
     #[test]
     fn verification_steps_describe_behavior_without_linking_private_tests() {
         let mut evidence = json!({"scope":{"files":["src/lib.rs"],"verify":"Reopen a project and compare its saved notes."}});
-        assert!(checks(&evidence).is_ok());
+        let inventory = Paths::from(["src/lib.rs".to_owned()]);
+        assert!(checks(&evidence, &inventory).is_ok());
         for (field, value) in [
             ("verify", json!(" ")),
             ("files", json!([])),
-            ("files", json!(["a", "a"])),
+            ("files", json!(["src/lib.rs", "src/lib.rs"])),
+            ("files", json!(["src/Lib.rs"])),
+            ("files", json!(["src/deleted.rs"])),
+            ("files", json!(["../src/lib.rs"])),
+            ("files", json!(["src/lib.rs", "Temp/local.rs"])),
             ("related_tests", json!(["private_test"])),
             ("test_files", json!(["test.rs"])),
         ] {
             let saved = evidence.clone();
             evidence["scope"][field] = value;
-            assert!(checks(&evidence).is_err());
+            assert!(checks(&evidence, &inventory).is_err());
             evidence = saved;
         }
     }
@@ -204,7 +214,7 @@ mod tests {
     fn deleting_both_the_baseline_and_its_record_is_detected() {
         let fixture = json!({"schema_version":2,"features":[],"baseline_feature_ids":[]});
         assert!(
-            validate(&fixture, "a\n")
+            validate(&fixture, "a\n", &Paths::new())
                 .unwrap_err()
                 .to_string()
                 .contains("historical")
@@ -212,7 +222,7 @@ mod tests {
         let mut bad = fixture;
         bad["baseline_feature_ids"] = json!(["a", "a"]);
         assert!(
-            validate(&bad, "a\n")
+            validate(&bad, "a\n", &Paths::new())
                 .unwrap_err()
                 .to_string()
                 .contains("duplicate")
@@ -221,7 +231,7 @@ mod tests {
         bad["features"] =
             json!([{"feature_id":"a","entrypoint":"x","category":"cli","expected_result":" "}]);
         assert!(
-            validate(&bad, "a\n")
+            validate(&bad, "a\n", &Paths::new())
                 .unwrap_err()
                 .to_string()
                 .contains("expected_result")

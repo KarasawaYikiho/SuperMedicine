@@ -40,11 +40,12 @@ fn dispatch(root: &Path, args: &[String]) -> Result<()> {
             Ok(())
         }
         [cmd] if cmd == "verify" => {
+            let files = repository::files(root)?;
             let checks = [
                 version::sync(root, None),
-                repository::check(root),
-                docs::check(root),
-                features::check(root),
+                repository::check(root, &files),
+                docs::check(root, &files),
+                features::check(root, &files),
             ];
             let errors: Vec<_> = checks
                 .into_iter()

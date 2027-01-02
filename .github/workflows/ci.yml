@@ -16,7 +16,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref == 'refs/heads/codex/continuous-0.6' && github.sha || github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 env:
@@ -60,6 +60,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust
+      - name: Share the locked WebAssembly build within this job
+        shell: bash
+        run: printf 'SM_WASM_BUILD_DIR=%s\n' "$RUNNER_TEMP/sm-wasm" >> "$GITHUB_ENV"
       - name: Python for imported tool tests
         if: runner.os == 'Linux'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0

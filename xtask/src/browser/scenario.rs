@@ -197,11 +197,24 @@ fn chat(page: &mut Page, downloads: &Path) -> Result<String> {
         "#messages .chat-process",
         "e && !e.open && e.dataset.active==='false'",
     )?;
+    page.until(
+        "#messages .chat-process ol",
+        "e && Array.from(e.children, item => item.textContent).join('|') === '检索文献|生成回答|接收模型响应|复核证据|压缩上下文|显示回答'",
+    )?;
     let first = page.check_stream(1, true, None)?;
     page.fill("#chat-input", "quartzprobe report")?;
     page.click("#send-btn")?;
     page.count("#messages .chat-tools", 2)?;
     let second = page.check_stream(2, false, Some(&first))?;
+    page.count("#messages .chat-math", 2)?;
+    page.count("#messages [data-sm-md-action=copy-math]", 2)?;
+    page.until(
+        "#messages .chat-math-view math",
+        "e?.namespaceURI === 'http://www.w3.org/1998/Math/MathML' && !!e.querySelector('msup') && e.getBoundingClientRect().height > 0",
+    )?;
+    page.count("#messages .chat-math-block math mfrac", 1)?;
+    page.text("#messages .chat-literal", r"$\unknown{x}$")?;
+    page.text("#messages .chat-prose code", "$x^3$")?;
     page.until("#messages .chat-analysis", "e && !e.open")?;
     page.click("#messages .chat-analysis > summary")?;
     page.until(
@@ -224,11 +237,17 @@ fn chat(page: &mut Page, downloads: &Path) -> Result<String> {
         SUMMARY,
         "quartzprobe report",
         "五月",
+        "$x^2$",
+        r"$$\frac{a}{b}$$",
+        r"$\unknown{x}$",
     ] {
         if !md.contains(item) {
             return Err(format!("Chat export missing {item}").into());
         }
     }
+    println!(
+        "[INFO]BROWSER_SCENARIO_PASSED: local MathML, literal fallback, code boundaries and lossless Markdown export"
+    );
     page.fill("#chat-input", "保留的草稿")?;
     page.click("#open-statistics")?;
     page.fill("stats:#values", "2,4,6")?;

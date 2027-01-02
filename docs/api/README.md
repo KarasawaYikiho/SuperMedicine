@@ -73,10 +73,12 @@ Invoke-RestMethod -Uri "$api/workspaces/demo/papers" -Headers $headers
 
 | `type` | 客户端处理 |
 | --- | --- |
-| `phase` | 更新检索、生成、复核或压缩进度 |
+| `phase` | 更新检索、生成、接收、复核或压缩进度 |
 | `delta` | 按顺序追加已复核的 `text` |
 | `done` | 读取 `result` 中的来源、用量和新上下文，完成本轮 |
 | `error` | 停止拼接并显示 `error.message` |
+
+`receiving` 表示最终回答请求收到 HTTP 200 的首个非空数据块。该块可能是保活消息或元数据。阶段事件只含 `type` 和 `phase`，正文从 `delta` 开始。协作模式可能多次出现 `reviewing`。自动压缩按需要出现 `compacting`。
 
 连接提前结束时保留草稿，等待用户重试。只有收到 `done` 后再更新游标。普通 JSON 响应直接包含完整正文。
 
