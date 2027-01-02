@@ -1,83 +1,132 @@
-# Local CLI examples
+# 命令行示例
 
-These examples use a fresh `reading-demo` workspace and require no model key. Follow the section for your [installed edition](../guides/INSTALL.md). Each edition creates its own workspace.
+在命令行中运行 `supermedicine --help` 查看入口。Windows 解压目录中请将 `supermedicine` 换成 `.\SuperMedicine.exe`。本页采用 PowerShell，示例数据均为虚构内容。
 
-## Rust on Windows
+## 建立可复查的文献库
 
-Open PowerShell alongside `SuperMedicineNative.exe`. Create a workspace, check its ID and enable the descriptive statistics tool for this project.
-
-```powershell
-.\SuperMedicineNative.exe workspace init -w reading-demo --name "Reading demo"
-.\SuperMedicineNative.exe workspace show -w reading-demo
-.\SuperMedicineNative.exe tool add -w reading-demo stats.descriptive
-.\SuperMedicineNative.exe tool list -w reading-demo
-```
-
-### Preview and run a calculation
-
-The CLI reads a JSON object from standard input. Start with three observations.
+在空目录运行以下命令。使用从未创建过的工作区 ID。
 
 ```powershell
-'{"data":[2,4,6]}' | .\SuperMedicineNative.exe tool prepare stats.descriptive -w reading-demo
+supermedicine -w demo workspace init --name "资料核对"
+"Quartz marker appears in two notes." | Set-Content -Encoding utf8 -LiteralPath .\demo.txt
+supermedicine -w demo paper import .\demo.txt
+supermedicine -w demo paper search quartz --diagnostics
+supermedicine -w demo collection store markers --query quartz --limit 5
+supermedicine -w demo collection retrieve markers
+supermedicine -w demo collection export markers | Set-Content -Encoding utf8 .\markers.json
 ```
 
-Check for `"status": "prepared"` and `"executed": false`. To calculate with the same data, run the following command.
+`--diagnostics` 返回当前工作区的索引段落数、检索词覆盖情况和截断前的命中数。不带该选项时直接返回段落列表。集合在当前工作区内按名称查找。重新导出时会核对原件和段落。删除集合需要 `collection list` 返回的集合 ID，来源论文会保留。
+
+## 选择模型并提问
+
+如果已在本机启动兼容 OpenAI 的模型，请把 `local-model` 换成服务列出的实际名称。
 
 ```powershell
-'{"data":[2,4,6]}' | .\SuperMedicineNative.exe tool run stats.descriptive -w reading-demo
+supermedicine llm add local --model local-model --base-url http://127.0.0.1:1234/v1
+supermedicine llm switch local
+supermedicine llm status
+supermedicine -w demo run "Where is the quartz marker mentioned?"
+supermedicine -w demo history --runs
 ```
 
-In `output`, expect `count` 3, `mean` 4, `median` 4 and sample standard deviation `std` 2. If the command asks you to enable the tool, check the workspace ID. Enabling a tool affects only the selected workspace.
+远程服务使用 HTTPS。添加密钥时使用 `--key-stdin`，提问时需要明确授权 `--allow-remote`。可用 `--agents multi` 为一次请求开启多角色复核。若一次请求中断，用原问题和相同配置加 `--resume` 请求恢复。
 
-### Save a reading note
-
-Preview suggested tags with `.\SuperMedicineNative.exe experience suggest "Record the page beside each citation." -w reading-demo`. Review the text before saving it to this workspace.
+## 保存笔记和普通记录
 
 ```powershell
-'{"scope":"workspace","title":"Reading notes","summary":"Record the page beside each citation.","confirm":true}' | .\SuperMedicineNative.exe experience add -w reading-demo
-.\SuperMedicineNative.exe experience list -w reading-demo
+'{"title":"Review","summary":"Verify the two references.","tags":["demo"],"confirm":true}' | supermedicine -w demo experience add
+supermedicine -w demo experience list
+supermedicine -w demo experience export --format md --output .\review.md
+'{"format":"supermedicine.record/1","template":"custom","title":"Weekly review","fields":{"results":"Two documents checked."}}' | supermedicine -w demo experiment-record add
+supermedicine -w demo experiment-record list
+supermedicine -w demo experiment start --protocol custom --session-id review01
+supermedicine -w demo experiment show --session-file review01
 ```
 
-## Python compatibility edition
+导出笔记默认选择当前工作区，加入 `--include-general` 可包含通用笔记。使用 `--id ID --revision N` 固定单篇修订。省略 `--output` 时写到标准输出，指定文件时请使用新文件名。
 
-Use `supermedicine` from the active environment or `.\dist\SuperMedicine.exe` in the Windows installation directory.
+选择 `experiment-record` 直接编辑记录。需要跟踪草稿、送审、退回和归档时使用 `experiment`。每次提交前读取最新 `revision`。复核和归档时填入复核人及意见。
 
-```sh
-supermedicine workspace init --workspace reading-demo --name "Reading demo"
-supermedicine workspace show --workspace reading-demo
-supermedicine paper list --workspace reading-demo
+## 分析和绘图
+
+```powershell
+'{"action":"stats.descriptive","data":[1,3,5]}' | supermedicine analyze
+'{"action":"stats.ttest","group1":[2,5,8],"group2":[4,6,9]}' | supermedicine analyze
+'{"kind":"line","x":[1,2,3],"series":[{"name":"Score","values":[2,5,4]}],"formats":["svg"]}' | supermedicine figure
 ```
 
-A new workspace has an empty paper list. To add a source, follow the [import walkthrough](../guides/getting-started.md).
+第一条命令的均值为 3，样本标准差为 2。图表返回值包含复核结果。检查 `status` 和 `output.audit` 后再使用 `output.svg`。
 
-### Prepare a Python command
+可用 `supermedicine figure figure-check.audit --file .\plot.png` 检查已有图片。文件上限为 1.5 MB。用 `figure.workflow --file` 读取 CSV、TSV 或已保存的图表规格，使用 `figure-layout.labels` 对结构化面板重新编号。
 
-```sh
-supermedicine tool scan --language python
-supermedicine tool add --workspace reading-demo --select python/python-data-analysis
-supermedicine tool list --workspace reading-demo
-supermedicine tool run --workspace reading-demo --language python --tool python-data-analysis --tool-kind correlation --columns x1,x2 --dry-run
+## 查看日志和检查任务
+
+```powershell
+supermedicine log write --session-id review01 --level INFO --message "开始核对"
+supermedicine log show --session-id review01 --json
+supermedicine log follow --file session-review01.json --once
+supermedicine -w demo history --monitor
 ```
 
-In the compatibility edition, `tool run` prepares a command for review. Check that the preview contains the expected tool, operation and columns. Before running the script separately, verify its dependencies and specify an input file and a separate output location. The bundled runner uses sample data when the input is omitted.
+跟随日志时可用 `--after` 从上次游标续读，用 `--source`、`--level`、`--event` 缩小范围。`--file` 选择 `log list` 中的报告。导入旧日志使用 `log migrate --file .\old.log --confirm`，原文件保持不变。
 
-### Review and save a note
+从 `history --runs` 取任务 ID 后，用 `supermedicine -w demo harness checkpoint --task-id UUID` 查看各次尝试。任务记录完整和任务成功是两个独立结果。
 
-The first command suggests a classification. Run the second after checking the wording and workspace scope.
+使用 `harness audit --file .\audit.jsonl` 或 `harness performance --stdin` 单独汇总外部记录。输入为 UTF-8 JSONL，上限 8 MiB。离线汇总不写入工作区。
 
-```sh
-supermedicine experience suggest --workspace reading-demo --summary "Record the page beside each citation."
-supermedicine experience add --workspace reading-demo --scope workspace --title "Reading notes" --summary "Record the page beside each citation." --confirm
+## 使用内置工具
+
+```powershell
+supermedicine tool scan
+supermedicine -w demo tool add stats.descriptive
+'{"data":[1,3,5]}' | supermedicine -w demo tool prepare stats.descriptive
+'{"data":[1,3,5]}' | supermedicine -w demo tool run stats.descriptive
 ```
 
-## Diagnose a problem
+`prepare` 校验本次参数。`run` 在指定工作区执行已启用的 Rust 方法。
 
-| Task | Rust | Python |
+<a id="external"></a>
+## 导入 Python 或 R 工具
+
+选择可信目录，查看 `tool.yaml` 和入口脚本，按清单准备本机解释器和依赖。以下示例在含 `external-tools` 的目录运行。
+
+```powershell
+supermedicine tool scan --folder .\external-tools --language python
+$folder = ".\external-tools\python_data_analysis"
+$info = supermedicine external inspect $folder | ConvertFrom-Json
+$info.manifest
+$info.digest
+```
+
+核对名称、入口和摘要后，导入该版本并预检一份输入。
+
+```powershell
+supermedicine -w demo external import $folder --digest $info.digest
+$body = '{"parameters":{"tool-kind":"descriptive"},"input":"score\n1\n3\n5\n"}'
+$plan = $body | supermedicine -w demo external prepare python python-data-analysis | ConvertFrom-Json
+$plan
+```
+
+检查 `arguments`、依赖和运行环境。预检不启动脚本。下列命令以当前用户权限运行脚本，脚本可以访问文件和网络。脚本、工作区、解释器或参数更改后请重新预检。
+
+```powershell
+$body | supermedicine -w demo external run python python-data-analysis --approval $plan.approval --allow-user-code
+```
+
+| 工作内容 | Python | R |
 | --- | --- | --- |
-| Check the active configuration | `.\SuperMedicineNative.exe diagnose` | `supermedicine diagnose` |
-| Locate logs | `.\SuperMedicineNative.exe log location` | `supermedicine log location` |
-| Read a snapshot | `.\SuperMedicineNative.exe log view` | `supermedicine log follow --once` |
+| 表格分析 | [Python 数据分析](../../external-tools/python_data_analysis/README.md) | [R 数据分析](../../external-tools/r_data_analysis/README.md) |
+| 热图 | [按输入顺序绘制](../../external-tools/heatmap/README.md) | [聚类热图](../../external-tools/r_heatmap/README.md) |
+| UMAP | [umap-learn](../../external-tools/umap/README.md) | [R umap](../../external-tools/r_umap/README.md) |
+| 自定义表格工具 | 可复用数据分析工具的清单格式 | [R 模板](../../external-tools/r_template/README.md) |
 
-Remove credentials and private details before sharing diagnostics.
+用 `tool list --all` 查看当前工作区启用的工具，或用 `tool list --language r` 按语言筛选。用 `external list` 单独查看脚本快照。移除时传入 `external remove <language> <id> --digest <digest>`。原始目录保持不变。
 
-[Desktop and terminal guide](../guides/WEB.md) · [HTTP API](../api/README.md)
+## 在终端工作台操作
+
+运行 `supermedicine tui`。按 Ctrl+K 搜索页面。在「模型配置」输入 `+名称` 新建，或输入 `edit 名称` 修改。需要设置密钥时先输入 `set`，等隐藏输入框出现再粘贴密钥。保存前核对服务地址。
+
+在「工具清单」输入 `list rust`、`list python` 或 `list r`。输入 `inspect 目录` 预览本机脚本，核对摘要后手动输入 `YES` 导入。按 Esc 取消。运行脚本仍需通过本机命令行单独授权。
+
+「证据问答」中按 Esc 可取消正在进行的请求，按空格可跳过已复核回答的显示动效，按 F2 展开或收起详情。

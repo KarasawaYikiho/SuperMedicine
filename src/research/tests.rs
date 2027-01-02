@@ -635,6 +635,42 @@ fn missing_audit_event_prevents_resume() {
 }
 
 #[test]
+fn role_checkpoints_select_each_stage_by_workspace_and_ignore_single_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = service(dir.path());
+    let multi = AskOptions {
+        multi_agent: true,
+        ..Default::default()
+    };
+    let mut older = Run::begin(&app, "w", "first", &sample(), None, &multi).unwrap();
+    older.advance("delta", vec![]).unwrap();
+    older.authorized(false).unwrap();
+    let selections = guard::extract(r#"[{"source":1,"quote":"原始片段"}]"#, &sample()).unwrap();
+    older.advance("alpha", selections).unwrap();
+    older.finalize("timeout").unwrap();
+    let mut newer = Run::begin(&app, "w", "second", &sample(), None, &multi).unwrap();
+    newer.advance("delta", vec![]).unwrap();
+    newer.finalize("cancelled").unwrap();
+    let mut other = Run::begin(&app, "other", "second", &sample(), None, &multi).unwrap();
+    other.advance("delta", vec![]).unwrap();
+    other.finalize("timeout").unwrap();
+    let mut single =
+        Run::begin(&app, "w", "third", &sample(), None, &AskOptions::default()).unwrap();
+    single.authorized(false).unwrap();
+    single.finalize("success").unwrap();
+    let report = app.monitor("w").unwrap();
+    let stages = &report["role_checkpoints"];
+    assert_eq!(stages.as_object().unwrap().len(), 2);
+    assert_eq!(stages["delta"]["run_id"], newer.id);
+    assert_eq!(stages["alpha"]["run_id"], older.id);
+    assert_eq!(stages["alpha"]["seq"], 3);
+    assert_eq!(
+        app.monitor("other").unwrap()["role_checkpoints"]["delta"]["run_id"],
+        other.id
+    );
+}
+
+#[test]
 fn resume_does_not_trust_unrecorded_review_stages() {
     let dir = tempfile::tempdir().unwrap();
     let app = service(dir.path());
@@ -646,6 +682,12 @@ fn resume_does_not_trust_unrecorded_review_stages() {
     let mut run = Run::begin(&app, "w", "q", &evidence, None, &options).unwrap();
     run.advance("delta", vec![]).unwrap();
     run.finalize("timeout").unwrap();
+    let checkpoint = &app.monitor("w").unwrap()["role_checkpoints"]["delta"];
+    assert_eq!(checkpoint["run_id"], run.id);
+    assert_eq!(checkpoint["run_state"], "failed");
+    assert_eq!(checkpoint["attempt"], 1);
+    assert_eq!(checkpoint["seq"], 1);
+    assert_eq!(app.monitor("other").unwrap()["role_checkpoints"], json!({}));
     let spoofed = json!({"roles":["delta","alpha","beta"],
         "excerpts":[{"source":1,"start":0,"end":12}],
         "usage":{"input_tokens":0,"output_tokens":0}});
@@ -662,6 +704,7 @@ fn resume_does_not_trust_unrecorded_review_stages() {
         Err(E::Storage)
     ));
     assert!(matches!(app.runs("w", 10), Err(E::Storage)));
+    assert_eq!(app.monitor("w"), Err(E::Storage));
 }
 
 #[test]
@@ -846,6 +889,15 @@ async fn review_resumes_after_provider_failure_without_repeating_approved_steps(
     assert_eq!(stats["performance"]["multi"]["retry_attempts"], 1);
     assert_eq!(stats["permission_audit"]["allowed"], 4);
     assert_eq!(stats["performance"]["multi"]["success_rate"], 0.5);
+    let reopened = service(dir.path()).monitor("w").unwrap();
+    let checkpoints = &reopened["role_checkpoints"];
+    assert_eq!(checkpoints.as_object().unwrap().len(), 4);
+    for (name, attempt) in [("delta", 1), ("alpha", 1), ("beta", 1), ("gamma", 2)] {
+        assert_eq!(checkpoints[name]["run_id"], runs[0].id);
+        assert_eq!(checkpoints[name]["attempt"], attempt);
+        assert_eq!(checkpoints[name]["run_state"], "completed");
+    }
+    assert!(!checkpoints.to_string().contains("原始片段"));
     assert_eq!(calls.load(Ordering::SeqCst), 4);
     app.health().unwrap();
     worker.abort();

@@ -128,7 +128,8 @@ impl App {
         let library = self.library.for_workspace(ws, instance);
         let (key, id) = (ws.to_owned(), paper_id.to_owned());
         let topic = question.message.trim().to_owned();
-        let sources = self
+        let selection = !question.selection.is_empty();
+        let mut sources = self
             .blocking(move || {
                 Ok(
                     library.reader_sources(
@@ -141,6 +142,7 @@ impl App {
                 )
             })
             .await?;
+        self.bound_sources(&mut sources, selection)?;
         if let Some(session) = session {
             let (answer, context) = session.answer(self, &prompt, options, &sources).await?;
             return Ok((answer, Some(context)));

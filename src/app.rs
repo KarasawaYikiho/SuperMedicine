@@ -1,6 +1,7 @@
 //! The application owns retrieval and binds the user's consent to a model and
 //! workspace snapshot. UI clients never supply evidence or storage locations.
 mod conversation;
+mod permissions;
 mod reader;
 use crate::{
     library::{Library, LibraryError},
@@ -37,6 +38,8 @@ pub enum Error {
     Online,
     #[error("请求与当前页面或工作区不匹配，请刷新后重试。")]
     Forbidden,
+    #[error("当前路径策略不允许核对该文件，或文件不可用。请先检查路径和目录授权。")]
+    FileAccessDenied,
     #[error("当前有其他任务正在处理，请稍后重试。")]
     Busy,
     #[error("服务未能完成请求，请重新打开工作台并检查数据目录。")]
@@ -55,16 +58,13 @@ impl Error {
             Self::Missing => "not_found",
             Self::Online => "literature_unavailable",
             Self::Forbidden => "forbidden",
+            Self::FileAccessDenied => "permission_denied",
             Self::Busy => "busy",
             Self::Internal => "internal_error",
         }
     }
 }
 pub type Result<T> = std::result::Result<T, Error>;
-
-pub fn permission_status() -> Value {
-    json!({"mode":"sandbox","status":"用户通过界面提交文献，模型不能读写文件或执行命令。","authorized_external_roots":[]})
-}
 
 /// A portable binary has no Cargo test harness. Exercise the installed code
 /// in an empty directory without reading user settings or launching commands.
@@ -98,9 +98,7 @@ pub fn self_test() -> Result<Value> {
     root.close().map_err(|_| Error::Internal)?;
     Ok(json!({
         "status":"ok","runtime":"rust","isolated":true,
-        "checks":["workspace","import","retrieval","stats.descriptive","rag","harness"],
-        "maintainer_suite":{"status":"unavailable","reason":"source_tests_not_installed",
-        "message":"独立程序不包含源码测试套件。维护者可在获准构建的源码副本中运行 cargo test --locked。"}
+        "checks":["workspace","import","retrieval","stats.descriptive","rag","harness"]
     }))
 }
 
@@ -108,19 +106,37 @@ pub fn self_test() -> Result<Value> {
 fn self_test_exercises_installed_code_in_a_disposable_store() {
     let result = self_test().unwrap();
     assert_eq!(result["isolated"], true);
-    assert_eq!(result["maintainer_suite"]["status"], "unavailable");
+    assert_eq!(result["status"], "ok");
+    assert!(
+        result["checks"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("retrieval"))
+    );
 }
 
 #[derive(Clone)]
 pub struct App {
     pub library: Library,
     pub research: Research,
+    data_root: std::path::PathBuf,
     jobs: Arc<Semaphore>,
     reader_history: reader::History,
     conversations: conversation::Store,
 }
 
 impl App {
+    /// Resolve the same user data location for every native entry point.
+    pub fn data_directory(explicit: Option<std::path::PathBuf>) -> Result<std::path::PathBuf> {
+        explicit
+            .or_else(|| {
+                directories::ProjectDirs::from("org", "SuperMedicine", "SuperMedicine")
+                    .map(|dirs| dirs.data_local_dir().join("native"))
+            })
+            .filter(|path| !path.as_os_str().is_empty())
+            .ok_or(Error::Invalid("请设置 --data-dir。"))
+    }
+
     pub fn open(root: &Path) -> Result<Self> {
         Self::open_with(root, Research::from_env)
     }
@@ -139,6 +155,7 @@ impl App {
         Ok(Self {
             library,
             research,
+            data_root: permissions::data_root(root)?,
             jobs: Arc::new(Semaphore::new(4)),
             reader_history: reader::History::default(),
             conversations: conversation::Store::default(),
@@ -166,8 +183,8 @@ impl App {
         Ok(
             json!({"application_log":{"max_total_bytes":self.library.log_limit()?},
         "agents":{"mode":if self.library.multi_agent()?{"multi"}else{"single"}},
-        "permission":permission_status(),"rag":{"provider":"local"},"experiment_guide":{"enabled":false},
-        "study_records":{"templates":crate::records::catalog().len()}}),
+        "permission":self.permission_summary()?,"rag":{"provider":"local"},
+        "study_records":{"templates":crate::records::catalog().len(),"sessions":true}}),
         )
     }
     pub fn status(&self) -> Result<Value> {
@@ -176,7 +193,7 @@ impl App {
         Ok(json!({
             "version":env!("CARGO_PKG_VERSION"), "runtime":"rust",
             "credential_storage":if cfg!(windows) {"windows_dpapi_user"} else {"local_plaintext"},
-            "capabilities":["library","reader","chat","history","experiences","models","diagnostics","online","logs","statistics","tools","figure","standards","self-evolution","monitor"],
+            "capabilities":["library","reader","chat","history","experiences","models","diagnostics","online","logs","statistics","tools","figure","standards","self-evolution","monitor","collections","records","studies","permissions","external-tools","adapters"],
             "workspace_count":workspaces.len(),"paper_count":workspaces.iter().map(|w|w.paper_count).sum::<u64>(),
             "config_initialized":model.configured,"llm_provider":model.provider,"model":model,
             "multi_agent":self.library.multi_agent()?,"required":["harness","rag"],
@@ -184,24 +201,44 @@ impl App {
         }))
     }
     pub fn diagnostics(&self) -> Result<Value> {
+        self.diagnostics_for("all")
+    }
+    pub(crate) fn diagnostics_for(&self, topic: &str) -> Result<Value> {
+        if !matches!(topic, "all" | "install" | "config" | "llm") {
+            return Err(Error::Missing);
+        }
         self.library.health()?;
         self.research.health()?;
-        let model = self.research.status();
         let now = time::OffsetDateTime::now_utc()
             .format(&time::format_description::well_known::Rfc3339)
             .map_err(|_| Error::Internal)?;
-        let providers = self.research.providers()?;
-        let workspaces = self.library.workspaces()?;
-        let logs = self.library.log_limit()?;
-        let config = json!({"ok":true,"exists":true,"checked_at":now,"providers":providers.len(),"log_limit":logs});
+        let check_install = || -> Result<Value> {
+            let count = self.library.workspaces()?.len();
+            Ok(crate::install::diagnose(&self.data_root, &now, count))
+        };
+        if topic == "install" {
+            return check_install();
+        }
+        let config = || -> Result<Value> {
+            let providers = self.research.providers()?;
+            let logs = self.library.log_limit()?;
+            Ok(
+                json!({"ok":true,"exists":true,"checked_at":now,"providers":providers.len(),"log_limit":logs}),
+            )
+        };
+        if topic == "config" {
+            return config();
+        }
+        let model = self.research.status();
         let llm = json!({"ok":model.configured,"provider":model.provider,"model":model.model,
             "checked_at":now,"network_tested":false,"missing":if model.configured {vec![]} else {vec!["服务配置或密钥"]}});
-        let install = json!({"ok":true,"mode":"Rust","checked_at":now,"checks":{
-            "library":{"ok":true,"label":"本地文献库","detail":format!("{} 个工作区",workspaces.len())},
-            "runtime":{"ok":true,"label":"运行记录","detail":"可读取本地配置"}
-        }});
+        if topic == "llm" {
+            return Ok(llm);
+        }
+        let config = config()?;
+        let install = check_install()?;
         Ok(
-            json!({"ok":model.configured,"config":config,"llm":llm,"install":install,
+            json!({"ok":model.configured && install["ok"] == true,"config":config,"llm":llm,"install":install,
             "required_runtime":{"harness":{"healthy":true},"rag":{"healthy":true}}}),
         )
     }
@@ -233,8 +270,50 @@ impl App {
         }
         let query = topic.map_or(question, |(q, _)| q).to_owned();
         let papers = topic.map(|(_, ids)| ids.clone());
-        self.blocking(move || Ok(library.search_within(&key, &query, 6, papers.as_ref())?))
-            .await
+        let limits = self.research.retrieval_limits();
+        let mut sources = self
+            .blocking(move || {
+                Ok(library.search_within(&key, &query, limits.top_k, papers.as_ref())?)
+            })
+            .await?;
+        sources.retain(|hit| hit.score >= limits.min_score);
+        self.bound_sources(&mut sources, false)?;
+        Ok(sources)
+    }
+
+    // Clip before recording conversation origins, run fingerprints or citations.
+    // The exact same nonempty archive substring is verified and sent to the model.
+    fn bound_sources(
+        &self,
+        sources: &mut Vec<crate::library::Evidence>,
+        selection: bool,
+    ) -> Result<()> {
+        let limits = self.research.retrieval_limits();
+        let mut remaining = limits.max_context_chars;
+        sources.truncate(limits.top_k);
+        if selection
+            && sources
+                .iter()
+                .any(|hit| hit.text.chars().count() > remaining)
+        {
+            return Err(Error::Invalid(
+                "选文超过 rag.max_context_chars 限制，请缩短选文或调整检索配置。",
+            ));
+        }
+        sources.retain_mut(|hit| {
+            if remaining == 0 {
+                return false;
+            }
+            if let Some((end, _)) = hit.text.char_indices().nth(remaining) {
+                hit.text.truncate(end);
+            }
+            if hit.text.trim().is_empty() {
+                return false;
+            }
+            remaining -= hit.text.chars().count();
+            true
+        });
+        Ok(())
     }
 
     async fn answer_from_sources(

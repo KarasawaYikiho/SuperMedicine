@@ -1,26 +1,20 @@
-# Before submitting a figure
+# 图表提交前清单
 
-Check the file attached to the submission. Record its filename, revision and reviewer so later changes can be traced.
+记录图号、文件名、修订号、复核人和日期。以实际上传的文件逐项确认。
 
-## Evidence
+## 数据与结论
 
-- [ ] Every panel answers a stated question and has a matching source table.
-- [ ] Plotted counts reconcile with the included, missing and excluded records.
-- [ ] Paired observations use the same participant key throughout.
-- [ ] The caption defines the summary, uncertainty measure, comparison and any multiple-testing adjustment.
-- [ ] Transformations, exclusions and changes of scale are visible in the labels or caption.
+- [ ] 观测单位、分组、总数和有效样本量与正文一致。
+- [ ] 原始输入和筛选记录可追溯，缺失值、异常值和变换规则有说明。
+- [ ] 图例、误差区间、统计方法和缩写有明确定义。
+- [ ] 图中数值、方向和结论与正文及补充表一致。
 
-## Readability
+## 文件与版面
 
-- [ ] Labels, units, symbols and legends remain legible at the target width.
-- [ ] Panel references in the text match the figure letters and order.
-- [ ] Groups remain distinguishable in grayscale. Comparable panels have consistent axes and color limits.
+- [ ] 符合目标期刊的格式、栏宽、分辨率、颜色和字体要求。
+- [ ] 按最终尺寸检查过标签、刻度、线型、面板编号和灰度效果。
+- [ ] 原图、缩略图和嵌入稿件的版本一致。
+- [ ] 清除了不应共享的个人标识、路径、批注和元数据。
+- [ ] 保存了复核意见和最终导出所用的输入与参数。
 
-## Files
-
-- [ ] Format, dimensions, font handling and raster resolution match the journal’s artwork instructions.
-- [ ] The export opens on another device without clipped panels or missing glyphs.
-- [ ] File properties and visible labels contain no private identifiers.
-- [ ] A second reader has checked the final export against the data and manuscript.
-
-[Plan the export](journal_specs.md) · [Review the image](visual_review.md)
+[图表预设](journal_specs.md) · [研究参考](../README.md)

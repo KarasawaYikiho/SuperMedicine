@@ -1,9 +1,11 @@
 //! Local, content-addressed research library. A transaction always owns both
 //! the evidence and its index. No workspace slug or paper ID is a storage path.
+mod collections;
 mod import;
 mod legacy;
 mod retrieval;
 mod storage;
+pub(crate) use legacy::read_log_source;
 #[cfg(test)]
 mod tests;
 
@@ -17,9 +19,10 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
 
+pub use collections::CollectionInput;
 pub use import::MAX_FILE_BYTES;
 pub(crate) use retrieval::verify_sources;
-pub use retrieval::{Evidence, PaperMatches};
+pub use retrieval::{Evidence, PaperMatches, SearchDiagnostics, SearchReport};
 
 #[derive(Debug, Error)]
 pub enum LibraryError {
@@ -39,6 +42,14 @@ pub enum LibraryError {
     StalePaper,
     #[error("文献标识冲突，请核对 DOI 和 PMID。")]
     IdentityConflict,
+    #[error("请为证据集填写 1 至 80 个字的名称，并选择 1 至 20 个不重复的检索段落。")]
+    InvalidCollection,
+    #[error("此工作区已有同名证据集，请改用其他名称。")]
+    CollectionExists,
+    #[error("找不到此证据集，请刷新列表。")]
+    CollectionMissing,
+    #[error("证据集或原始文献已变化，请重新检索并保存。")]
+    StaleCollection,
     #[error("请检查笔记标题、内容和标签。")]
     InvalidNote,
     #[error("找不到该笔记，请刷新列表。")]
@@ -88,6 +99,10 @@ impl LibraryError {
             Self::PaperNotFound => "paper_not_found",
             Self::StalePaper => "paper_changed",
             Self::IdentityConflict => "paper_identity_conflict",
+            Self::InvalidCollection => "invalid_collection",
+            Self::CollectionExists => "collection_exists",
+            Self::CollectionMissing => "collection_not_found",
+            Self::StaleCollection => "collection_changed",
             Self::InvalidNote => "invalid_note",
             Self::NoteNotFound => "note_not_found",
             Self::StaleNote => "note_changed",

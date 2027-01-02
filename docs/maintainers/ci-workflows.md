@@ -1,31 +1,20 @@
 # GitHub Actions
 
-Start with the run's commit SHA and event. For pull requests, check both branch-protection summaries, `CI / Required Gate` and `OpenTUI / Required Gate`. Each depends on every job in its workflow.
-
-| Workflow | When it runs | Coverage |
-| --- | --- | --- |
-| `ci.yml` | Pull requests and pushes to `master` or `main`, manual runs | Documentation, native source and Web checks, Ruff, mypy, Linux Python 3.10–3.13, Windows and macOS Python 3.12, clean Wheel installation |
-| `opentui.yml` | Same events as CI | Bun renderer, input and navigation, Python bridge and dependency notices on Linux and Windows |
-| `nightly.yml` | 18:17 UTC daily or manually | All 12 Python and OS combinations, OpenTUI on three platforms, documentation and source distribution checks |
-| `package-smoke.yml` | Pull requests that touch packaging inputs, pushes to `main` or manual runs | Windows programs, installer lifecycle and ZIP validation |
-| `release.yml` | Successful `master` push CI, new Beta tags or manual runs | [Version, artifact and publication checks](../architecture/release-architecture.md) |
-
-The Python and OpenTUI matrices each call a shared workflow. Package Smoke and Release use the same Windows workflow. A push to `master` goes through Release verification once CI succeeds. This avoids a second Windows package for the same push.
-
-## Release triggers
-
-| Event | Result |
+| 工作流 | 触发与职责 |
 | --- | --- |
-| Successful CI for a push to this repository's `master` | Verify the upstream SHA. Reuse its Python results and run Windows packaging. |
-| Manual run with `dry_run` enabled, the default | Verify the selected commit and run Python tests alongside Windows builds. |
-| New `BetaX.Y.Z` tag, or manual run on the matching tag with `dry_run` disabled | Require version, tag, tests and archive verification to pass before publishing. |
+| `ci.yml` | 主分支、持续开发分支推送、面向主分支的拉取请求、手工调用和复用调用。并行验证源码、平台行为和 Windows 归档。 |
+| `package-smoke.yml` | CI 调用或手工启动。Windows 生成并自测一个归档，Ubuntu 按制品 ID 下载并同源复验。 |
+| `nightly.yml` | 复用完整 CI，检查默认分支与最新外部环境的兼容性。 |
+| `release.yml` | 手工调用执行验证。仅上游新建匹配版本的 Beta 标签可进入写入任务。 |
 
-Tag deletion and forced updates cannot publish. The automatic preview has read access. Only `publish-release` receives `contents: write`, and its API token is scoped to the publication step.
+## 阅读结果
 
-## Diagnose a failure
+先核对运行的 `head_sha`、触发事件和分支。`CI / Required Gate` 汇总源码检查、三平台矩阵和归档复验。某个任务失败时，从首次失败的具体步骤开始检查。取消的旧运行无法证明新提交的行为。
 
-1. Open the first failed job for the affected SHA. Inspect matrix entries before retrying.
-2. For version errors, compare `pyproject.toml`, the generated mirrors and the matching changelog heading. For artifact errors, compare the source SHA, artifact IDs and verification report.
-3. Retry a transient failure against the original revision. If the source must change, prepare a new revision. Leave published tags and assets intact.
+Linux 检查格式、依赖、WebAssembly 和真实无头 Chrome，并启用 Python、R 导入往返测试。Windows 覆盖桌面依赖和关闭默认功能后的命令行构建。macOS 检查原生测试。工作区使用锁文件和固定工具链。
 
-[Local checks](quality-gates.md) · [Release layout](../architecture/release-architecture.md)
+## 分发权限
+
+检查任务使用只读仓库权限。制品默认保留七天。发布任务只接受本次验证输出的制品 ID，在验证后才向发布工具提供写入凭据。手工检查与分支 CI 均不会创建标签或公开 Release。
+
+[归档与发布细节](../architecture/release-architecture.md) · [本地复现](quality-gates.md)

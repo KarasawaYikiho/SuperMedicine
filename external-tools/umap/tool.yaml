@@ -1,0 +1,32 @@
+id: umap
+language: python
+name: "Python UMAP 降维"
+description: "用 umap-learn 对数值列降维，返回坐标、散点图或摘要。"
+version: "1.1.0"
+entrypoint: runner.py
+dependencies: [numpy, pandas, matplotlib, umap-learn]
+inputs:
+  - name: input
+    type: "path:csv_or_tsv"
+    description: "提供带表头的 UTF-8 CSV 或 TSV 文本。省略时使用内置示例。"
+    required: false
+  - name: n-components
+    type: integer
+    description: "降维维数至少为 1，且需小于数据行数减 1。图片至少需要 2 维。"
+    default: 2
+    required: false
+  - name: n-neighbors
+    type: integer
+    description: "邻居数至少为 2，且需小于数据行数。"
+    default: 15
+    required: false
+  - name: seed
+    type: integer
+    description: "随机种子，可取 0 至 2147483647。"
+    default: 42
+    required: false
+outputs:
+  - name: output
+    type: "path:json_or_png_or_jpg_or_svg"
+    description: "json 返回全量坐标，png、jpg 或 svg 返回前两维散点图。省略时查看摘要。"
+    required: false

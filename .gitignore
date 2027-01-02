@@ -1,10 +1,17 @@
-# Build products and Python caches
+# Build products and local distribution checks
 /target/
+/release-notes.md
+/release-artifacts/
+/SuperMedicine.Beta*.zip.sha256
+*.exe
+*.zip
+*.wasm
+
+# External tool environments and legacy build caches
 /source-dist/
 /wheelhouse/
 /wheel-smoke/
 /*.spec
-/SuperMedicine.Beta*.zip.sha256
 __pycache__/
 *.py[cod]
 *.egg
@@ -17,11 +24,6 @@ build/
 build-pyinstaller/
 .installer-payload-stage/
 .release-zip-stage/
-release-artifacts/
-*.exe
-*.zip
-!tests/fixtures/**/*.exe
-!tests/fixtures/**/*.zip
 
 # Test, lint, type-check, and coverage output
 .pytest_cache/
@@ -39,11 +41,12 @@ tests/**/test_scratch_*.py
 tests/**/test_debug_*.py
 
 # Local runtime state
-.supermedicine/*
-!.supermedicine/policies/
-.supermedicine/policies/*
-!.supermedicine/policies/default.yaml
+.supermedicine/
 workspaces/
+*.sqlite
+*.sqlite3
+*.sqlite3-shm
+*.sqlite3-wal
 
 # Local assistant/editor state
 .claude/
@@ -65,7 +68,6 @@ codex_tmp/
 [Ss]uperpowers/
 
 # Local-only notes and scratch documents
-# Maintainer-facing repository docs are commit/upload eligible when curated.
 EXTERNAL_PROJECT_ANALYSIS.md
 failure_inventory.md
 *_plan_draft*.md

@@ -1,5 +1,11 @@
 //! Explicit, one-way import. Never follow the stored_path from a portable
 //! backup, trust its cached RAG index, or write into the original project.
+mod entries;
+mod source;
+#[cfg(test)]
+#[path = "tests/legacy.rs"]
+mod tests;
+
 use std::{collections::BTreeSet, fs, path::Path};
 
 use rusqlite::params;
@@ -14,6 +20,12 @@ use super::{
 
 const MAX_METADATA_BYTES: usize = 8 * 1024 * 1024;
 
+/// Reuse the same bounded, non-link file reader as explicit library migration.
+pub(crate) fn read_log_source(path: &Path) -> Result<Vec<u8>> {
+    let path = source::absolute(path).map_err(|_| LibraryError::InvalidLog)?;
+    source::read(&path, MAX_METADATA_BYTES).map_err(|_| LibraryError::InvalidLog)
+}
+
 struct Snapshot {
     filename: String,
     original_digest: String,
@@ -25,8 +37,8 @@ impl Snapshot {
     // A second directory listing alone cannot detect an edit during parsing.
     fn verify(&self, metadata: &Path, originals: &Path) -> Result<()> {
         let name = format!("{}.json", self.original_digest);
-        if digest(&storage::read(&metadata.join(name), MAX_METADATA_BYTES)?) != self.metadata_digest
-            || digest(&storage::read(
+        if digest(&source::read(&metadata.join(name), MAX_METADATA_BYTES)?) != self.metadata_digest
+            || digest(&source::read(
                 &originals.join(&self.filename),
                 MAX_FILE_BYTES,
             )?) != self.original_digest
@@ -40,6 +52,7 @@ impl Snapshot {
 #[derive(Deserialize)]
 struct Header {
     id: String,
+    instance_id: Option<String>,
     metadata_version: u32,
     display_name: Option<String>,
     created_at: Option<String>,
@@ -84,7 +97,7 @@ fn read_document(
     originals: &Path,
     name: &str,
 ) -> Result<(Document, Vec<u8>, Snapshot)> {
-    let raw = storage::read(&metadata.join(name), MAX_METADATA_BYTES)?;
+    let raw = source::read(&metadata.join(name), MAX_METADATA_BYTES)?;
     let record: Record = serde_json::from_slice(&raw).map_err(|_| LibraryError::InvalidLegacy)?;
     if record.id != record.sha256
         || record.id.len() != 64
@@ -101,7 +114,7 @@ fn read_document(
         return Err(LibraryError::InvalidLegacy);
     }
     let file = format!("{}{}", record.id, record.format);
-    let bytes = storage::read(&originals.join(&file), MAX_FILE_BYTES)?;
+    let bytes = source::read(&originals.join(&file), MAX_FILE_BYTES)?;
     if digest(&bytes) != record.id {
         return Err(LibraryError::InvalidLegacy);
     }
@@ -132,22 +145,33 @@ fn read_document(
 }
 
 impl Library {
-    /// Import the paper library and editable metadata, not provider secrets,
-    /// executable tools, notes, checkpoints or historical cached answers.
+    /// Import the paper library, confirmed private notes and dialog summaries.
+    /// No provider settings, tools, shared state, checkpoints or cached answers.
     /// Any identity conflict, orphan file or bad archive aborts this import.
     pub fn import_legacy(&self, project_root: &Path, ws: &str) -> Result<Workspace> {
         validate_workspace(ws)?;
-        let mut base = project_root.to_path_buf();
-        storage::directory(&base).map_err(|_| LibraryError::InvalidLegacy)?;
+        let project_root = source::absolute(project_root)?;
+        let mut base = project_root.clone();
+        if !source::directory(&base)? {
+            return Err(LibraryError::InvalidLegacy);
+        }
         for part in ["workspaces", ws] {
             base.push(part);
             storage::directory(&base).map_err(|_| LibraryError::InvalidLegacy)?;
         }
-        let header = storage::read(&base.join("workspace.yaml"), 64 * 1024)
+        let header = source::read(&base.join("workspace.yaml"), 64 * 1024)
             .map_err(|_| LibraryError::InvalidLegacy)?;
         let info: Header =
             yaml_serde::from_slice(&header).map_err(|_| LibraryError::InvalidLegacy)?;
-        if info.id != ws || info.metadata_version != 1 {
+        if info.id != ws
+            || info.metadata_version != 1
+            || info.instance_id.as_ref().is_some_and(|id| {
+                id.len() != 32
+                    || !id
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            })
+        {
             return Err(LibraryError::InvalidLegacy);
         }
         let papers = base.join("papers");
@@ -158,12 +182,14 @@ impl Library {
         }
         let records = names(&metadata)?;
         let files = names(&originals)?;
+        let created = info.created_at.as_deref().map(date).transpose()?;
+        let mut entries = entries::Sources::workspace(&base)?;
         self.transaction(None, true, |db| {
             insert_workspace(db, ws, info.display_name.as_deref())?;
-            if let Some(created) = info.created_at {
+            if let Some(created) = &created {
                 db.execute(
                     "UPDATE workspaces SET created_at=?2 WHERE id=?1",
-                    params![ws, date(&created)?],
+                    params![ws, created],
                 )?;
             }
             let mut remaining = files.clone();
@@ -179,8 +205,9 @@ impl Library {
                 }
                 snapshots.push(snapshot);
             }
+            entries.import(db, ws, created.as_deref(), info.instance_id.as_deref())?;
             for directory in [
-                project_root,
+                &project_root,
                 &project_root.join("workspaces"),
                 &base,
                 &papers,
@@ -197,10 +224,11 @@ impl Library {
             if !remaining.is_empty()
                 || files != names(&originals)?
                 || records != names(&metadata)?
-                || header != storage::read(&base.join("workspace.yaml"), 64 * 1024)?
+                || header != source::read(&base.join("workspace.yaml"), 64 * 1024)?
             {
                 return Err(LibraryError::InvalidLegacy);
             }
+            entries.verify(&base)?;
             get_workspace(db, ws)
         })
     }

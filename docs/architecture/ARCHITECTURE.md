@@ -1,56 +1,38 @@
-# System boundaries
+# Application boundaries
 
-The Rust application and Python compatibility edition serve the same browser assets from `core/web/frontend/`. The document's `data-runtime` marker selects the client API. Each runtime owns its server, permissions and data. A failed request stays with the selected runtime.
+SuperMedicine is a Cargo workspace. The product crate owns the application and the local server. The UI crate compiles to WebAssembly. A separate Rust maintenance executable validates repository metadata, drives a headless browser and verifies distributions.
 
-## Native boundaries
+## Clients
 
-```text
-Windows WebView ─┐
-Browser ─────────┴─ Axum ─┐
-Ratatui ──────────────────┼─ App ─┬─ Library
-Clap ─────────────────────┘       ├─ Research
-                                  └─ Built-in tools
-```
-
-The Windows shell uses Tao and Wry. Its WebView connects to the same embedded application that `web` serves on IPv4 loopback. The server checks the request authority, origin, fetch context and API header. These checks limit browser requests. Other local processes can also construct valid requests.
-
-The native data directory contains two SQLite stores.
-
-| Store | Responsibility |
+| Client | Responsibility |
 | --- | --- |
-| `library.sqlite3` | Workspace identity, original papers, pages, search index, notes and study records |
-| `research.sqlite3` | Model profiles, run audit and recovery checkpoints |
+| CLI | Parse commands, read structured input, collect explicit consent and print results |
+| Ratatui | Own terminal input, focus, wrapping and cancellation while services work in the background |
+| Axum | Serve an allowlist of embedded resources and the loopback HTTP API |
+| Browser | Render the workspace and track drafts by workspace instance and document |
+| Windows desktop | Bind a private listener, probe health, open WebView2 and close its service when the window exits |
 
-A workspace has a public ID and a distinct instance ID. Recreating a workspace changes its instance ID, so an old tab cannot edit its replacement. Study record updates and deletions also check a revision inside the write transaction. The schema migration adds record storage atomically.
+The desktop window accepts a small set of messages from its own workbench document for draft state and exit. The WebView has no general-purpose filesystem or command bridge. The standalone Web server can opt into graceful shutdown.
 
-Both editions use the same study record catalog and JSON format. The compatibility browser exchanges records as files. The native app can also save them in a workspace. File references remain text, and records stay outside evidence retrieval and model prompts. Native analysis tools accept structured parameters. Static templates contain instructions or data and cannot launch scripts.
+## Application services
 
-## Compatibility runtime
+The application resolves the current workspace and model, retrieves local evidence, checks permissions and records the outcome. The library owns documents, page text, per-workspace search, evidence collections, notes and revisioned forms. The research service owns provider selection, consent checks, model calls, checkpoints and retrieval review.
 
-```text
-Desktop ── managed server ─┐
-Browser ── FastAPI ───────┤
-OpenTUI ── Bun ↔ Python ──┼─ Services ─┬─ Workspace operations
-CLI ────── facade ────────┘            └─ Kernel ── Plugins, models and roles
-```
+Native analytics consume structured values. The same implementations serve CLI, Web and desktop requests. A registered tool has a fixed identifier and a typed input contract. External tools are reviewed and imported as manifest and script snapshots. Execution is a separate local CLI decision tied to a specific invocation.
 
-The terminal renderer communicates over an authenticated NDJSON bridge. The desktop starts its local server before opening the window. Each client delegates permission checks and task execution to the application. Python caches imported plugin modules for the process lifetime. Restart after changing a plugin or one of its imports.
+## Local state
 
-## Ownership
-
-| Layer | Responsibility |
+| Store | Contents and checks |
 | --- | --- |
-| Desktop, Web, terminal and CLI | Collect arguments, present results and signal cancellation |
-| Application services | Resolve workspace identity, validate inputs and prepare operations |
-| Native Research and Python Kernel | Enforce the [execution sequence](runtime-pipeline.md) for their respective runtimes |
-| Plugins and built-in tools | Validate action parameters, compute results and report missing dependencies |
-| Platform adapters | Supply role context and dispatch through an attached host when available |
+| `library.sqlite3` | Workspaces, originals, indexes, notes, form versions, tool selections and preferences. Mutations recheck the workspace instance inside transactions. |
+| `research.sqlite3` | Provider profiles, run identities, attempts, checkpoints and events. Network requests run outside database write transactions. |
+| Process memory | Active streams, bounded conversation cursors, draft state and temporary grants. Expired or mismatched cursors require a fresh conversation. |
+| Client preferences | Browser settings use client storage. Desktop appearance is saved through a dedicated local service. The terminal restores a stable page and valid workspace instance. |
 
-## State and trust
+Changing the display name of a workspace does not grant access to another instance. Recreating the same ID produces a new instance. The migration reader verifies originals, metadata and legacy journal snapshots before committing an imported workspace.
 
-- **Workspace selection.** Pass the workspace explicitly to scripts. A selection in another window grants no access. The compatibility edition keeps workspace files under `workspaces/<id>` and local state under `.supermedicine/`. [Migration](../guides/INSTALL.md#native) reads the old project and builds a separate native library.
-- **Permissions.** Python's `PermissionEngine.check()` evaluates protected operations. Full access still runs with the current operating system account's permissions.
-- **Model access.** Local indexing keeps retrieval on the machine. A remote model may receive the question and excerpts under the applicable authorization. The native runtime checks the current profile before sending them.
-- **Credentials.** On Windows the native store binds saved keys to the current user with DPAPI and to the provider, endpoint, API format and revision. If decryption fails, replace or clear the key before dispatch. Restrict access to databases, configuration and backups on every platform.
+## Resource boundary
 
-[Data management](../guides/WEB.md) · [Release layout](release-architecture.md) · [Security](../../SECURITY.md)
+The build compiles `supermedicine-ui` for `wasm32-unknown-unknown` in a separate Cargo target directory. wasm-bindgen generates browser bindings. Rust embeds the module, bootstrap, style sheets, HTML and template data into the application. There is no runtime source directory to host or compile.
+
+[Request lifecycle](runtime-pipeline.md) · [Public API](../api/README.md) · [Distribution](release-architecture.md)

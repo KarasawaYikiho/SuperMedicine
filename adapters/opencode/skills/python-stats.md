@@ -1,26 +1,12 @@
 ---
 name: supermedicine-python-stats
-description: Statistical analysis tools in Python — descriptive statistics, t-test, ANOVA, linear regression
+description: 复核统计结果
 ---
 
-# Summarize numeric data
+# 复核统计结果
 
-Identify the unit of observation and measurement scale. Count missing values and check for pairing or repeated measurements before comparing groups.
+技能标识 `python-stats` 用于兼容原宿主。工作台的内置计算由 Rust 完成。将 `{"action":"stats.descriptive","data":[1.2,2.3,3.1,4.0,5.2]}` 传给 `supermedicine analyze` 的标准输入。
 
-```python
-from plugins.tools.python_stats.main import execute
+核对观察单位、重复测量、配对关系和缺失记录。`stats.ttest` 使用 `group1` 和 `group2` 做独立样本 Welch 检验。`stats.anova` 使用 `groups`。`stats.regression` 要求 `x` 和 `y` 逐行对应。报告样本量、单位、假设、排除理由和估计不确定性。
 
-first = [1.2, 2.3, 3.1, 4.0, 5.2]
-second = [2.0, 2.5, 3.7, 4.8, 6.1]
-summary = execute("stats.descriptive", {"data": first})
-comparison = execute("stats.ttest", {"group1": first, "group2": second})
-assert summary["status"] == comparison["status"] == "success"
-```
-
-- Use `stats.descriptive` to check counts, means, medians and standard deviations.
-- Use `stats.ttest` for Welch's test on two independent groups with at least two observations each. State the group order when interpreting Cohen's d.
-- Pass a list of groups to `stats.anova` for a one-way comparison. For `stats.regression`, keep the `x` and `y` values aligned by observation.
-
-Report sample sizes, units, assumptions and exclusions. Check estimates and uncertainty against the input data. Identify any intervals the tool did not compute.
-
-For model review, share authorized summaries through the configured OpenAI-compatible, Anthropic-compatible or OpenRouter connection. Mask keys as `<redacted>`. If the bridge is missing, report that dispatch is unavailable.
+如需外部模型复核，请先确认服务地址和允许发送的内容。移除凭据和可识别记录，保留待人工复核的问题。宿主报告 `degraded` 时，内部角色尚未执行任务。

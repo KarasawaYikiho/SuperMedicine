@@ -1,42 +1,18 @@
 ---
 name: supermedicine-medical-citation
-description: Medical citation formatting — AMA and Vancouver styles
+description: 核对并格式化引用
 ---
 
-# Format a known source
+# 核对并格式化引用
 
-Look up `source_id` in the supplied `sources`. Resolve conflicting titles, dates or identifiers before formatting. Ask for the missing record if the lookup fails.
+从原始文献中核对题名、作者、期刊、年份和页码。将已核实的记录放入 `sources`，用 `source_id` 指明本次引用。向 `supermedicine standard standard.citation.ama` 或 `supermedicine standard standard.citation.vancouver` 的标准输入提供 JSON。
 
-Use `standard.citation.ama` or `standard.citation.vancouver` to preserve the connection to the source. This example uses a fictional journal article.
+示例使用虚构记录。
 
-```python
-from plugins.standards.medical_citation.main import execute
-
-article = {
-    "reference_type": "journal", "authors": ["Alex Example"],
-    "title": "A sample report", "journal": "Example Journal",
-    "year": 2024, "volume": "331", "pages": "1-2",
-}
-result = execute("standard.citation.ama", {
-    "source_id": "ref-1", "sources": {"ref-1": article},
-})
-assert result["status"] == "success"
-citation = result["output"]["citation"]
+```json
+{"source_id":"ref-1","sources":{"ref-1":{"reference_type":"journal","authors":["Alex Example"],"title":"A sample report","journal":"Example Journal","year":2024,"volume":"12","pages":"4-7"}}}
 ```
 
-For a verified record already in memory, the AMA formatter also accepts a typed article.
+找不到来源时请核对标识和文献记录。格式正确不能证明正文陈述已有证据支持。
 
-```python
-from plugins.standards.medical_citation.ama_format import AMAFormatter, JournalArticle
-
-formatter = AMAFormatter()
-citation = formatter.format_journal(JournalArticle(
-    authors=["Alex Example"], title="A sample report", journal="Example Journal",
-    year=2024, volume="331", pages="1-2",
-))
-assert "A sample report" in citation
-```
-
-Compare the formatted fields with the original publication. Read the cited passage and check that it supports the specific claim.
-
-For model review, share authorized fields through the configured OpenAI-compatible, Anthropic-compatible or OpenRouter connection. Mask keys as `<redacted>`. If the bridge is missing, report that dispatch is unavailable.
+如需外部模型复核，请先确认服务地址和允许发送的内容。移除凭据和可识别记录，保留待人工复核的问题。宿主报告 `degraded` 时，内部角色尚未执行任务。

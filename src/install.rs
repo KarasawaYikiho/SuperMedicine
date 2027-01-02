@@ -1,7 +1,12 @@
-//! Portable, single-executable install. The receipt proves which two names
-//! may change in this directory. It never supplies a deletion path.
+//! Portable CLI and Windows desktop installation. The receipt selects a fixed
+//! set of program names. It never supplies a deletion path.
+mod diagnostics;
+mod package;
+pub(crate) use diagnostics::diagnose;
 #[cfg(test)]
 mod tests;
+
+pub use package::{install_package, package_plan, self_test};
 
 use std::{
     fs::{self, File},
@@ -20,6 +25,10 @@ use crate::app::{Error, Result};
 const APP: &str = "SuperMedicine.exe";
 #[cfg(not(windows))]
 const APP: &str = "supermedicine";
+#[cfg(windows)]
+const GUI: &str = "SuperMedicineGUI.exe";
+#[cfg(not(windows))]
+const GUI: &str = "supermedicine-gui";
 const RECEIPT: &str = ".supermedicine-install.json";
 const LOCK: &str = ".supermedicine-install.lock";
 const COLLISION: &str = "目标文件未登记、已改变或与安装记录不符，未覆盖已有文件。";
@@ -41,9 +50,21 @@ struct Receipt {
     executable: String,
     version: String,
     sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gui_sha256: Option<String>,
 }
 
 impl Receipt {
+    fn matches_target(&self, target: &Path) -> bool {
+        self.target == target
+            && self.product == "supermedicine-native"
+            && self.executable == APP
+            && !self.version.trim().is_empty()
+            && matches!(
+                (self.schema, self.gui_sha256.is_some()),
+                (1, false) | (2, true)
+            )
+    }
     fn new(target: &Path, sha256: String) -> Self {
         Self {
             schema: 1,
@@ -52,6 +73,15 @@ impl Receipt {
             executable: APP.into(),
             version: env!("CARGO_PKG_VERSION").into(),
             sha256,
+            gui_sha256: None,
+        }
+    }
+
+    fn files(&self) -> &'static [&'static str] {
+        if self.gui_sha256.is_some() {
+            &[APP, GUI, RECEIPT]
+        } else {
+            &[APP, RECEIPT]
         }
     }
 }
@@ -144,11 +174,34 @@ fn directory(path: &Path) -> Result<PathBuf> {
     }
 }
 
-fn hash(path: &Path) -> Result<String> {
+fn open_regular(path: &Path) -> Result<File> {
     if !inspect(path)?.is_some_and(|m| m.is_file() && m.len() > 0) {
         return Err(Error::Invalid(COLLISION));
     }
-    let mut reader = File::open(path).map_err(io_error)?;
+    let file = File::open(path).map_err(io_error)?;
+    #[cfg(windows)]
+    if winapi_util::file::information(&file)
+        .map_err(io_error)?
+        .number_of_links()
+        != 1
+    {
+        return Err(Error::Invalid(COLLISION));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if file.metadata().map_err(io_error)?.nlink() != 1 {
+            return Err(Error::Invalid(COLLISION));
+        }
+    }
+    Ok(file)
+}
+
+fn hash(path: &Path) -> Result<String> {
+    hash_stream(open_regular(path)?)
+}
+
+fn hash_stream(mut reader: impl Read) -> Result<String> {
     let mut digest = Sha256::new();
     let mut buffer = [0_u8; 64 * 1024];
     loop {
@@ -161,27 +214,43 @@ fn hash(path: &Path) -> Result<String> {
     Ok(crate::checksum::hex(&digest.finalize()))
 }
 
+fn read_receipt(path: &Path) -> Result<Receipt> {
+    let mut bytes = Vec::new();
+    open_regular(path)?
+        .take(16385)
+        .read_to_end(&mut bytes)
+        .map_err(io_error)?;
+    if bytes.len() > 16384 {
+        return Err(Error::Invalid(COLLISION));
+    }
+    serde_json::from_slice(&bytes).map_err(|_| Error::Invalid(COLLISION))
+}
+
 /// Compare with the canonical target even while checking a backup. A copied
 /// receipt never establishes ownership in an unrelated folder.
 fn inventory(folder: &Path, target: &Path) -> Result<Option<Receipt>> {
     let application = folder.join(APP);
     let receipt = folder.join(RECEIPT);
+    let gui = folder.join(GUI);
+    let legacy = folder.join(".supermedicine");
+    if inspect(&legacy)?.is_some() && inspect(&legacy.join("install-record.json"))?.is_some() {
+        return Err(Error::Invalid(
+            "此处有旧版安装记录。请另选空目录，保留原目录和用户数据。",
+        ));
+    }
     match (inspect(&application)?, inspect(&receipt)?) {
-        (None, None) => return Ok(None),
+        (None, None) if inspect(&gui)?.is_none() => return Ok(None),
         (Some(a), Some(r)) if a.is_file() && r.is_file() && (1..=16384).contains(&r.len()) => (),
         _ => return Err(Error::Invalid(COLLISION)),
     }
-    let file = File::open(receipt).map_err(io_error)?;
-    let current: Receipt =
-        serde_json::from_reader(file.take(16385)).map_err(|_| Error::Invalid(COLLISION))?;
-    if current.target != target
-        || current.schema != 1
-        || current.product != "supermedicine-native"
-        || current.executable != APP
-        || current.version.trim().is_empty()
-        || current.sha256 != hash(&application)?
-    {
+    let current = read_receipt(&receipt)?;
+    if !current.matches_target(target) || current.sha256 != hash(&application)? {
         return Err(Error::Invalid(COLLISION));
+    }
+    match (current.schema, &current.gui_sha256) {
+        (1, None) if inspect(&gui)?.is_none() => (),
+        (2, Some(expected)) if hash(&gui)? == *expected => (),
+        _ => return Err(Error::Invalid(COLLISION)),
     }
     Ok(Some(current))
 }
@@ -207,13 +276,14 @@ impl Drop for Guard {
 
 struct Staged {
     application: TempPath,
+    gui: Option<TempPath>,
     receipt: TempPath,
     expected: Receipt,
 }
 
-fn stage(root: &Path, source: &Path, expected: Receipt) -> Result<Staged> {
+fn stage_program(root: &Path, source: &Path, sha256: &str) -> Result<TempPath> {
     let mut app = NamedTempFile::new_in(root).map_err(io_error)?;
-    io::copy(&mut File::open(source).map_err(io_error)?, &mut app).map_err(io_error)?;
+    io::copy(&mut open_regular(source)?, &mut app).map_err(io_error)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -222,15 +292,26 @@ fn stage(root: &Path, source: &Path, expected: Receipt) -> Result<Staged> {
             .map_err(io_error)?;
     }
     app.as_file().sync_all().map_err(io_error)?;
-    if hash(app.path())? != expected.sha256 {
+    if hash(app.path())? != sha256 {
         return Err(Error::Invalid("源程序在复制期间发生变化，请重新安装。"));
     }
+    Ok(app.into_temp_path())
+}
+
+fn stage(root: &Path, source: &Path, gui: Option<&Path>, expected: Receipt) -> Result<Staged> {
+    let application = stage_program(root, source, &expected.sha256)?;
+    let gui = match (gui, &expected.gui_sha256) {
+        (Some(source), Some(digest)) => Some(stage_program(root, source, digest)?),
+        (None, None) => None,
+        _ => return Err(Error::Invalid(COLLISION)),
+    };
     let mut record = NamedTempFile::new_in(root).map_err(io_error)?;
     serde_json::to_writer_pretty(&mut record, &expected).map_err(io_error)?;
     record.write_all(b"\n").map_err(io_error)?;
     record.as_file().sync_all().map_err(io_error)?;
     Ok(Staged {
-        application: app.into_temp_path(),
+        application,
+        gui,
         receipt: record.into_temp_path(),
         expected,
     })
@@ -245,21 +326,21 @@ fn restore(from: &Path, to: &Path) -> Result<()> {
 }
 
 // TempDir::close recursively removes *everything*, including unexpected files
-// introduced by another process. Only discard the two verified old names.
+// introduced by another process. Only discard the verified old names.
 fn clean_backup(folder: &Path, target: &Path, saved: Option<&Receipt>) -> Result<()> {
     if !inspect(folder)?.is_some_and(|m| m.is_dir()) || inventory(folder, target)?.as_ref() != saved
     {
         return Err(Error::Invalid(RECOVERY));
     }
+    let owned = saved.map(Receipt::files).unwrap_or_default();
     for entry in fs::read_dir(folder).map_err(io_error)? {
         let name = entry.map_err(io_error)?.file_name();
-        if saved.is_none() || (name != APP && name != RECEIPT) {
+        if !owned.iter().any(|&file| name == file) {
             return Err(Error::Invalid(RECOVERY));
         }
     }
-    if saved.is_some() {
-        fs::remove_file(folder.join(APP)).map_err(io_error)?;
-        fs::remove_file(folder.join(RECEIPT)).map_err(io_error)?;
+    for name in owned {
+        fs::remove_file(folder.join(name)).map_err(io_error)?;
     }
     fs::remove_dir(folder).map_err(io_error)
 }
@@ -277,13 +358,13 @@ fn replace(root: &Path, before: Option<&Receipt>, staged: Option<Staged>) -> Res
         if inventory(root, root)?.as_ref() != before {
             return Err(Error::Invalid(COLLISION));
         }
-        if before.is_some() {
-            for name in [APP, RECEIPT] {
+        if let Some(old) = before {
+            for &name in old.files() {
                 let destination = backup.path().join(name);
                 if inspect(&destination)?.is_some() {
                     return Err(Error::Invalid(COLLISION));
                 }
-                fs::rename(root.join(name), destination).map_err(io_error)?;
+                restore(&root.join(name), &destination)?;
                 saved.push(name);
             }
             if inventory(backup.path(), root)?.as_ref() != before {
@@ -291,7 +372,10 @@ fn replace(root: &Path, before: Option<&Receipt>, staged: Option<Staged>) -> Res
             }
         }
         if let Some(next) = staged {
-            for (file, name) in [(next.application, APP), (next.receipt, RECEIPT)] {
+            let files = std::iter::once((next.application, APP))
+                .chain(next.gui.map(|gui| (gui, GUI)))
+                .chain(std::iter::once((next.receipt, RECEIPT)));
+            for (file, name) in files {
                 let digest = hash(&file)?;
                 file.persist_noclobber(root.join(name)).map_err(io_error)?;
                 published.push((name, digest));
@@ -328,57 +412,156 @@ fn replace(root: &Path, before: Option<&Receipt>, staged: Option<Staged>) -> Res
     Ok(clean_backup(backup.path(), root, before).is_err())
 }
 
-fn report(action: &str, dry_run: bool, cleanup_pending: bool) -> Value {
+fn report(action: &str, dry_run: bool, cleanup_pending: bool, files: &[&str]) -> Value {
     json!({
-        "action":action,"dry_run":dry_run,"files":[APP,RECEIPT],
+        "action":action,"dry_run":dry_run,"files":files,
         "preserve_user_data":true,"cleanup_pending":cleanup_pending,
         "warning":if cleanup_pending {Some("程序文件已切换，旧备份仍被占用，请关闭程序后核对 .sm-rollback- 目录。")} else {None}
     })
 }
 
 pub fn install(target: &Path, source: &Path, dry_run: bool) -> Result<Value> {
+    installation(target, source, None)?.execute(true, dry_run)
+}
+
+fn check_empty(root: &Path, locked: bool) -> Result<()> {
+    if inspect(root)?.is_some() {
+        for entry in fs::read_dir(root).map_err(io_error)? {
+            let name = entry.map_err(io_error)?.file_name();
+            if !locked || name != LOCK {
+                return Err(Error::Invalid(
+                    "首次安装请使用空目录，已有文件将保留在原处。",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+struct Sources {
+    cli: PathBuf,
+    gui: Option<PathBuf>,
+    expected: Receipt,
+}
+
+/// Bind a confirmation to the inspected installation and source hashes.
+/// The caller cannot supply filenames or mutate the plan after preview.
+pub struct Plan {
+    root: PathBuf,
+    action: &'static str,
+    before: Option<Receipt>,
+    sources: Option<Sources>,
+}
+
+fn installation(target: &Path, source: &Path, gui: Option<&Path>) -> Result<Plan> {
     let root = directory(target)?;
-    let sha256 = hash(source)?;
+    let mut expected = Receipt::new(&root, hash(source)?);
+    if let Some(path) = gui {
+        expected.schema = 2;
+        expected.gui_sha256 = Some(hash(path)?);
+    }
     let before = inventory(&root, &root)?;
     let action = match &before {
-        Some(r) if r.sha256 == sha256 && r.version == env!("CARGO_PKG_VERSION") => "unchanged",
+        Some(r) if r == &expected => "unchanged",
+        Some(r) if r.schema == 2 && gui.is_none() => {
+            return Err(Error::Invalid(
+                "此目录已安装图形工作台。请使用完整安装器更新。",
+            ));
+        }
         Some(_) => "update",
-        None => "install",
+        None => {
+            if gui.is_some() {
+                check_empty(&root, false)?;
+            }
+            "install"
+        }
     };
-    if dry_run || action == "unchanged" {
-        return Ok(report(action, dry_run, false));
-    }
-    fs::create_dir_all(&root).map_err(io_error)?;
-    let root = directory(&root)?;
-    let _guard = Guard::acquire(&root)?;
-    let next = stage(&root, source, Receipt::new(&root, sha256))?;
-    let pending = replace(&root, before.as_ref(), Some(next))?;
-    Ok(report(action, false, pending))
+    Ok(Plan {
+        root,
+        action,
+        before,
+        sources: Some(Sources {
+            cli: source.into(),
+            gui: gui.map(PathBuf::from),
+            expected,
+        }),
+    })
 }
 
 pub fn uninstall(target: &Path, confirm: bool, dry_run: bool) -> Result<Value> {
+    uninstall_plan(target)?.execute(confirm, dry_run)
+}
+
+pub fn uninstall_plan(target: &Path) -> Result<Plan> {
     let root = directory(target)?;
     let before =
         inventory(&root, &root)?.ok_or(Error::Invalid("目标目录中没有已登记的原生程序。"))?;
-    if dry_run {
-        return Ok(report("uninstall", true, false));
+    Ok(Plan {
+        root,
+        action: "uninstall",
+        before: Some(before),
+        sources: None,
+    })
+}
+
+impl Plan {
+    pub fn action(&self) -> &'static str {
+        self.action
     }
-    if !confirm {
-        return Err(Error::Invalid(
-            "请先用 --dry-run 预览，再用 --confirm 确认卸载。",
-        ));
+
+    pub fn execute(self, confirm: bool, dry_run: bool) -> Result<Value> {
+        let Self {
+            root,
+            action,
+            before,
+            sources,
+        } = self;
+        let files = sources
+            .as_ref()
+            .map(|s| &s.expected)
+            .or(before.as_ref())
+            .ok_or(Error::Internal)?
+            .files();
+        if dry_run || action == "unchanged" {
+            return Ok(report(action, dry_run, false, files));
+        }
+        if !confirm {
+            return Err(Error::Invalid(
+                "请先用 --dry-run 预览，再用 --confirm 确认操作。",
+            ));
+        }
+        let root = directory(&root)?;
+        if sources.is_some() && before.is_none() {
+            fs::create_dir_all(&root).map_err(io_error)?;
+        }
+        let root = directory(&root)?;
+        #[cfg(windows)]
+        if sources.is_none()
+            && std::env::current_exe()
+                .and_then(fs::canonicalize)
+                .map_err(io_error)?
+                == root.join(APP)
+        {
+            return Err(Error::Invalid(
+                "请关闭已安装的程序，并从目标目录外的副本执行卸载。",
+            ));
+        }
+        let _guard = Guard::acquire(&root)?;
+        let next = if let Some(mut sources) = sources {
+            if sources.gui.is_some() && before.is_none() {
+                check_empty(&root, true)?;
+            }
+            sources.expected.target = root.clone();
+            Some(stage(
+                &root,
+                &sources.cli,
+                sources.gui.as_deref(),
+                sources.expected,
+            )?)
+        } else {
+            None
+        };
+        let pending = replace(&root, before.as_ref(), next)?;
+        Ok(report(action, false, pending, files))
     }
-    #[cfg(windows)]
-    if std::env::current_exe()
-        .and_then(fs::canonicalize)
-        .map_err(io_error)?
-        == root.join(APP)
-    {
-        return Err(Error::Invalid(
-            "请关闭已安装的程序，并从目标目录外的副本执行卸载。",
-        ));
-    }
-    let _guard = Guard::acquire(&root)?;
-    let pending = replace(&root, Some(&before), None)?;
-    Ok(report("uninstall", false, pending))
 }

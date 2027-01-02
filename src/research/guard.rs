@@ -280,13 +280,20 @@ struct Rule {
 }
 
 impl Rule {
+    fn pattern(p: &str, value: &str) -> bool {
+        p == value
+            || p.strip_suffix('*')
+                .is_some_and(|prefix| value.starts_with(prefix))
+    }
+
+    fn invalid_scope(&self) -> bool {
+        self.scope.matches('*').count() > 1
+            || (!self.scope.ends_with('*') && self.scope.contains('*'))
+            || self.scope.contains(['[', ']', '?'])
+    }
+
     fn matches(&self, action: &str, scope: &str) -> bool {
-        let pattern = |p: &str, value: &str| {
-            p == value
-                || p.strip_suffix('*')
-                    .is_some_and(|prefix| value.starts_with(prefix))
-        };
-        pattern(&self.action, action) && pattern(&self.scope, scope)
+        Self::pattern(&self.action, action) && Self::pattern(&self.scope, scope)
     }
 }
 
@@ -324,7 +331,7 @@ struct Policy {
 
 /// When an external policy directory exists, a missing role or broken policy
 /// cannot silently restore access. Reload before every new or resumed dispatch.
-pub(super) fn permissions(path: &Path, multi: bool, remote: bool, online: bool) -> Result<()> {
+fn read_policies(path: &Path) -> Result<Vec<Policy>> {
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_dir() && !linked(&meta) => (),
         _ => return Err(E::Policy),
@@ -367,9 +374,7 @@ pub(super) fn permissions(path: &Path, multi: bool, remote: bool, online: bool) 
                             || (matches!(
                                 r.action.as_str(),
                                 "execute" | "plan" | "llm.chat" | "rag.query" | "*"
-                            ) && (r.scope.matches('*').count() > 1
-                                || (!r.scope.ends_with('*') && r.scope.contains('*'))
-                                || r.scope.contains(['[', ']', '?'])))
+                            ) && r.invalid_scope())
                     })
             {
                 return Err(E::Policy);
@@ -377,6 +382,35 @@ pub(super) fn permissions(path: &Path, multi: bool, remote: bool, online: bool) 
             policies.push(policy);
         }
     }
+    Ok(policies)
+}
+
+pub(super) fn tool_permissions(path: &Path, scope: &str) -> Result<()> {
+    let policies = read_policies(path)?;
+    let mut roles = policies.iter().filter(|p| p.agent_id == "delta");
+    let rules = &roles.next().ok_or(E::Policy)?.permissions;
+    // Imported code runs with user privileges. Do not promise to enforce a
+    // network restriction that an unsandboxed interpreter could circumvent.
+    if roles.next().is_some()
+        || !rules.hard_limits.network_access
+        || !rules.hard_limits.external_api
+        || rules.allowed.iter().chain(&rules.denied).any(|r| {
+            (Rule::pattern(&r.action, "tool.run") || Rule::pattern(&r.action, "execute"))
+                && r.invalid_scope()
+        })
+        || !rules.allowed.iter().any(|r| r.matches("tool.run", scope))
+        || rules
+            .denied
+            .iter()
+            .any(|r| r.matches("tool.run", scope) || r.matches("execute", "tool.run"))
+    {
+        return Err(E::Policy);
+    }
+    Ok(())
+}
+
+pub(super) fn permissions(path: &Path, multi: bool, remote: bool, online: bool) -> Result<()> {
+    let policies = read_policies(path)?;
     let roles: &[&str] = if multi {
         &["delta", "alpha", "beta", "gamma"]
     } else {

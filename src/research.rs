@@ -37,6 +37,10 @@ pub(crate) fn sensitive_input(value: &str) -> bool {
 pub enum ResearchError {
     #[error("模型配置无效。请检查模型名称、接口类型和服务地址。")]
     Config,
+    #[error(
+        "请检查 rag 检索配置。top_k 须为 1 到 32 的整数，max_context_chars 须为 0 到 65536 的整数，min_score 须为非负有限数。"
+    )]
+    RetrievalConfig,
     #[error("该配置由环境或外部配置文件提供，请在原处修改。")]
     ReadOnly,
     #[error("请选择已配置的模型，并为远程服务设置密钥。")]
@@ -85,6 +89,7 @@ impl ResearchError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::Config => "invalid_provider_options",
+            Self::RetrievalConfig => "invalid_retrieval_limits",
             Self::ReadOnly => "read_only_provider",
             Self::Unconfigured => "missing_provider",
             Self::KeyChange => "credential_change_required",

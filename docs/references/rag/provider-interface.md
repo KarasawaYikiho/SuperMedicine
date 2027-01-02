@@ -1,34 +1,42 @@
-# Retrieval provider contract
+# 本地检索与证据集
 
-The Python service in `core/services/rag.py` selects the workspace index and constructs the evidence sent to the model. Provider adapters live in `plugins/rag/providers.py` and `plugins/rag/pubmed_provider.py`. The Rust edition stores its index separately in SQLite.
+工作区中的文献原件、页面、分段和倒排索引共同保存在本机库。`paper search` 和阅读器使用同一份已核验文本。PubMed 与 Crossref 的在线查询是独立操作，用户选择导入后文献才进入工作区。
 
-## Operations
+## 排序与范围
 
-| Operation | Provider responsibility |
+检索词会转为小写，连续汉字按相邻双字切分。普通段落按 1,200 个字符分段，相邻片段最多重叠 150 个字符。BM25 使用当前范围中的词频与段落长度排序。分数用于给本次匹配排序。
+
+| 请求 | 范围 |
 | --- | --- |
-| `connect()` | Return readiness metadata or a structured provider error. |
-| `query(text, top_k=5)` | Rank matches and return a result envelope. Pass the query positionally because implementations use different parameter names. |
-| `store_context(key, data)` | Store context in the selected provider scope. The base implementation uses memory. |
-| `retrieve_context(key)` | Retrieve the value or return `None` for an absent key. |
+| `paper search` | 当前工作区，默认 10 条，允许 1 至 100 条 |
+| 工作区问答 | 从当前文献库挑选相关片段，并在作答前核对来源 |
+| 阅读器有选文 | 逐字核对当前页，处理 CRLF 与 LF 的换行差异 |
+| 阅读器未选文 | 先读取当前页，再按问题在该篇论文内排序补充，合计最多六段 |
+| 全文查找 | 返回实际页码与 UTF-16 起止位置。最多返回 10,000 处并记录是否截断 |
 
-Construct results with `make_rag_result`. The canonical fields are `status`, `provider`, `items`, `errors` and `metadata`. Each item should preserve its identifier, source or title, snippet, relevance score and available page information. The helper redacts sensitive fields and derives `results`, `relevance_scores` and `source_metadata` for older callers.
+运行 `paper search 关键词 --diagnostics` 查看当前范围中的索引段数、命中词数、原始匹配数和实际返回数。一次检索会同时生成这些统计和检索结果。
 
-## Configuration and outcomes
+## 问答的来源预算
 
-The service defaults to local retrieval with `top_k=6`, `min_score=0.05` and a shared budget of 12,000 excerpt characters. It filters low scores, drops blank snippets and deduplicates by source, ID and content hash. A provider score ranks matches within a search.
+可在 `SM_CONFIG` 指定的 YAML 中设置以下参数。工作区问答采用 `min_score` 过滤低分段落，默认阈值为 0。阅读器优先保留当前页，选文超过字符预算时会提示缩短选文。
 
-| Situation | Service behavior |
-| --- | --- |
-| Local lookup | Read the selected `documents.json` and rank the current snapshot. A corrupt or unreadable index blocks generation with `rag_index_corrupt`. |
-| Hybrid search | Start with local results. Under `external_fallback=local_only`, skip PubMed once either the item or text budget is full. |
-| PubMed search | The service checks local evidence first and makes a permission-checked external request when allowed. A local-only request or a zero text budget prevents external retrieval. |
-| External failure | The local fallback reports `degraded` with available sources. A required lookup under `external_fallback=error` blocks generation with `rag_external_unavailable`. |
-| Paper reader | Verify the workspace instance, paper, page and selected text. The Python reader takes evidence from that page. A local match may locate a passage on a long page. |
+```yaml
+rag:
+  top_k: 6
+  max_context_chars: 12000
+  min_score: 0
+```
 
-Use a positive integer for `top_k`, a finite nonnegative `min_score`, a nonnegative character budget and a timeout of 1–120 seconds. Chunk overlap must be nonnegative and smaller than chunk size. Direct `rag.query` calls default to local search unless the caller requests another provider.
+`top_k` 范围为 1–32，`max_context_chars` 范围为 0–65,536。字符预算为 0 时不发送来源片段。该预算与对话历史的 Token 预算分别计算。
 
-## Review a result
+## 保存检索结果
 
-Distinguish a successful search with no matches (`empty`) from one that supplied evidence (`used`). Record the reason when a control or deterministic task skips automatic retrieval. Keep private endpoints, request bodies and credentials out of diagnostics.
+用 `collection store 名称 --query 关键词` 保存已排序的片段，也可从标准输入提供 `key` 和 `data`。后者需要完整检索结果。服务会核对文献身份、原文、页码和定位信息。
 
-[Workspace configuration](../../guides/getting-started.md) · [Execution order](../../architecture/runtime-pipeline.md)
+`collection list` 返回集合摘要。`collection retrieve 名称` 和 `collection export 名称` 会复核原件、页面和段落。文献被删除或来源失效时，请重新检索并选择证据。删除集合需要提供列表中的集合 ID，不影响论文原件。
+
+## 检查结论
+
+确认工作区与文献正确，再核对页码、原句和相邻段落。检索无结果时调整关键词或导入可检索的文本。存储检查失败时先处理文件或索引问题，保留原件和备份。
+
+[命令行示例](../../examples/README.md) · [问答流程](../../architecture/runtime-pipeline.md)

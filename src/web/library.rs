@@ -4,7 +4,7 @@ use super::{
 };
 use crate::{
     app::{Context, Conversation, PaperQuestion, ReaderTurn},
-    journal::{self, NoteEdit, Scope},
+    journal::{self, NoteEdit, NoteExport, NoteFormat, Scope},
     library::{ImportResult, Library, MAX_FILE_BYTES, Metadata, Workspace},
     online,
     research::{Answer, AskOptions, progress as stages},
@@ -35,6 +35,7 @@ pub(super) fn routes() -> Router<App> {
             get(paper).patch(edit).delete(delete),
         )
         .route("/workspaces/{ws}/papers/{id}/enrich", post(enrich))
+        .route("/workspaces/{ws}/papers/{id}/original", get(original))
         .route("/workspaces/{ws}/papers/{id}/pages/{page}", get(page))
         .route(
             "/workspaces/{ws}/papers/{id}/find",
@@ -57,6 +58,10 @@ pub(super) fn routes() -> Router<App> {
         .route("/workspaces/{ws}/runs", get(runs))
         .route("/chat", post(chat))
         .route("/chat/context", post(context))
+        .route(
+            "/chat/context/clear",
+            post(clear_branches).layer(DefaultBodyLimit::max(24 * 1024)),
+        )
         .route("/chat/progress/{id}", get(progress))
 }
 
@@ -143,6 +148,25 @@ async fn delete(
     bound(&app, &h, &ws)?.delete_paper(&ws, &id, &body.confirm)?;
     success()
 }
+async fn original(
+    State(app): State<App>,
+    h: HeaderMap,
+    Path((ws, id)): Path<(String, String)>,
+) -> Result<Response> {
+    let library = bound(&app, &h, &ws)?;
+    let bytes = app
+        .blocking(move || Ok(library.original(&ws, &id)?))
+        .await?;
+    // Never render an uploaded file as an active document on the app origin.
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/octet-stream"),
+            (header::CONTENT_DISPOSITION, "attachment"),
+        ],
+        bytes,
+    )
+        .into_response())
+}
 async fn page(
     State(app): State<App>,
     h: HeaderMap,
@@ -206,6 +230,8 @@ struct Search {
     q: String,
     limit: Option<usize>,
     source: Option<String>,
+    #[serde(default)]
+    diagnostics: bool,
 }
 async fn search(
     State(app): State<App>,
@@ -214,10 +240,14 @@ async fn search(
     Query(query): Query<Search>,
 ) -> Reply {
     let library = bound(&app, &h, &ws)?;
-    let records = app
-        .blocking(move || Ok(library.search(&ws, &query.q, query.limit.unwrap_or(10))?))
+    let report = app
+        .blocking(move || Ok(library.search_report(&ws, &query.q, query.limit.unwrap_or(10))?))
         .await?;
-    payload(records)
+    if query.diagnostics {
+        payload(report)
+    } else {
+        payload(report.hits)
+    }
 }
 async fn lookup(State(app): State<App>, Query(query): Query<Search>) -> Reply {
     app.research.authorize_online()?;
@@ -266,15 +296,14 @@ async fn import_online(
 }
 #[derive(Deserialize, Default)]
 #[serde(default)]
-struct Export {
+struct NoteList {
     include_general: bool,
-    format: Option<String>,
 }
 async fn notes(
     State(app): State<App>,
     h: HeaderMap,
     Path(ws): Path<String>,
-    Query(query): Query<Export>,
+    Query(query): Query<NoteList>,
 ) -> Reply {
     payload(bound(&app, &h, &ws)?.notes(&ws, query.include_general)?)
 }
@@ -282,12 +311,15 @@ async fn export(
     State(app): State<App>,
     h: HeaderMap,
     Path(ws): Path<String>,
-    Json(data): Json<Export>,
+    Json(data): Json<NoteExport>,
 ) -> Reply {
-    if data.format.as_deref() != Some("json") {
-        return Err(Error::Invalid("请选择 JSON 格式。"));
+    let notes = data.select(&bound(&app, &h, &ws)?, &ws)?;
+    match data.format {
+        NoteFormat::Json => payload(notes),
+        NoteFormat::Markdown => payload(json!({
+            "format":"md", "count":notes.len(), "content":NoteExport::markdown(&notes)
+        })),
     }
-    payload(bound(&app, &h, &ws)?.notes(&ws, data.include_general)?)
 }
 async fn suggest(
     State(app): State<App>,
@@ -431,6 +463,27 @@ async fn progress(
         .progress
         .read(&id, ws, instance, query.paper_id.as_deref())?;
     payload(json!({"status":"success","phase":phase}))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClearBranches {
+    workspace_id: String,
+    paper_id: Option<String>,
+    cursors: Vec<String>,
+}
+async fn clear_branches(
+    State(app): State<App>,
+    h: HeaderMap,
+    Json(data): Json<ClearBranches>,
+) -> Reply {
+    app.clear_branches(
+        &data.workspace_id,
+        instance(&h)?,
+        data.paper_id.as_deref(),
+        &data.cursors,
+    )?;
+    success()
 }
 
 #[derive(Deserialize)]

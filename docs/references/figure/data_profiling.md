@@ -1,19 +1,20 @@
-# Read a data profile
+# 核对数据概览
 
-First complete this sentence in your notes. “Each row represents one ___.” A table of 60 visits from 20 people has 60 rows and 20 participants. Use the count that answers the question in your caption.
+首先说明每行数据对应的单位。20 人各有 3 次访视会产生 60 行。图注应分别写明参与人数、观测次数与进入本次分析的记录数。
 
-## Check the table
+## 输入核对
 
-| Inspect | What can go wrong | What to record |
-| --- | --- | --- |
-| Key and time | A join duplicates visits or attaches outcomes to the wrong person | Unique record key, repeated observations and sort order |
-| Type and unit | An ID looks numeric or visits sort alphabetically | Measurement units, category order and date format |
-| Group size | One group has fewer observed values than the others | Total and plotted counts by group |
-| Missingness | Dropping missing values separately changes the pairs | Required columns and complete rows for each panel |
-| Range and shape | Rounding, mixed units or a few extremes dominate the summary | Raw extremes, transformations and reasons for exclusions |
+1. 确认行标识、时间点和分组条件，调查重复行与未配对的记录。
+2. 将标识符和分类编码从连续变量中分离。检查时间和计量单位是否一致。
+3. 分列记录有效值、缺失值、最小值、最大值与异常范围。图表输入中用 `null` 表示缺失，保留真实零值。
+4. 对照筛选前后的样本数。多列分析还要核对需要共同完整的行。
 
-## Reconcile the counts
+## 查看图表概览
 
-For a scatter plot with 40 rows, suppose 3 rows lack x, 4 lack y and 1 lacks both. The plot should contain **34 complete pairs**. Count the shared missing row once. If fewer marks appear, check for overlapping points and additional filters.
+```powershell
+'{"series":[{"name":"Score","values":[2,null,4]}]}' | supermedicine figure figure-profile.profile
+```
 
-[Choose a chart](chart_selection.md) · [Diagnose a plot](viz_pitfalls.md)
+检查返回的 `output.profile`，对照原表再选择图形。统计方法的输入要求可能比绘图严格。
+
+[按问题选图](chart_selection.md) · [常见问题](viz_pitfalls.md)

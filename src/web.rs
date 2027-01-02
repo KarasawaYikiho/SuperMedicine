@@ -2,8 +2,12 @@
 //! static-file root. Only the assets compiled into this binary can be served.
 mod appearance;
 mod artifacts;
+mod collections;
+mod frontend;
+pub(crate) use frontend::embedded_inventory;
 mod library;
 mod records;
+mod studies;
 mod system;
 #[cfg(test)]
 mod tests;
@@ -15,7 +19,7 @@ use axum::{
     extract::{DefaultBodyLimit, Request, State},
     http::{HeaderMap, Method, StatusCode, header},
     middleware::{self, Next},
-    response::{Html, IntoResponse, Response},
+    response::{IntoResponse, Response},
     routing::{get, post},
 };
 use serde::Serialize;
@@ -42,6 +46,7 @@ impl IntoResponse for Error {
             "not_found"
             | "workspace_not_found"
             | "paper_not_found"
+            | "collection_not_found"
             | "note_not_found"
             | "record_not_found"
             | "page_not_found" => StatusCode::NOT_FOUND,
@@ -51,6 +56,8 @@ impl IntoResponse for Error {
             | "evidence_changed"
             | "workspace_changed"
             | "workspace_exists"
+            | "collection_exists"
+            | "collection_changed"
             | "note_changed"
             | "record_changed"
             | "paper_changed"
@@ -136,7 +143,7 @@ async fn boundary(State(authority): State<String>, req: Request, next: Next) -> 
         ("x-frame-options", "DENY"),
         (
             "content-security-policy",
-            "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'",
+            "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'",
         ),
     ] {
         res.headers_mut()
@@ -145,15 +152,6 @@ async fn boundary(State(authority): State<String>, req: Request, next: Next) -> 
     res
 }
 
-const FRONT: &str = include_str!("../core/web/frontend/index.html");
-const STYLE: &str = include_str!("../core/web/frontend/style.css");
-const JS: &str = include_str!("../core/web/frontend/app.js");
-const STATS: &str = include_str!("web/statistics.html");
-const STATS_JS: &str = include_str!("web/statistics.js");
-const STATS_CSS: &str = include_str!("web/statistics.css");
-fn asset(kind: &'static str, body: &'static str) -> Response {
-    ([(header::CONTENT_TYPE, kind)], body).into_response()
-}
 #[derive(Clone)]
 struct Control(Option<std::sync::Arc<tokio::sync::Notify>>);
 
@@ -190,7 +188,9 @@ fn router(app: App, port: u16) -> Router {
 fn routes(app: App, port: u16, control: Control, desktop: bool) -> Router {
     let api = Router::new()
         .merge(library::routes())
+        .merge(collections::routes())
         .merge(records::routes())
+        .merge(studies::routes())
         .merge(artifacts::routes())
         .merge(system::routes())
         .merge(tools::routes())
@@ -208,104 +208,7 @@ fn routes(app: App, port: u16, control: Control, desktop: bool) -> Router {
     } else {
         api
     };
-    let html = move |body: &str| {
-        if desktop {
-            body.replacen("<html ", "<html data-desktop=\"true\" ", 1)
-        } else {
-            body.to_owned()
-        }
-    };
-    Router::new()
-        .route(
-            "/",
-            get(move || async move {
-                Html(html(FRONT).replacen("<html ", "<html data-runtime=\"rust\" ", 1))
-            }),
-        )
-        .route(
-            "/static/style.css",
-            get(|| async { asset("text/css; charset=utf-8", STYLE) }),
-        )
-        .route(
-            "/static/app.js",
-            get(|| async { asset("text/javascript; charset=utf-8", JS) }),
-        )
-        .route(
-            "/static/appearance.js",
-            get(|| async {
-                asset(
-                    "text/javascript; charset=utf-8",
-                    include_str!("../core/web/frontend/appearance.js"),
-                )
-            }),
-        )
-        .route(
-            "/static/context.js",
-            get(|| async {
-                asset(
-                    "text/javascript; charset=utf-8",
-                    include_str!("../core/web/frontend/context.js"),
-                )
-            }),
-        )
-        .route(
-            "/static/context.css",
-            get(|| async {
-                asset(
-                    "text/css; charset=utf-8",
-                    include_str!("../core/web/frontend/context.css"),
-                )
-            }),
-        )
-        .route("/statistics", get(move || async move { Html(html(STATS)) }))
-        .route(
-            "/static/reader.js",
-            get(|| async {
-                asset(
-                    "text/javascript; charset=utf-8",
-                    include_str!("../core/web/frontend/reader.js"),
-                )
-            }),
-        )
-        .route(
-            "/static/reader.css",
-            get(|| async {
-                asset(
-                    "text/css; charset=utf-8",
-                    include_str!("../core/web/frontend/reader.css"),
-                )
-            }),
-        )
-        .route(
-            "/static/record-templates.json",
-            get(|| async { asset("application/json; charset=utf-8", crate::records::CATALOG) }),
-        )
-        .route(
-            "/static/records.js",
-            get(|| async {
-                asset(
-                    "text/javascript; charset=utf-8",
-                    include_str!("../core/web/frontend/records.js"),
-                )
-            }),
-        )
-        .route(
-            "/static/records.css",
-            get(|| async {
-                asset(
-                    "text/css; charset=utf-8",
-                    include_str!("../core/web/frontend/records.css"),
-                )
-            }),
-        )
-        .route(
-            "/static/statistics.js",
-            get(|| async { asset("text/javascript; charset=utf-8", STATS_JS) }),
-        )
-        .route(
-            "/static/statistics.css",
-            get(|| async { asset("text/css; charset=utf-8", STATS_CSS) }),
-        )
+    frontend::routes(desktop, control.0.is_some())
         .nest("/api/v1", api)
         .fallback(|| async { Error::Missing })
         .with_state(app)

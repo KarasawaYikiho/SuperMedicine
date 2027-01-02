@@ -1,0 +1,17 @@
+id: heatmap
+language: python
+name: "Python 热图"
+description: "按行列原顺序绘制数值矩阵，可生成 PNG 或查看矩阵摘要。"
+version: "1.1.0"
+entrypoint: runner.py
+dependencies: [pandas, matplotlib, seaborn]
+inputs:
+  - name: input
+    type: "path:csv_or_tsv"
+    description: "提供带表头的 UTF-8 CSV 或 TSV 文本。省略时使用内置示例。"
+    required: false
+outputs:
+  - name: output
+    type: "path:png"
+    description: "png 返回热图，省略时只查看矩阵摘要。"
+    required: false

@@ -1,22 +1,16 @@
-# Plan a figure at final size
+# 图表尺寸和分辨率
 
-Choose the journal, article type and number of columns. Record the date and URL of the journal’s artwork instructions. Check its limits for width, height, fonts, formats and resolution before setting the canvas.
+工作台预设给出初始画布。投稿前请查目标期刊当期的作者指南，记录文章类型、栏宽、最大高度、字体与允许的文件格式。
 
-## Layout examples
-
-The figure tool uses these planning presets. An unrecognized journal selects `general`. Follow the journal’s current instructions for the submission file.
-
-| Preset | Single column | Double column | Type at final size |
+| `journal` | 宽 × 高，毫米 | 字号，磅 | 位图 DPI |
 | --- | --- | --- | --- |
-| `nature` | 89 mm | 183 mm | Helvetica or Arial, 5–7 pt |
-| `science` | 55 mm | 183 mm | Helvetica or Arial, 5–7 pt |
-| `ieee` | 3.5 in | 7.16 in | Times New Roman, 8–10 pt |
-| `general` | 5 in | 7 in | Arial, 9 pt |
+| `general` | 127 × 88.9 | 9 | 300 |
+| `nature` | 88.9 × 66.675 | 7 | 300 |
+| `science` | 88.9 × 66.675 | 7 | 300 |
+| `ieee` | 88.9 × 63.5 | 8 | 600 |
 
-## Export decisions
+在输入中提供 `width_mm`、`height_mm`、`font_pt` 和 `dpi` 覆盖默认值。支持宽 70 至 300 毫米、高 50 至 300 毫米、字号 5 至 18 磅、分辨率 72 至 1,200 DPI。位图还需满足像素和内存限制。
 
-- **Raster images** — Multiply width in inches by required pixels per inch and round up. An 89 mm panel at 300 ppi needs at least 1,052 pixels across. At 600 ppi it needs 2,103.
-- **Vector graphics** — Use a format the journal accepts. Inspect embedded images at their placed size and confirm the exported fonts render on another device.
-- **Labels** — Resize the canvas before tuning text. Check Greek letters, minus signs, superscripts and Chinese glyphs. Noto Sans CJK SC and Source Han Sans SC cover Simplified Chinese.
+按“毫米 ÷ 25.4 × 每英寸像素数”计算目标像素数。宽 88.9 毫米的图片在 300 DPI 下为 1,050 像素，在 600 DPI 下为 2,100 像素。缩小图片后，重新核对字号与线宽。
 
-[Review at reading size](visual_review.md) · [Submission checklist](publication_checklist.md)
+[视觉复核](visual_review.md) · [提交前清单](publication_checklist.md)

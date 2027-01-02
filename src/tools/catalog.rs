@@ -41,10 +41,10 @@ catalog! {
     "科研图表" => [
         ("figure-style.setup","期刊样式","检查图幅、字号及输出分辨率。"),
         ("figure-style.list-fonts","中文字体清单","列出本机包含“中”和“文”字形的字体。"),
-        ("figure-layout.labels","面板编号","按面板数量生成连续标签。"),
+        ("figure-layout.labels","面板编号","生成连续或自定义编号，给已有结构化图表标注并重新排版。"),
         ("figure-profile.profile","图表数据概览","汇总数值范围和缺失情况。"),
-        ("figure.workflow","生成科研图表","根据结构化序列生成图表并复核可读性。"),
-        ("figure-check.audit","图表检查","复核图表尺寸、数据和版面。"),
+        ("figure.workflow","生成科研图表","用结构化序列或 CSV、TSV 内容绘图，并列出从数据概览到导出的各阶段。"),
+        ("figure-check.audit","图表检查","复核已有图表文件的格式、尺寸和分辨率，或检查新图的排版。"),
         ("figure-layout.finalize","图表排版","完成轴、标签和图例布局。"),
         ("figure-qa.audit","图表质量复核","检查生成图表中的可读性问题。"),
         ("figure-qa.preview","图表预览","输出位图预览以检查渲染效果。"),

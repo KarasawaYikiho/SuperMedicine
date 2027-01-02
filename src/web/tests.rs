@@ -6,7 +6,10 @@ use axum::{
 use tower::ServiceExt;
 
 mod conversation;
+mod logs;
+mod notes;
 mod reader;
+mod studies;
 
 async fn send(
     router: &Router,
@@ -156,6 +159,19 @@ async fn page_provenance_round_trips_from_file_upload_to_search() {
     )
     .await;
     let paper = hits[0]["paper_id"].as_str().unwrap();
+    let (code, report) = send(
+        &server,
+        "GET",
+        "/workspaces/study/search?q=synthetic&diagnostics=true",
+        Value::Null,
+        Some(&w.instance_id),
+    )
+    .await;
+    assert_eq!(code, 200);
+    assert_eq!(report["hits"], hits);
+    assert_eq!(report["diagnostics"]["indexed_passages"], 1);
+    assert_eq!(report["diagnostics"]["matched_terms"], 1);
+    assert_eq!(report["diagnostics"]["truncated"], false);
     let (_, page) = send(
         &server,
         "GET",

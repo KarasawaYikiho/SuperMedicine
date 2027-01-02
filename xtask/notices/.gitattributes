@@ -1,0 +1,2 @@
+# Keep the upstream license files byte-for-byte, including the final blank line.
+wasm-tools-LICENSE-*.txt -text whitespace=-blank-at-eof

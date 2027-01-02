@@ -1,29 +1,14 @@
-# Feature contract
+# 功能清单维护
 
-[feature_manifest.json](../../feature_manifest.json) inventories behavior across both editions. Start with the action a user can take, then trace the relevant [entrypoints](entrypoints.md) through the service to the visible result.
+[功能清单](../../feature_manifest.json) 使用稳定标识追踪历次入口、数据结构和可观察行为。历史标识可以包含旧技术名。执行位置和当前状态由同条记录的 `entrypoint`、`expected_result` 与 `rust` 描述。
 
-| Field | What to verify |
+| 状态 | 解释 |
 | --- | --- |
-| `feature_id` | A unique, stable identifier for the same capability over time |
-| `category` | The product area responsible for the operation |
-| `entrypoint` | A reachable command, interface or action |
-| `expected_result` | The result the user can observe, including failure when applicable |
+| `implemented` | 当前入口实现了对应行为 |
+| `replacement` | 新入口或新存储结构承担原有职责，需核对迁移范围 |
+| `partial` | 仍有未覆盖的行为，详见 `gap` |
+| `missing` | 查不到对应行为，保留旧标识供后续核查 |
 
-Keep `baseline_feature_ids` intact and retain each baseline ID in the current inventory. Give new capabilities new IDs. Keep test names and source paths out of the behavioral description.
+变更时先确认真实调用路径，再补充有效输入、无效输入和恢复场景。证据应能说明用户会看到什么、哪些数据被读写、授权在何时失效。清单校验能发现缺失的基线、重复标识和不完整契约。发布判断还要结合本次单测、浏览器与平台结果。
 
-## Review a migration
-
-1. Reproduce the original action with a clean workspace and a representative input. Record the output, persisted state and errors for invalid input or denied access.
-2. Exercise the replacement through its public interface. Compare workspace scope, recovery, data formats and permission checks as well as the successful result.
-3. Keep the compatibility path available for behavior the replacement does not cover. Examples include legacy sessions, platform adapters, Python and R scripts, directory permissions, the WebSocket bridge and component installation. Native static templates support reviewed instructions and data.
-4. Add regression coverage in the affected domain. For shared frontend changes, verify the runtime selector and both server responses.
-
-## Check runtime requirements
-
-RAG and Harness are required and enabled by default. Verify that an unavailable required capability stops the affected task. Test optional Delta, Alpha, Beta and Gamma collaboration separately from the default single-agent path.
-
-```sh
-python -m pytest tests/test_feature_manifest.py tests/test_runtime_capabilities.py tests/test_agents.py -q
-```
-
-Use the [quality gates](quality-gates.md) for changes that cross runtimes, packaged resources or distribution formats.
+新增功能使用新 ID。保留历史基线和 Harness、RAG 的必要运行契约。四个协作角色按需启用。

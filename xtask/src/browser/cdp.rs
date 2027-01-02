@@ -1,0 +1,528 @@
+//! A synchronous DevTools client for our disposable Chrome target only.
+//! Rust drives the test. Runtime expressions are limited to DOM inspection
+//! and form input. Stream assertions inspect Chrome's actual network responses.
+use super::{LOCAL, POLL, Process, WAIT, isolated};
+use crate::Result;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeSet,
+    fs,
+    net::TcpStream,
+    path::Path,
+    thread,
+    time::{Duration, Instant},
+};
+use tungstenite::{Message, WebSocket, client};
+
+pub(super) struct Page {
+    chrome: Process,
+    socket: WebSocket<TcpStream>,
+    session: String,
+    serial: u64,
+    requests: BTreeSet<String>,
+    finished: Vec<String>,
+    origin: String,
+    cancel_reload: Option<bool>,
+    held_note: Option<String>,
+}
+
+impl Page {
+    pub(super) fn launch(exe: &Path, dir: &Path, downloads: &Path, origin: &str) -> Result<Self> {
+        let profile = dir.join("profile");
+        fs::create_dir(&profile)?;
+        let mut cmd = isolated(exe, dir);
+        // Chrome validates that the chosen user-data-dir differs from the
+        // platform default before it enables a DevTools endpoint on Windows.
+        #[cfg(windows)]
+        for key in [
+            "APPDATA",
+            "LOCALAPPDATA",
+            "USERPROFILE",
+            "PROGRAMFILES",
+            "PROGRAMFILES(X86)",
+            "ProgramW6432",
+            "SystemDrive",
+        ] {
+            if let Some(value) = std::env::var_os(key) {
+                cmd.env(key, value);
+            }
+        }
+        cmd.args([
+            "--headless=new",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-background-networking",
+            "--disable-component-update",
+            "--disable-extensions",
+            "--disable-sync",
+            "--disable-default-apps",
+            "--no-proxy-server",
+            "--disable-popup-blocking",
+            "--disable-dev-shm-usage",
+            "--window-size=1360,940",
+            "--remote-debugging-port=0",
+            "--remote-debugging-address=127.0.0.1",
+            "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1",
+        ])
+        .arg(format!("--user-data-dir={}", profile.display()))
+        .arg("about:blank");
+        let mut chrome = Process::start(cmd, dir, "chrome.log")?;
+        let (port, path) = chrome.wait_for("headless Chrome", || {
+            let data = fs::read_to_string(profile.join("DevToolsActivePort")).ok()?;
+            let mut lines = data.lines();
+            let port = lines.next()?.parse::<u16>().ok()?;
+            let path = lines.next()?.strip_prefix("/devtools/browser/")?;
+            if path.is_empty() || !path.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
+                return None;
+            }
+            Some((port, path.to_owned()))
+        })?;
+        let transport = TcpStream::connect((LOCAL, port))?;
+        transport.set_read_timeout(Some(WAIT))?;
+        transport.set_write_timeout(Some(WAIT))?;
+        transport.set_nodelay(true)?;
+        let (socket, _) = client(
+            format!("ws://{LOCAL}:{port}/devtools/browser/{path}"),
+            transport,
+        )?;
+        let mut page = Self {
+            chrome,
+            socket,
+            session: String::new(),
+            serial: 0,
+            requests: BTreeSet::new(),
+            finished: Vec::new(),
+            origin: origin.to_owned(),
+            cancel_reload: None,
+            held_note: None,
+        };
+        page.call(
+            "Browser.setDownloadBehavior",
+            json!({"behavior":"allow","downloadPath":downloads}),
+        )?;
+        let target = page.call("Target.createTarget", json!({"url":"about:blank"}))?;
+        let session = page.call(
+            "Target.attachToTarget",
+            json!({"targetId":target["targetId"],"flatten":true}),
+        )?;
+        page.session = session["sessionId"]
+            .as_str()
+            .ok_or("Chrome did not attach to the test tab")?
+            .to_owned();
+        for method in ["Page.enable", "Runtime.enable", "Network.enable"] {
+            page.call(method, json!({}))?;
+        }
+        let navigation = page.call("Page.navigate", json!({"url":format!("{origin}/")}))?;
+        if let Some(error) = navigation["errorText"].as_str() {
+            return Err(format!("Cannot navigate to local test server: {error}").into());
+        }
+        Ok(page)
+    }
+
+    fn call(&mut self, method: &str, params: Value) -> Result<Value> {
+        self.serial += 1;
+        let mut cmd = json!({"id":self.serial,"method":method,"params":params});
+        if !self.session.is_empty() && !method.starts_with("Browser.") {
+            cmd["sessionId"] = json!(self.session);
+        }
+        self.socket.send(Message::Text(cmd.to_string().into()))?;
+        let until = Instant::now() + WAIT;
+        while Instant::now() < until {
+            let msg = self.socket.read()?;
+            if msg.is_close() {
+                return Err("Chrome closed the test connection".into());
+            }
+            if !msg.is_text() {
+                continue;
+            }
+            let event: Value = serde_json::from_str(msg.to_text()?)?;
+            if event["id"] == self.serial {
+                if let Some(error) = event.get("error") {
+                    return Err(format!("Chrome {method}: {error}").into());
+                }
+                return Ok(event["result"].clone());
+            }
+            self.observe(&event)?;
+        }
+        Err(format!("Chrome timed out on {method}").into())
+    }
+
+    fn observe(&mut self, event: &Value) -> Result<()> {
+        // A modal can open while the outer Page.reload call is awaiting
+        // its own reply. Send the dismissal without re-entering call().
+        const DISMISS: u64 = 2_000_000_000;
+        if event["id"] == DISMISS {
+            if event.get("error").is_some() {
+                return Err("Could not dismiss reload prompt".into());
+            }
+            self.cancel_reload = Some(true);
+            return Ok(());
+        }
+        let params = &event["params"];
+        let request = params["requestId"].as_str().unwrap_or_default();
+        match event["method"].as_str().unwrap_or_default() {
+            "Page.javascriptDialogOpening" => {
+                if params["type"] != "beforeunload" || self.cancel_reload != Some(false) {
+                    return Err("Unexpected native browser prompt".into());
+                }
+                let reply = json!({"id":DISMISS,"method":"Page.handleJavaScriptDialog",
+                    "params":{"accept":false},"sessionId":self.session});
+                self.socket.send(Message::Text(reply.to_string().into()))?;
+            }
+            "Fetch.requestPaused" => {
+                if self.held_note.is_some()
+                    || request.is_empty()
+                    || params["request"]["method"] != "POST"
+                    || params["responseStatusCode"] != 200
+                {
+                    return Err("Unexpected response while holding note save".into());
+                }
+                self.held_note = Some(request.to_owned());
+            }
+            "Runtime.exceptionThrown" => {
+                let detail = &params["exceptionDetails"];
+                return Err(format!(
+                    "Uncaught page exception: {}",
+                    detail["exception"]["description"]
+                        .as_str()
+                        .or_else(|| detail["text"].as_str())
+                        .unwrap_or("unknown")
+                )
+                .into());
+            }
+            "Inspector.targetCrashed" => return Err("Chrome test renderer crashed".into()),
+            "Network.requestWillBeSent" => {
+                let url = params["request"]["url"].as_str().unwrap_or_default();
+                if (url.starts_with("http:") || url.starts_with("https:"))
+                    && !url.starts_with(&format!("{}/", self.origin))
+                {
+                    return Err("Test page tried to access a non-fixture origin".into());
+                }
+            }
+            "Network.responseReceived" => {
+                let response = &params["response"];
+                let url = response["url"].as_str().unwrap_or_default();
+                if let Some(path) = url.strip_prefix(&self.origin)
+                    && path.starts_with("/api/")
+                {
+                    if response["status"].as_f64().unwrap_or(500.) >= 400. {
+                        return Err(format!(
+                            "Fixture API {} returned {}",
+                            path.split('?').next().unwrap_or(""),
+                            response["status"]
+                        )
+                        .into());
+                    }
+                    if response["mimeType"] == "application/x-ndjson" {
+                        self.requests.insert(request.to_owned());
+                    }
+                }
+            }
+            "Network.loadingFinished" if self.requests.remove(request) => {
+                self.finished.push(request.to_owned())
+            }
+            "Network.loadingFailed" if self.requests.remove(request) => {
+                return Err("Chat stream was interrupted".into());
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_stream(&mut self, expected_count: usize, compact: bool) -> Result<()> {
+        let end = Instant::now() + WAIT;
+        while self.finished.len() < expected_count && Instant::now() < end {
+            self.call(
+                "Runtime.evaluate",
+                json!({"expression":"document.readyState"}),
+            )?;
+            thread::sleep(POLL);
+        }
+        if self.finished.len() != expected_count {
+            return Err(format!(
+                "Expected {expected_count} completed NDJSON replies, got {}",
+                self.finished.len()
+            )
+            .into());
+        }
+        let data = self.call(
+            "Network.getResponseBody",
+            json!({"requestId":self.finished.last()}),
+        )?;
+        let body = data["body"].as_str().ok_or("Missing response body")?;
+        let text = if data["base64Encoded"] == true {
+            String::from_utf8(STANDARD.decode(body)?)?
+        } else {
+            body.to_owned()
+        };
+        let frames = text
+            .lines()
+            .map(serde_json::from_str::<Value>)
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let phases = frames
+            .iter()
+            .filter(|f| f["type"] == "phase")
+            .filter_map(|f| f["phase"].as_str())
+            .collect::<BTreeSet<_>>();
+        let delta = frames
+            .iter()
+            .any(|f| f["type"] == "delta" && f["text"].as_str().is_some_and(|s| !s.is_empty()));
+        let done = frames.iter().filter(|f| f["type"] == "done").count() == 1
+            && frames
+                .last()
+                .is_some_and(|f| f["type"] == "done" && f["result"]["status"] == "success");
+        if !text.ends_with('\n')
+            || !done
+            || !delta
+            || !phases.contains("generating")
+            || !phases.contains("reviewing")
+            || phases.contains("compacting") != compact
+        {
+            return Err(format!("Incomplete chat stream {expected_count}: phases={phases:?}, delta={delta}, done={done}").into());
+        }
+        Ok(())
+    }
+
+    fn eval(&mut self, expression: &str) -> Result<Value> {
+        let data = self.call(
+            "Runtime.evaluate",
+            json!({"expression":expression,"returnByValue":true,"userGesture":true}),
+        )?;
+        if let Some(e) = data.get("exceptionDetails") {
+            return Err(format!("DOM operation failed: {}", e["exception"]["description"]).into());
+        }
+        Ok(data["result"]["value"].clone())
+    }
+
+    fn locator(selector: &str) -> String {
+        let (root, css) = if let Some(css) = selector.strip_prefix("stats:") {
+            (
+                "document.querySelector('#statistics-dialog > div')?.shadowRoot",
+                css,
+            )
+        } else {
+            ("document", selector)
+        };
+        format!("{root}?.querySelector({})", json!(css))
+    }
+    pub(super) fn until(&mut self, selector: &str, test: &str) -> Result<()> {
+        let end = Instant::now() + WAIT;
+        let expr = format!("(e=>Boolean({test}))({})", Self::locator(selector));
+        loop {
+            if self.eval(&expr)? == true {
+                return Ok(());
+            }
+            if Instant::now() >= end {
+                return Err(format!("Timeout: {selector} expected {test}").into());
+            }
+            thread::sleep(POLL);
+        }
+    }
+    pub(super) fn text(&mut self, selector: &str, contains: &str) -> Result<()> {
+        self.until(
+            selector,
+            &format!("e?.textContent.includes({})", json!(contains)),
+        )
+    }
+    pub(super) fn value(&mut self, selector: &str, value: &str) -> Result<()> {
+        self.until(selector, &format!("e?.value==={}", json!(value)))
+    }
+    pub(super) fn count(&mut self, selector: &str, count: usize) -> Result<()> {
+        self.until(
+            "body",
+            &format!("e?.querySelectorAll({}).length==={count}", json!(selector)),
+        )
+    }
+
+    pub(super) fn click(&mut self, selector: &str) -> Result<()> {
+        self.until(
+            selector,
+            "e?.getClientRects().length && !e.matches(':disabled')",
+        )?;
+        // While details panels animate, descendants can have layout boxes
+        // before the browser can hit-test them. Never click through a panel.
+        let expr = format!(
+            "(e=>{{if(!e||e.matches(':disabled'))return null;e.scrollIntoView({{block:'center',inline:'nearest',behavior:'instant'}});const r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;return e.contains(e.getRootNode().elementFromPoint(x,y))?[x,y]:null}})({})",
+            Self::locator(selector)
+        );
+        let until = Instant::now() + WAIT;
+        let p = loop {
+            let pos = self.eval(&expr)?;
+            if pos.is_array() {
+                break pos;
+            }
+            if Instant::now() >= until {
+                return Err(format!("Element is occluded: {selector}").into());
+            }
+            thread::sleep(POLL);
+        };
+        for action in ["mousePressed", "mouseReleased"] {
+            self.call(
+                "Input.dispatchMouseEvent",
+                json!({"type":action,"x":p[0],"y":p[1],"button":"left","clickCount":1}),
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn fill(&mut self, selector: &str, value: &str) -> Result<()> {
+        self.until(
+            selector,
+            "e?.getClientRects().length && !e.matches(':disabled') && !e.readOnly",
+        )?;
+        let expr = format!(
+            "(e=>{{e.focus();e.value={};e.dispatchEvent(new Event('input',{{bubbles:true}}));e.dispatchEvent(new Event('change',{{bubbles:true}}))}})({})",
+            json!(value),
+            Self::locator(selector)
+        );
+        self.eval(&expr)?;
+        Ok(())
+    }
+    pub(super) fn upload(&mut self, selector: &str, file: &Path) -> Result<()> {
+        // DOM.querySelector on the document cannot traverse the statistics
+        // dialog's shadow root. Bind the real file input, never a synthetic File.
+        if selector.starts_with("stats:") {
+            self.until(selector, "e?.type==='file' && !e.disabled")?;
+            let node = self.call(
+                "Runtime.evaluate",
+                json!({"expression":Self::locator(selector)}),
+            )?;
+            let id = node["result"]["objectId"]
+                .as_str()
+                .ok_or("Missing statistics file input")?;
+            let result = self.call(
+                "DOM.setFileInputFiles",
+                json!({"objectId":id,"files":[file]}),
+            );
+            self.call("Runtime.releaseObject", json!({"objectId":id}))?;
+            result?;
+            return Ok(());
+        }
+        let dom = self.call("DOM.getDocument", json!({"depth":0}))?;
+        let node = self.call(
+            "DOM.querySelector",
+            json!({"nodeId":dom["root"]["nodeId"],"selector":selector}),
+        )?;
+        self.call(
+            "DOM.setFileInputFiles",
+            json!({"nodeId":node["nodeId"],"files":[file]}),
+        )?;
+        Ok(())
+    }
+    pub(super) fn select_text(&mut self, selector: &str) -> Result<()> {
+        self.eval(&format!(
+            "getSelection().selectAllChildren({})",
+            Self::locator(selector)
+        ))?;
+        Ok(())
+    }
+    pub(super) fn key(&mut self, key: &str, modifiers: u8) -> Result<()> {
+        let code = match key {
+            "Escape" => 27,
+            "Enter" => 13,
+            "f" => 70,
+            "k" => 75,
+            "q" => 81,
+            "s" => 83,
+            "3" => 51,
+            "5" => 53,
+            _ => return Err("Unknown test key".into()),
+        };
+        for action in ["rawKeyDown", "keyUp"] {
+            self.call(
+                "Input.dispatchKeyEvent",
+                json!({"type":action,"key":key,"modifiers":modifiers,"windowsVirtualKeyCode":code}),
+            )?;
+        }
+        Ok(())
+    }
+    pub(super) fn reload(&mut self) -> Result<()> {
+        self.call("Page.reload", json!({"ignoreCache":true}))?;
+        self.until("#global-ws-select", "e?.options.length===2 && e.value===''")
+    }
+    pub(super) fn new_line(&mut self) -> Result<()> {
+        self.call("Input.dispatchKeyEvent",json!({"type":"keyDown","key":"Enter","code":"Enter","text":"\r","windowsVirtualKeyCode":13}))?;
+        self.call(
+            "Input.dispatchKeyEvent",
+            json!({"type":"keyUp","key":"Enter","code":"Enter","windowsVirtualKeyCode":13}),
+        )?;
+        Ok(())
+    }
+    pub(super) fn focus(&mut self, selector: &str) -> Result<()> {
+        self.until(
+            selector,
+            "e?.getClientRects().length && !e.matches(':disabled')",
+        )?;
+        self.eval(&format!("{}.focus()", Self::locator(selector)))?;
+        self.until(selector, "e===document.activeElement")
+    }
+    pub(super) fn insert(&mut self, text: &str) -> Result<()> {
+        self.call("Input.insertText", json!({"text":text}))?;
+        Ok(())
+    }
+    pub(super) fn reject_reload(&mut self) -> Result<()> {
+        self.cancel_reload = Some(false);
+        self.call("Page.reload", json!({"ignoreCache":true}))?;
+        let end = Instant::now() + WAIT;
+        while self.cancel_reload != Some(true) && Instant::now() < end {
+            self.eval("document.readyState")?;
+            thread::sleep(POLL);
+        }
+        if self.cancel_reload.take() != Some(true) {
+            return Err("Expected a real beforeunload prompt".into());
+        }
+        Ok(())
+    }
+    pub(super) fn hold_note_save(&mut self, workspace: &str) -> Result<()> {
+        let path = format!("{}/api/v1/workspaces/{workspace}/experiences", self.origin);
+        self.call(
+            "Fetch.enable",
+            json!({"patterns":[{"urlPattern":path,"requestStage":"Response"}]}),
+        )?;
+        self.key("Enter", 2)?;
+        self.until("#btn-save-experience", "e?.disabled")?;
+        let end = Instant::now() + WAIT;
+        while self.held_note.is_none() && Instant::now() < end {
+            self.eval("document.readyState")?;
+            thread::sleep(POLL);
+        }
+        if self.held_note.is_none() {
+            return Err("Note save started but did not reach the response stage".into());
+        }
+        Ok(())
+    }
+    pub(super) fn release_note(&mut self) -> Result<()> {
+        let id = self.held_note.take().ok_or("No note response is pending")?;
+        self.call("Fetch.continueResponse", json!({"requestId":id}))?;
+        self.call("Fetch.disable", json!({}))?;
+        self.until("#btn-save-experience", "e && !e.disabled")
+    }
+    pub(super) fn diagnostics(&mut self) {
+        for selector in [
+            "stats:#error",
+            "stats:#inspect-result",
+            "stats:#inspect-run",
+        ] {
+            if let Ok(Value::String(text)) = self.eval(&format!(
+                "{}?.textContent?.slice(0,140)",
+                Self::locator(selector)
+            )) {
+                eprintln!("[ERROR]BROWSER_CHART_STATE: {selector} {text}");
+            }
+        }
+        if let Ok(state)=self.eval("[document.title,document.readyState,document.querySelector('.tab-btn.active')?.dataset.tab]") {
+            eprintln!("[ERROR]BROWSER_PAGE_FAILED: {state}");
+        }
+        if let Ok(state)=self.eval("['#status-text','#chat-hint','#reader-feedback','#reader-page-status','#record-state','#toast-container'].map(k=>[k,document.querySelector(k)?.textContent?.slice(0,130)])") {
+            eprintln!("[ERROR]BROWSER_STATE_INVALID: {state}");
+        }
+    }
+    pub(super) fn close(&mut self) {
+        let _ = self.call("Browser.close", json!({}));
+        let until = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < until && matches!(self.chrome.0.try_wait(), Ok(None)) {
+            thread::sleep(POLL);
+        }
+    }
+}

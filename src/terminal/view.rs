@@ -6,7 +6,7 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, Clear, Paragraph, Wrap},
 };
-use std::collections::VecDeque;
+use std::{collections::VecDeque, ops::Range};
 use unicode_width::UnicodeWidthStr;
 
 pub(super) fn printable(c: char) -> bool {
@@ -20,8 +20,11 @@ fn clean(s: &str) -> String {
 // Use the exact same graphemes as Paragraph. Byte offsets remain valid for
 // String::replace_range, including after a paste joins two grapheme clusters.
 pub(super) fn caret(text: &str, offset: usize) -> (usize, usize, usize) {
-    let span = Span::raw(text);
-    let (mut previous, mut start) = (0, 0);
+    // Ratatui drops controls from styled_graphemes, including LF. A line
+    // break is still one editable byte on either side of a logical line.
+    let mut start = text[..offset].rfind('\n').map_or(0, |i| i + 1);
+    let mut previous = start.saturating_sub(1);
+    let span = Span::raw(text[start..].split('\n').next().unwrap_or_default());
     for cluster in span.styled_graphemes(Style::default()) {
         let end = start + cluster.symbol.len();
         if start == offset {
@@ -33,8 +36,95 @@ pub(super) fn caret(text: &str, offset: usize) -> (usize, usize, usize) {
         previous = start;
         start = end;
     }
-    (previous, start, start)
+    (previous, start, (start + 1).min(text.len()))
 }
+
+// One shared map from wrapped terminal cells to UTF-8 byte offsets. Keep
+// empty lines, including a trailing newline, and never split a grapheme.
+pub(super) struct EditorRows {
+    ranges: Vec<Range<usize>>,
+    row: usize,
+    col: u16,
+}
+
+impl EditorRows {
+    pub(super) fn new(text: &str, cursor: usize, width: u16) -> Self {
+        let mut ranges = Vec::new();
+        let mut end = 0;
+        for line in text.split('\n') {
+            let mut start = end;
+            let mut cols = 0;
+            let span = Span::raw(line);
+            for cluster in span.styled_graphemes(Style::default()) {
+                let size = cluster.symbol.width() as u16;
+                if cols > 0 && cols + size > width {
+                    ranges.push(start..end);
+                    start = end;
+                    cols = 0;
+                }
+                end += cluster.symbol.len();
+                cols += size;
+            }
+            ranges.push(start..end);
+            if cols == width && cursor == end {
+                ranges.push(end..end);
+            }
+            end += 1;
+        }
+        let row = ranges
+            .partition_point(|r| r.start <= cursor)
+            .saturating_sub(1);
+        let col = text[ranges[row].start..cursor].width() as u16;
+        Self { ranges, row, col }
+    }
+
+    fn first(&self, height: u16) -> usize {
+        let height = usize::from(height);
+        self.row
+            .saturating_sub(height / 2)
+            .min(self.ranges.len().saturating_sub(height))
+    }
+
+    fn offset(&self, text: &str, row: usize, column: u16) -> usize {
+        let Some(range) = self.ranges.get(row) else {
+            return text.len();
+        };
+        let mut pos = range.start;
+        let mut cells = 0;
+        let span = Span::raw(&text[range.clone()]);
+        for cluster in span.styled_graphemes(Style::default()) {
+            cells += cluster.symbol.width() as u16;
+            if cells > column {
+                break;
+            }
+            pos += cluster.symbol.len();
+        }
+        // The end of a soft-wrapped row is the start of the next one.
+        if pos == range.end
+            && self
+                .ranges
+                .get(row + 1)
+                .is_some_and(|next| next.start == pos)
+        {
+            return caret(text, pos).0;
+        }
+        pos
+    }
+
+    pub(super) fn click(&self, text: &str, height: u16, row: u16, column: u16) -> usize {
+        self.offset(text, self.first(height) + usize::from(row), column)
+    }
+
+    pub(super) fn vertical(&self, text: &str, down: bool) -> usize {
+        let target = if down {
+            self.row + 1
+        } else {
+            self.row.saturating_sub(1)
+        };
+        self.offset(text, target, self.col)
+    }
+}
+
 fn visible(text: &str, at: usize, width: u16) -> (&str, u16) {
     let mut tail = VecDeque::new();
     let (mut start, mut offset, mut cells) = (0, 0, 0);
@@ -90,6 +180,7 @@ pub(super) fn render(frame: &mut Frame, state: &mut Screen) {
         state.nav_rows = 0;
         state.editor_width = 0;
         state.editor_y = 0;
+        state.editor_height = 0;
         frame.render_widget(
             Paragraph::new("请扩大终端窗口\nCtrl+C 退出").fg(colors.accent),
             area,
@@ -98,10 +189,21 @@ pub(super) fn render(frame: &mut Frame, state: &mut Screen) {
     }
     let chat = state.page == 4 && state.ws.is_some();
     let show_editor = state.editable() || state.focus != Focus::Nav;
+    state.editor_width = area.width.saturating_sub(2);
+    let rows = (chat && matches!(state.focus, Focus::Nav | Focus::Editor)).then(|| {
+        EditorRows::new(
+            state.text(),
+            state.cursor.min(state.text().len()),
+            state.editor_width,
+        )
+    });
+    let editor_height = rows.as_ref().map_or(1, |lines| {
+        (lines.ranges.len() as u16).min(area.height.saturating_sub(11).clamp(1, 5))
+    });
     let [top, main, entry, footer] = Layout::vertical([
         Constraint::Length(if chat { 2 } else { 1 }),
         Constraint::Min(4),
-        Constraint::Length(if show_editor { 3 } else { 0 }),
+        Constraint::Length(if show_editor { editor_height + 2 } else { 0 }),
         Constraint::Length(1),
     ])
     .areas(area);
@@ -151,7 +253,10 @@ pub(super) fn render(frame: &mut Frame, state: &mut Screen) {
         );
     }
     let mut title = Line::from(format!("  {}  ", PAGES[state.page]));
+    state.stage_area = Rect::default();
     if let Some(label) = state.stage_title() {
+        let left = doc.x + 1 + title.width() as u16;
+        state.stage_area = Rect::new(left, doc.y, label.width() as u16, 1).intersection(doc);
         title.push_span(Span::styled(label, Style::default().fg(colors.accent)));
         title.push_span("  ");
     }
@@ -159,8 +264,9 @@ pub(super) fn render(frame: &mut Frame, state: &mut Screen) {
         .title(title)
         .border_style(Style::default().fg(colors.muted));
     let inner = block.inner(doc);
+    state.body_area = inner;
     frame.render_widget(block, doc);
-    let mut text = clean(&state.body);
+    let mut text = clean(state.visible_body());
     if let Some(steps) = state.active_steps() {
         text.insert_str(0, &format!("{steps}\n\n"));
     }
@@ -174,13 +280,18 @@ pub(super) fn render(frame: &mut Frame, state: &mut Screen) {
     state.scroll = state.scroll.min(state.max_scroll);
     frame.render_widget(body.scroll((state.scroll, 0)), inner);
 
-    state.editor_width = area.width.saturating_sub(2);
     state.editor_y = entry.y + 1;
+    state.editor_height = entry.height.saturating_sub(2);
     if show_editor {
         let active = state.focus != Focus::Nav && state.task.is_none();
         let hint = match state.focus {
             Focus::Palette => "搜索页面",
+            _ if let Some(form) = &state.provider => form.hint(),
             Focus::Consent if state.page == 1 => "确认永久删除 · 手动输入完整 ID",
+            Focus::Consent if state.page == super::SETTINGS => "确认调整日志上限",
+            Focus::Consent if state.page == super::TOOLS => {
+                "确认本机导入 · 手动输入 YES · Esc 取消"
+            }
             Focus::Consent => "确认远程发送",
             Focus::Editor if state.page == super::THEME => "主题设置",
             _ => HINTS[state.page],
@@ -197,19 +308,47 @@ pub(super) fn render(frame: &mut Frame, state: &mut Screen) {
             .border_style(Style::default().fg(border));
         let inside = field.inner(entry);
         frame.render_widget(field, entry);
-        let (text, cursor) = visible(
-            state.text(),
-            state.cursor.min(state.text().len()),
-            inside.width,
-        );
-        frame.render_widget(Paragraph::new(text).fg(colors.ink), inside);
+        let (column, row) = if let Some(rows) = rows {
+            let first = rows.first(inside.height);
+            let lines = rows
+                .ranges
+                .iter()
+                .skip(first)
+                .take(usize::from(inside.height))
+                .map(|range| Line::raw(&state.text()[range.clone()]))
+                .collect::<Vec<_>>();
+            frame.render_widget(Paragraph::new(lines).fg(colors.ink), inside);
+            (rows.col, (rows.row - first) as u16)
+        } else if state.masked_input() {
+            // One byte per cell keeps cursor and click offsets aligned.
+            let mask = "*".repeat(state.text().len());
+            let (text, cursor) = visible(&mask, state.cursor.min(mask.len()), inside.width);
+            frame.render_widget(Paragraph::new(text).fg(colors.ink), inside);
+            (cursor, 0)
+        } else {
+            let (text, cursor) = visible(
+                state.text(),
+                state.cursor.min(state.text().len()),
+                inside.width,
+            );
+            frame.render_widget(Paragraph::new(text).fg(colors.ink), inside);
+            (cursor, 0)
+        };
         if active {
-            frame.set_cursor_position((inside.x + cursor, inside.y));
+            frame.set_cursor_position((inside.x + column, inside.y + row));
         }
     }
     let message = if state.notice.is_empty() {
-        if state.focus == Focus::Editor {
+        if state.revealing() {
+            " 引用已校验，仍需人工复核   空格显示全文"
+        } else if state.provider.is_some() {
+            " Enter 确认   Esc 取消本次修改"
+        } else if chat && state.focus == Focus::Editor {
+            " Enter 发送  Ctrl+J 换行  Esc 返回"
+        } else if state.focus == Focus::Editor {
             " Enter 提交   F1 帮助   Esc 返回"
+        } else if state.focus == Focus::Palette {
+            " ↑↓ / Tab 选择  Enter 打开  Esc 返回"
         } else if state.focus != Focus::Nav {
             " Enter 提交   Esc 返回"
         } else if matches!(state.page, 10 | super::THEME) {
@@ -229,17 +368,8 @@ pub(super) fn render(frame: &mut Frame, state: &mut Screen) {
     };
     frame.render_widget(Paragraph::new(message).fg(color), footer);
     if state.focus == Focus::Palette {
-        let mut lines: Vec<Line<'_>> = PAGES
-            .iter()
-            .filter(|s| s.contains(&state.query))
-            .map(|s| Line::from(*s))
-            .collect();
-        if let Some(first) = lines.first_mut() {
-            *first = first.clone().fg(colors.accent).bold();
-        } else {
-            lines.push(Line::from("无匹配页面"));
-        }
-        let height = (lines.len() as u16 + 2).min(main.height);
+        let matches = state.matching_pages();
+        let height = (matches.len().max(1) as u16 + 2).min(main.height);
         let width = area.width.min(40);
         let popup = Rect::new(
             (area.width - width) / 2,
@@ -247,12 +377,31 @@ pub(super) fn render(frame: &mut Frame, state: &mut Screen) {
             width,
             height,
         );
+        let block = Block::bordered().title("  Enter 打开  ");
+        state.palette.area = block.inner(popup);
+        let mut lines = Vec::new();
+        for (index, &page) in matches
+            .iter()
+            .enumerate()
+            .skip(state.palette.first())
+            .take(usize::from(state.palette.area.height))
+        {
+            let label = format!("{:02}  {}", page + 1, PAGES[page]);
+            lines.push(if index == state.palette.selected {
+                Line::from(format!("▸ {label}")).fg(colors.accent).bold()
+            } else {
+                Line::from(format!("  {label}"))
+            });
+        }
+        if lines.is_empty() {
+            lines.push(Line::from("无匹配页面"));
+        }
         frame.render_widget(Clear, popup);
         frame.render_widget(
             Paragraph::new(lines)
                 .fg(colors.ink)
                 .bg(colors.panel)
-                .block(Block::bordered().title("  Enter 打开  ")),
+                .block(block),
             popup,
         );
     }

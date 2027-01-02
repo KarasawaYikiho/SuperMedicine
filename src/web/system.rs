@@ -1,5 +1,7 @@
+mod logs;
+mod permissions;
 use super::{App, Error, Json, Reply, Router, State, Value, payload, success};
-use crate::{analysis::Analysis, app::permission_status, citation, research::ProviderEdit};
+use crate::{analysis::Analysis, citation, research::ProviderEdit};
 use axum::{
     extract::Path,
     routing::{get, post},
@@ -11,16 +13,19 @@ pub(super) fn routes() -> Router<App> {
     Router::new()
         .route("/settings", get(settings))
         .route("/settings/application-log", post(limit))
-        .route("/permissions", get(|| async { Json(permission_status()) }))
+        .merge(permissions::routes())
         .route("/multi-agent", get(mode).post(set_mode))
+        .route(
+            "/llm/current",
+            get(|State(app): State<App>| async move { payload(app.research.status()) }),
+        )
         .route("/llm/providers", get(providers).post(save_provider))
         .route(
             "/llm/providers/{name}",
             get(provider).delete(remove_provider),
         )
         .route("/llm/switch", post(select_provider))
-        .route("/logs", get(logs).post(write_log))
-        .route("/logs/{name}", get(read_log))
+        .merge(logs::routes())
         .route("/diagnose", get(diagnose))
         .route("/diagnose/{topic}", get(diagnostic))
 }
@@ -79,37 +84,64 @@ async fn select_provider(State(app): State<App>, Json(data): Json<Selection>) ->
     app.research.select_provider(&data.provider)?;
     success()
 }
-const JOURNAL: &str = "research.log";
-async fn logs(State(app): State<App>) -> Reply {
-    if app.library.logs()?.is_empty() {
-        payload(json!([]))
-    } else {
-        payload(json!([JOURNAL]))
-    }
-}
-async fn read_log(State(app): State<App>, Path(name): Path<String>) -> Reply {
-    if name != JOURNAL {
-        return Err(Error::Missing);
-    }
-    payload(json!({"file":JOURNAL,"content":app.library.logs()?}))
-}
-#[derive(Deserialize)]
-struct Log {
-    message: String,
-}
-async fn write_log(State(app): State<App>, Json(data): Json<Log>) -> Reply {
-    app.library.write_log(&data.message)?;
-    read_log(State(app), Path(JOURNAL.into())).await
-}
 async fn diagnose(State(app): State<App>) -> Reply {
-    payload(app.diagnostics()?)
+    diagnostic(State(app), Path("all".into())).await
 }
 async fn diagnostic(State(app): State<App>, Path(topic): Path<String>) -> Reply {
-    let data = app.diagnostics()?;
-    match topic.as_str() {
-        "all" => payload(data),
-        "config" | "llm" | "install" => payload(&data[&topic]),
-        _ => Err(Error::Missing),
+    let worker = app.clone();
+    Ok(Json(
+        app.blocking(move || worker.diagnostics_for(&topic)).await?,
+    ))
+}
+
+#[tokio::test]
+async fn installation_diagnostics_are_consistent_private_and_ignore_caller_paths() {
+    use axum::{
+        body::{Body, to_bytes},
+        http::Request,
+    };
+    use tower::ServiceExt;
+    let scratch = tempfile::tempdir().unwrap();
+    let app = App::isolated(&scratch.path().join("private-library")).unwrap();
+    app.library
+        .create_workspace("private-workspace", None)
+        .unwrap();
+    let router = super::router(app, 8421);
+    let request = async |topic: &str| {
+        let req = Request::get(format!("/api/v1/diagnose{topic}"))
+            .header("host", "127.0.0.1:8421")
+            .header("x-supermedicine", "1")
+            .body(Body::empty())
+            .unwrap();
+        let response = router.clone().oneshot(req).await.unwrap();
+        assert_eq!(response.status(), 200);
+        let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
+        serde_json::from_slice::<Value>(&bytes).unwrap()
+    };
+    let single = request("/install?target=do-not-expose&path=private-library").await;
+    let config = request("/config").await;
+    let llm = request("/llm").await;
+    assert!(config.get("install").is_none() && config.get("providers").is_some());
+    assert!(llm.get("install").is_none() && llm["network_tested"] == false);
+    assert_eq!(single["mode"], "portable");
+    assert_eq!(single["ok"], true);
+    assert_eq!(single["database"]["ephemeral_fallback"], false);
+    assert_eq!(single["checks"]["resources"]["ok"], true);
+    assert_eq!(single["resources"]["supermedicine_ui_bg.wasm"], true);
+    assert!(single["checked_at"].is_string());
+    for substring in [
+        "private-workspace",
+        "private-library",
+        "do-not-expose",
+        "sha256",
+        "target",
+    ] {
+        assert!(!single.to_string().contains(substring));
+    }
+    for topic in ["", "/all"] {
+        let all = request(topic).await;
+        assert_eq!(all["install"]["checks"], single["checks"]);
+        assert_eq!(all["install"]["mode"], single["mode"]);
     }
 }
 pub(super) async fn analysis(State(app): State<App>, Json(input): Json<Analysis>) -> Reply {

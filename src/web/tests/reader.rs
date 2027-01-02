@@ -10,6 +10,49 @@ fn import(app: &App, ws: &str, text: &[u8]) -> String {
 }
 
 #[tokio::test]
+async fn original_download_preserves_bytes_and_refuses_stale_or_unbound_clients() {
+    let root = tempfile::tempdir().unwrap();
+    let app = App::isolated(root.path()).unwrap();
+    let workspace = app.library.create_workspace("one", None).unwrap();
+    let bytes = b"<script>not executable</script>\r\n";
+    let paper = import(&app, "one", bytes);
+    let path = format!("/api/v1/workspaces/one/papers/{paper}/original");
+    let server = router(app.clone(), 8421);
+    let request = || {
+        HttpRequest::get(&path)
+            .header("host", "127.0.0.1:8421")
+            .header("x-supermedicine", "1")
+    };
+    let download = || {
+        request()
+            .header("x-workspace-instance", &workspace.instance_id)
+            .body(Body::empty())
+            .unwrap()
+    };
+    let unbound = request().body(Body::empty()).unwrap();
+    assert_eq!(server.clone().oneshot(unbound).await.unwrap().status(), 403);
+    let response = server.clone().oneshot(download()).await.unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        "application/octet-stream"
+    );
+    assert_eq!(
+        response.headers()[header::CONTENT_DISPOSITION],
+        "attachment"
+    );
+    assert_eq!(response.headers()["x-content-type-options"], "nosniff");
+    assert_eq!(
+        to_bytes(response.into_body(), 1024).await.unwrap().as_ref(),
+        bytes
+    );
+    app.library.delete_workspace("one", "one").unwrap();
+    app.library.create_workspace("one", None).unwrap();
+    import(&app, "one", bytes);
+    assert_eq!(server.oneshot(download()).await.unwrap().status(), 409);
+}
+
+#[tokio::test]
 async fn reader_find_is_literal_local_and_instance_bound() {
     let root = tempfile::tempdir().unwrap();
     let app = App::isolated(root.path()).unwrap();

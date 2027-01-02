@@ -1,28 +1,29 @@
-# Research references
+# 研究参考
 
-Start with the decision you need to make. The figure guides follow a table through to its final export. The reporting worksheets help you locate supporting passages in a manuscript.
+## 数据和图表
 
-## Figures
+按问题选图。先核对每行代表的观测单位、缺失处理与分组方式，再确定图表尺寸与输出格式。
 
-| Task | Guide |
+| 任务 | 指南 |
 | --- | --- |
-| Check what a row represents and which rows enter the analysis | [Read a data profile](figure/data_profiling.md) |
-| Choose a display for the comparison | [Chart selection](figure/chart_selection.md) · [Plot recipes](figure/plot_recipes.md) |
-| Fit the figure to a journal page | [Dimensions and resolution](figure/journal_specs.md) |
-| Investigate a misleading or hard-to-read image | [Visual review](figure/visual_review.md) · [Common problems](figure/viz_pitfalls.md) |
-| Sign off on the exported file | [Submission checklist](figure/publication_checklist.md) |
+| 确认样本数和输入列 | [数据概览](figure/data_profiling.md) |
+| 选择合适的表达 | [选图](figure/chart_selection.md) · [绘图示例](figure/plot_recipes.md) |
+| 设定出版尺寸与分辨率 | [图表预设](figure/journal_specs.md) |
+| 检查标签与颜色 | [视觉复核](figure/visual_review.md) · [常见问题](figure/viz_pitfalls.md) |
+| 对照最终导出文件 | [提交前清单](figure/publication_checklist.md) |
 
-## Reporting
+<a id="reporting"></a>
+## 报告规范
 
-| Study design | Worksheet | Workspace action |
+| 研究设计 | 逐项核对 | 工具标识 |
 | --- | --- | --- |
-| Randomized trial | [CONSORT 2010](standards/consort-checklist.md) | `standard.consort` |
-| Observational study | [STROBE 2007](standards/strobe-checklist.md) | `standard.strobe` |
-| Systematic review | [PRISMA 2020](standards/prisma-checklist.md) | `standard.prisma` |
-| Diagnostic accuracy study | [STARD 2015](standards/stard-checklist.md) | `standard.stard` |
+| 随机对照试验 | [CONSORT 2010](standards/consort-checklist.md) | `standard.consort` |
+| 观察性研究 | [STROBE 2007](standards/strobe-checklist.md) | `standard.strobe` |
+| 系统综述 | [PRISMA 2020](standards/prisma-checklist.md) | `standard.prisma` |
+| 诊断准确性研究 | [STARD 2015](standards/stard-checklist.md) | `standard.stard` |
 
-Check which edition and extensions the journal requests. The software counts keyword matches in a shorter list. Match findings to worksheet rows by topic, since identifiers and totals differ. For each row, note the manuscript page, table or supplement, the missing detail to request, or a reason the item does not apply.
+请核对目标期刊要求的版本和扩展。内置工具筛查关键词与引用关联。按主题对照工作表，逐项记下正文页码、表格编号、附件或不适用的原因。需要新版随机试验报告规范时可查阅 [CONSORT 2025](https://www.consort-spirit.org/)。
 
-## Retrieval
+## 检索和分析
 
-For workspace setup, see [Getting started](../guides/getting-started.md). For provider implementation, query limits and failure handling, see the [retrieval contract](rag/provider-interface.md).
+[本地检索与证据集](rag/provider-interface.md) · [检索与统计示例](../examples/README.md) · [Python 和 R 外部工具](../../external-tools/README.md)

@@ -1,59 +1,52 @@
 # SuperMedicine
 
-[简体中文](README.zh-CN.md) · [Installation](docs/guides/INSTALL.md) · [Changelog](CHANGELOG.md)
+[简体中文](README.zh-CN.md) · [Installation and migration](docs/guides/INSTALL.md) · [Changes](CHANGELOG.md)
 
 <!-- BEGIN GENERATED: release-metadata -->
-Source version **Beta0.6.2** · [Downloads](https://github.com/KarasawaYikiho/SuperMedicine/releases)
+Source version **Beta0.6.3** · [Downloads](https://github.com/KarasawaYikiho/SuperMedicine/releases)
 <!-- END GENERATED: release-metadata -->
 
 <a id="product"></a>
-## Research workspaces
+## Follow a claim back to the paper
 
-SuperMedicine keeps papers, notes and analysis tools together by project. Read a paper beside a conversation about it, select a passage to ask a question, then follow the citation back to the page. Local reading and search work without a model key.
+Organize papers, notes, analyses and research records by workspace. Read the original text beside the conversation, follow a citation back to its page and save useful passages as an evidence collection. SuperMedicine checks the sources again when you export a collection.
 
-| Choose an edition | Where to start |
-| --- | --- |
-| **Rust** for a portable Windows app, built-in statistics, figures and a searchable [study record archive](docs/guides/INSTALL.md#study-records) | Open `SuperMedicineNative.exe` in the extracted ZIP. |
-| **Python** for an existing project, OpenTUI, Python/R tools or host integrations | Run `SuperMedicineInstaller.exe`. Open `SuperMedicineGUI.exe` in the installation folder. |
-
-The editions use separate data stores. Back up your project before [importing its library into Rust](docs/guides/INSTALL.md#native). Changes in one copy stay there.
-
-Set theme colors, a local background image and its opacity in **设置 → 外观**. In the terminal UI, press Ctrl+T for colors and background controls.
-
-<a id="safety"></a>
-## Data sharing
-
-Check the model and its address before sending a question. The provider receives the question, evidence and conversation context. At 80% of the history budget, automatic compaction can make an extra model call. Use `/context` to inspect the summary or turn it off. For local models and reverse proxies, set `BaseURL` in model settings. Online searches send terms to the selected literature service.
+The desktop, browser, terminal and command line share Rust services. The browser client compiles from Rust to WebAssembly. You can import Python and R tools separately.
 
 <a id="install"></a>
-## Install
+## Open the workbench
 
-**Windows** — Download the application ZIP and its `.sha256` file from the same release. [Verify the checksum](docs/guides/INSTALL.md#verify), extract the entire ZIP and use the table above. Both desktop apps require Microsoft Edge WebView2.
+| Where | How |
+| --- | --- |
+| Windows, portable | [Verify and extract](docs/guides/INSTALL.md#verify) the application ZIP. Open `SuperMedicineGUI.exe`. The desktop uses Microsoft Edge WebView2. |
+| Windows, installed | Open `SuperMedicineInstaller.exe` from the extracted folder and choose a destination. Use it again to update. |
+| Browser | Run `supermedicine web` and visit <http://127.0.0.1:8000>. |
+| Terminal | Run `supermedicine tui`. Press Ctrl+K to find a page. |
+| From source | Install [rustup](https://rustup.rs/) and run `cargo run --locked -- web` from the repository root. |
 
-**Python source** — In a Python 3.10–3.13 virtual environment, run the following commands.
-
-```sh
-git clone https://github.com/KarasawaYikiho/SuperMedicine.git
-cd SuperMedicine
-python -m pip install -e .
-supermedicine web
-```
-
-Open <http://127.0.0.1:8000>. To use OpenTUI from source, install Node.js 26.4.0+ and Bun 1.3.14+, run `npm ci --ignore-scripts` in the repository, then `supermedicine tui`. If Bun is outside PATH, set `SUPERMEDICINE_OPENTUI_JS_RUNTIME` to its executable.
+For an older project, back it up and [migrate its papers, confirmed notes and conversation summaries](docs/guides/INSTALL.md#native).
 
 <a id="quickstart"></a>
 ## Read your first paper
 
-1. Create a workspace and import a PDF with selectable text, a UTF-8 text file or Markdown.
-2. Open the paper title and check a passage. Search the current page with Ctrl+F or the whole paper with Ctrl+Shift+F.
-3. [Configure a model](docs/guides/getting-started.md#model), select the passage and ask which claims it supports. Click a cited page to check the answer.
+1. Create a workspace under **工作区**. In **论文库**, import a searchable PDF, a UTF-8 text file or Markdown.
+2. Open a paper. Use Ctrl+F for this page or Ctrl+Shift+F for the entire paper. Local search, notes and evidence collections work offline.
+3. Choose a provider and model under **设置 → 模型服务**. BaseURL accepts a loopback model or a reverse proxy.
+4. Select a passage, choose **引用选文** and ask which evidence supports the claim. Follow the page links before saving a note.
+
+The ring beside the editor shows estimated history usage. Use `/context` to set a budget, `/compact` to summarize older turns and `/export` to save the conversation. Adjust the accent, background and opacity under **设置 → 外观**.
+
+<a id="safety"></a>
+## Where data goes
+
+Local reading, retrieval and built-in statistics work offline. Online searches send the search terms to the selected service. Model requests include the question, relevant excerpts and context. Automatic compaction may make an additional request to the authorized model and falls back to a local summary on failure. Check the forwarding destination of any local proxy.
 
 <a id="documentation"></a>
-## Documentation
+## Learn more
 
-[User guides](docs/README.md) · [CLI examples](docs/examples/README.md) · [HTTP API](docs/api/README.md) · [Architecture](docs/architecture/README.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)
+[First workspace](docs/guides/getting-started.md) · [CLI examples](docs/examples/README.md) · [Statistics and reporting](docs/references/README.md) · [HTTP API](docs/api/README.md) · [Host adapters](adapters/README.md) · [Security](SECURITY.md) · [Documentation](docs/README.md)
 
 <a id="license"></a>
 ## License
 
-[MITNC-1.0 · MIT + NO CLAUDE](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)
+[MITNC-1.0 · MIT + NO CLAUDE](LICENSE) · [Third-party licenses and credits](THIRD_PARTY_NOTICES.md)

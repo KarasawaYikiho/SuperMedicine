@@ -152,6 +152,43 @@ fn ranking_uses_local_document_frequency_and_ignores_scope_instructions() {
 }
 
 #[test]
+fn search_diagnostics_are_local_and_count_candidates_before_truncation() {
+    let (_root, lib) = library();
+    for text in ["first alpha", "second alpha", "third beta"] {
+        lib.import_bytes("a", "note.md", text.as_bytes()).unwrap();
+    }
+    lib.import_bytes("b", "other.md", b"alpha privatekeyword")
+        .unwrap();
+    let report = lib
+        .search_report("a", "alpha alpha privatekeyword", 1)
+        .unwrap();
+    assert_eq!(report.hits, lib.search("a", "alpha", 1).unwrap());
+    assert_eq!(
+        report.diagnostics,
+        SearchDiagnostics {
+            algorithm: "BM25",
+            indexed_passages: 3,
+            query_terms: 2,
+            matched_terms: 1,
+            matched_passages: 2,
+            returned_passages: 1,
+            limit: 1,
+            truncated: true,
+        }
+    );
+    assert!(
+        !serde_json::to_string(&report)
+            .unwrap()
+            .contains("privatekeyword")
+    );
+    let miss = lib.search_report("a", "privatekeyword", 20).unwrap();
+    assert!(miss.hits.is_empty() && !miss.diagnostics.truncated);
+    assert_eq!(miss.diagnostics.matched_terms, 0);
+    assert_eq!(miss.diagnostics.indexed_passages, 3);
+    assert!(lib.search_report("a", "alpha", 0).is_err());
+}
+
+#[test]
 fn unicode_offsets_recover_verbatim_text_and_corruption_blocks_search() {
     let (_root, lib) = library();
     let text = format!("{} 维度检索 {}", "甲".repeat(1196), "乙".repeat(1400));

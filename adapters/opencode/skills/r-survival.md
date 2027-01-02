@@ -1,22 +1,12 @@
 ---
 name: supermedicine-r-survival
-description: Survival analysis tools via R — Kaplan-Meier estimation, log-rank test, Cox proportional hazards
+description: 复核生存分析
 ---
 
-# Inspect time-to-event data
+# 复核生存分析
 
-Define the time origin, units and event. Keep each follow-up time paired with its indicator. Code an observed event as `1` and censoring as `0`.
+技能标识 `r-survival` 与原动作名保持兼容。内置算法由 Rust 执行。将 `{"action":"r.survival.km","times":[5,10,15,20,25],"events":[1,1,0,1,0]}` 传给 `supermedicine analyze` 的标准输入。
 
-```python
-from plugins.tools.r_survival.main import execute
+写明时间起点、单位和结局。用 1 表示事件，0 表示删失。核对每个时点的风险集。`r.survival.logrank` 接收 `times1`、`events1`、`times2`、`events2`。`r.survival.cox` 的 `covariates` 按列组织，每列须与随访记录逐行对应。解释风险比前核对比例风险假设。
 
-follow_up = {"times": [5, 10, 15, 20, 25], "events": [1, 1, 0, 1, 0]}
-curve = execute("r.survival.km", follow_up)
-assert curve["status"] == "success" and curve["output"]["time_points"]
-```
-
-Check censoring and risk sets at event times against the follow-up records. For `r.survival.logrank`, provide `times1` and `events1` for one group and `times2` and `events2` for the other. For `r.survival.cox`, align every column in `covariates` with the follow-up rows and review the proportional hazards assumption.
-
-The default backend is Python. To request R, include `"backend": "r"` and verify that R 4.3+, `survival` and rpy2 (the `r` extra) are installed. Report `plugin_unavailable` if that backend is missing. Name the backend that produced the result.
-
-For model review, share authorized summaries through the configured OpenAI-compatible, Anthropic-compatible or OpenRouter connection. Mask keys as `<redacted>`. If the bridge is missing, report that dispatch is unavailable.
+如需外部模型复核，请先确认服务地址和允许发送的内容。移除凭据和可识别记录，保留待人工复核的问题。宿主报告 `degraded` 时，内部角色尚未执行任务。

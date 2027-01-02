@@ -1,14 +1,18 @@
 //! A cursor is accepted only after the task has finished in the original
 //! workspace. The local display history is independent of the model's budget.
+mod reveal;
 use super::{App, AskOptions, Error, Focus, Result, Runtime, Screen};
 use crate::app::{Context, Conversation};
 use crate::research::progress::{self, Phase};
+use ratatui::{style::Style, text::Span};
+pub(super) use reveal::INTERVAL as REVEAL_MS;
 use std::{
     collections::VecDeque,
     io::{self, IsTerminal},
     time::{Duration, Instant},
 };
 use tokio::sync::mpsc::Receiver;
+use unicode_width::UnicodeWidthStr;
 
 const SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
@@ -19,6 +23,14 @@ fn motion_allowed(interactive: bool, term: &str, reduce: &str) -> bool {
             reduce.trim().to_ascii_lowercase().as_str(),
             "" | "0" | "no" | "off" | "false"
         )
+}
+
+fn animate() -> bool {
+    motion_allowed(
+        io::stdout().is_terminal(),
+        &std::env::var("TERM").unwrap_or_default(),
+        &std::env::var("REDUCE_MOTION").unwrap_or_default(),
+    )
 }
 
 pub(super) struct Activity {
@@ -35,11 +47,7 @@ impl Activity {
             events,
             steps: Vec::new(),
             started: Instant::now(),
-            animate: motion_allowed(
-                io::stdout().is_terminal(),
-                &std::env::var("TERM").unwrap_or_default(),
-                &std::env::var("REDUCE_MOTION").unwrap_or_default(),
-            ),
+            animate: animate(),
             manual,
         }
     }
@@ -95,19 +103,54 @@ pub(super) struct ChatSession {
     context: Option<Context>,
     recent: VecDeque<Turn>,
     updated: Option<Instant>,
-    question: String,
 }
 
 struct Turn {
-    text: String,
+    number: usize,
+    question: String,
+    answer: String,
     steps: Vec<&'static str>,
+}
+
+impl Turn {
+    fn long_question(&self) -> bool {
+        self.question.contains('\n') || self.question.width() > 72
+    }
+
+    fn append(&self, body: &mut String, expanded: bool) {
+        body.push_str(&format!("第 {} 轮 · ", self.number));
+        if expanded || !self.long_question() {
+            body.push_str(&self.question);
+        } else {
+            // Keep the answer visible at the minimum terminal width. Never cut
+            // a combining sequence or move the public steps into the question.
+            let first = Span::raw(self.question.lines().next().unwrap_or_default());
+            let mut cells = 0;
+            for grapheme in first.styled_graphemes(Style::default()) {
+                cells += grapheme.symbol.width();
+                if cells > 20 {
+                    break;
+                }
+                body.push_str(grapheme.symbol);
+            }
+            body.push('…');
+        }
+        if expanded && !self.steps.is_empty() {
+            body.push('\n');
+            body.push_str(&self.steps.join(" → "));
+        }
+        body.push_str("\n\n");
+        body.push_str(&self.answer);
+    }
 }
 
 #[derive(Default)]
 pub(super) struct Transcript {
+    reveal: Option<reveal::Reveal>,
     filter: Option<String>,
     expanded: bool,
     has_steps: bool,
+    has_long_question: bool,
 }
 
 fn method(context: &Context) -> &'static str {
@@ -177,7 +220,8 @@ impl Screen {
         }
         if let Some(question) = self
             .chat()
-            .map(|c| c.question.clone())
+            .and_then(|c| c.recent.front())
+            .map(|turn| turn.question.clone())
             .filter(|q| !q.is_empty())
         {
             self.insert(&question);
@@ -196,9 +240,10 @@ impl Screen {
             .into_iter()
             .flat_map(|chat| &chat.recent)
             .filter(|turn| {
-                filter
-                    .as_ref()
-                    .is_none_or(|keyword| turn.text.to_lowercase().contains(keyword))
+                filter.as_ref().is_none_or(|keyword| {
+                    turn.question.to_lowercase().contains(keyword)
+                        || turn.answer.to_lowercase().contains(keyword)
+                })
             })
             .collect::<Vec<_>>();
         let mut body = if filter.is_some() {
@@ -209,25 +254,19 @@ impl Screen {
             String::new()
         };
         let has_steps = matches.iter().any(|turn| !turn.steps.is_empty());
+        let has_long_question = matches.iter().any(|turn| turn.long_question());
         for (i, turn) in matches.into_iter().enumerate() {
             if i > 0 {
                 body.push_str("\n\n────────────────\n\n");
             }
-            if expanded && !turn.steps.is_empty() {
-                let (question, answer) = turn.text.split_once('\n').unwrap_or((&turn.text, ""));
-                body.push_str(question);
-                body.push('\n');
-                body.push_str(&turn.steps.join(" → "));
-                body.push('\n');
-                body.push_str(answer);
-            } else {
-                body.push_str(&turn.text);
-            }
+            turn.append(&mut body, expanded);
         }
         self.transcript = Transcript {
+            reveal: None,
             filter,
             expanded,
             has_steps,
+            has_long_question,
         };
         body
     }
@@ -241,6 +280,16 @@ impl Screen {
         {
             return None;
         }
+        if self.task.is_none() && self.transcript.has_long_question {
+            return Some(
+                match (self.transcript.expanded, self.transcript.has_steps) {
+                    (true, true) => "▾ 收起问题和步骤  F2",
+                    (false, true) => "▸ 展开问题和步骤  F2",
+                    (true, false) => "▾ 收起完整问题  F2",
+                    (false, false) => "▸ 展开完整问题  F2",
+                },
+            );
+        }
         let visible = self.task.as_ref().map_or(self.transcript.has_steps, |t| {
             t.progress.as_ref().is_some_and(|a| !a.steps.is_empty())
         });
@@ -253,11 +302,10 @@ impl Screen {
 
     pub(super) fn toggle_steps(&mut self) {
         self.transcript.expanded = !self.transcript.expanded;
+        self.scroll = 0;
         if self.task.is_none() {
             let filter = self.transcript.filter.take();
             self.body = self.show_turns(filter, self.transcript.expanded);
-        } else {
-            self.scroll = 0;
         }
     }
 
@@ -288,12 +336,21 @@ impl Screen {
         }
         let chat = self.chats.entry(workspace.instance_id.clone()).or_default();
         chat.updated = Some(Instant::now());
+        let number = context.turns;
         chat.context = Some(context);
-        if let Some(turn) = turn {
-            chat.question.clone_from(&self.drafts[self.page]);
-            chat.recent.push_front(Turn { text: turn, steps });
+        if let Some(answer) = turn {
+            let answer_bytes = answer.len();
+            let question = self.drafts[self.page].trim().to_owned();
+            chat.recent.push_front(Turn {
+                number,
+                question,
+                answer,
+                steps,
+            });
             chat.recent.truncate(8);
-            self.chat_body()
+            let body = self.chat_body();
+            self.transcript.reveal = reveal::Reveal::new(&body, answer_bytes, animate());
+            body
         } else {
             self.transcript = Transcript::default();
             self.context_detail()
@@ -310,7 +367,7 @@ impl Screen {
     ) -> Result<()> {
         let cursor = self.context().map(|c| c.cursor.clone());
         let compact = value == "/compact";
-        let find = value == "/find" || value.starts_with("/find ");
+        let find = value.split_whitespace().next() == Some("/find");
         if value == "/context"
             || value == "/history"
             || find
@@ -346,7 +403,7 @@ impl Screen {
         } else {
             let model = app.research.status();
             if model.key_locked {
-                return Err(Error::Invalid("密钥不可用，请在桌面设置中重新输入或清除。"));
+                return Err(Error::Invalid("密钥不可用，请在模型配置中重新输入或清除。"));
             }
             let options = AskOptions {
                 allow_remote: model.remote,
@@ -393,7 +450,7 @@ impl Screen {
                 let (answer, context) = app
                     .ask_conversation(&ws, &instance, &value, options, conversation)
                     .await?;
-                let mut text = format!("第 {} 轮 · {}\n\n{}", context.turns, value, answer.text);
+                let mut text = answer.text;
                 for n in answer.citations {
                     let item = answer
                         .sources
@@ -574,6 +631,89 @@ mod tests {
         assert!(screen.stage_title().is_none());
         assert!(calls.try_recv().is_err());
         worker.abort();
+    }
+
+    #[test]
+    fn folded_questions_retain_full_text_for_recall_search_and_step_order() {
+        use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+        let dir = tempfile::tempdir().unwrap();
+        let app = App::isolated(dir.path()).unwrap();
+        let rt = Runtime::new().unwrap();
+        let ws = app.library.create_workspace("fold", None).unwrap();
+        let mut screen = Screen::new(Some(ws));
+        screen.select(4, &app);
+        screen.focus(Focus::Editor);
+        render(&mut screen, 38, 12);
+        let question = format!("首行👩‍🔬\n\n{}\n可定位的末行", "长段落".repeat(300));
+        screen
+            .event(Event::Paste(question.clone()), &app, &rt)
+            .unwrap();
+        screen.body = screen.commit_chat(
+            Context {
+                cursor: "private-cursor".into(),
+                used: 256,
+                budget: 4096,
+                turns: 1,
+                retained: 1,
+                compacted: 0,
+                method: "none".into(),
+                summary: String::new(),
+            },
+            Some("答复首行\n\n[1] 来源".into()),
+            vec!["检索文献", "复核证据"],
+        );
+        screen.drafts[4].clear();
+        screen.cursor = 0;
+        let compact = render(&mut screen, 38, 12);
+        assert!(compact.contains("答复首行") && compact.contains("展开问题"));
+        assert!(!screen.body.contains("可定位") && !screen.body.contains("private-cursor"));
+        let click = Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: screen.stage_area.x,
+            row: screen.stage_area.y,
+            modifiers: KeyModifiers::NONE,
+        });
+        screen.event(click, &app, &rt).unwrap();
+        assert!(
+            screen
+                .body
+                .contains("可定位的末行\n检索文献 → 复核证据\n\n答复首行")
+        );
+        assert!(screen.body.ends_with("[1] 来源"));
+        render(&mut screen, 38, 12);
+        screen.scroll = screen.max_scroll;
+        f2(&mut screen, &app, &rt);
+        assert_eq!(screen.scroll, 0);
+        assert!(render(&mut screen, 38, 12).contains("答复首行"));
+        screen
+            .event(Event::Paste("/find\n可定位".into()), &app, &rt)
+            .unwrap();
+        screen
+            .event(
+                Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+                &app,
+                &rt,
+            )
+            .unwrap();
+        assert!(screen.body.contains("匹配 1 轮") && screen.task.is_none());
+        screen
+            .event(
+                Event::Key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL)),
+                &app,
+                &rt,
+            )
+            .unwrap();
+        assert_eq!(screen.text(), question);
+        screen.start(&rt, std::future::pending());
+        screen
+            .event(
+                Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+                &app,
+                &rt,
+            )
+            .unwrap();
+        assert!(screen.focus == Focus::Editor && screen.task.is_none());
+        assert_eq!(screen.text(), question);
     }
 
     #[test]

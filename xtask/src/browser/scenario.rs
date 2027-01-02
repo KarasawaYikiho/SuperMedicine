@@ -1,0 +1,448 @@
+use super::{
+    POLL, WAIT,
+    cdp::Page,
+    fixture::{self, Model, SUMMARY},
+};
+use crate::Result;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use serde_json::Value;
+use std::{fs, path::Path, thread, time::Instant};
+
+pub(super) fn download(dir: &Path, name: &str) -> Result<Vec<u8>> {
+    let end = Instant::now() + WAIT;
+    loop {
+        if let Ok(bytes) = fs::read(dir.join(name))
+            && !bytes.is_empty()
+        {
+            return Ok(bytes);
+        }
+        if Instant::now() >= end {
+            return Err(format!("Missing download {name}").into());
+        }
+        thread::sleep(POLL);
+    }
+}
+
+pub(super) fn create(page: &mut Page, id: &str, name: &str) -> Result<()> {
+    page.click("[data-tab=workspaces]")?;
+    page.click("#btn-add-workspace")?;
+    page.fill("#ws-id", id)?;
+    page.fill("#ws-name", name)?;
+    page.click("#btn-save-workspace")?;
+    page.value("#global-ws-select", id)?;
+    page.text("#hero-title", name)?;
+    page.until("#paper-form", "e?.getClientRects().length")
+}
+
+fn theme_and_records(page: &mut Page, downloads: &Path) -> Result<()> {
+    page.click("[data-tab=settings]")?;
+    page.click("[data-settings=appearance]")?;
+    page.fill("#appearance-mode", "dark")?;
+    page.until("html", "e.dataset.theme==='dark'")?;
+    let image = downloads.join("pixel.png");
+    fs::write(&image, STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")?)?;
+    page.upload("#appearance-file", &image)?;
+    page.until("#appearance-remove", "e && !e.hidden")?;
+    page.fill("#appearance-opacity", "67")?;
+    page.click("[data-tab=experiments]")?;
+    page.click("#record-choices [data-key=custom]")?;
+    page.text("#record-name", "通用实验记录")?;
+    page.fill("#record-title", "演示记录")?;
+    page.fill("#record-results", "合成数据 2、4、6")?;
+    page.click("#record-save")?;
+    page.text("#record-state", "已保存 · 修订 1")?;
+    page.fill("#record-results", "合成数据均值 4")?;
+    page.click("#record-save")?;
+    page.text("#record-state", "已保存 · 修订 2")?;
+    page.click("#record-export")?;
+    let saved: Value = serde_json::from_slice(&download(downloads, "custom-record.json")?)?;
+    if saved["template"] != "custom"
+        || saved["title"] != "演示记录"
+        || saved["fields"]["results"] != "合成数据均值 4"
+    {
+        return Err("Exported record does not match the second revision".into());
+    }
+    page.reload()?;
+    page.until("html", "e.dataset.theme==='dark'")?;
+    page.until("html","e.hasAttribute('data-wall') && getComputedStyle(document.body,'::before').backgroundImage.startsWith('url(')")?;
+    page.value("#appearance-opacity", "67")?;
+    page.fill("#global-ws-select", "demo")?;
+    page.click("[data-tab=experiments]")?;
+    page.click("#record-saved")?;
+    page.text("#record-choices", "演示记录")?;
+    page.click("#record-choices [data-key]")?;
+    page.value("#record-results", "合成数据均值 4")?;
+    page.text("#record-state", "已保存 · 修订 2")
+}
+
+fn paper(page: &mut Page, dir: &Path, name: &str, data: &[u8], count: usize) -> Result<()> {
+    let path = dir.join(name);
+    fs::write(&path, data)?;
+    page.click("#btn-add-paper")?;
+    page.upload("#paper-file", &path)?;
+    page.click("#btn-save-paper")?;
+    page.count("#paper-tbody .reader-link", count)?;
+    page.text("#paper-import-status", "已导入")
+}
+
+fn reader(page: &mut Page, dir: &Path, downloads: &Path) -> Result<()> {
+    page.click("[data-tab=papers]")?;
+    let bytes = fixture::pdf();
+    paper(page, dir, "tiny.pdf", &bytes, 1)?;
+    paper(
+        page,
+        dir,
+        "report.txt",
+        b"quartzprobe. Verified report issued in May.",
+        2,
+    )?;
+    page.fill("#evidence-query", "quartzprobe nonexistentterm")?;
+    page.click("#evidence-form button")?;
+    page.count("#evidence-results [data-hit]", 1)?;
+    page.until("#evidence-results .activity-detail", "e && !e.open")?;
+    page.click("#evidence-results .activity-detail summary")?;
+    page.text("#evidence-results .activity-detail", "命中 1/2 个检索词")?;
+    page.fill("#evidence-query", "nonexistentterm")?;
+    page.click("#evidence-form button")?;
+    page.text("#evidence-results", "未找到相关段落")?;
+    page.count("#evidence-results [data-hit]", 0)?;
+    page.fill("#evidence-query", "")?;
+    page.fill("#paper-filter", "tiny")?;
+    page.count("#paper-tbody .reader-link", 1)?;
+    page.click("[data-action=paper-export]")?;
+    if download(downloads, "tiny.pdf")? != bytes {
+        return Err("Export changed the original PDF".into());
+    }
+    page.click(".reader-link")?;
+    page.text("#reader-text", "First")?;
+    page.click("#reader-search")?;
+    page.fill("#reader-query", ".*")?;
+    page.text("#reader-count", "无匹配")?;
+    page.fill("#reader-query", "qprobe")?;
+    page.text("#reader-count", "1/1")?;
+    page.key("f", 10)?; // Ctrl+Shift+F
+    page.text("#reader-count", "1/3")?;
+    page.key("Enter", 0)?;
+    page.value("#reader-page", "3")?;
+    page.text("#reader-text mark", "Qprobe")?;
+    page.key("Enter", 0)?;
+    page.text("#reader-text mark", "qprobe")?;
+    page.key("Enter", 8)?;
+    page.text("#reader-count", "2/3")?;
+    page.click("#reader-close")?;
+    page.fill("#paper-filter", "report")?;
+    page.text(".reader-link", "report")?;
+    page.click(".reader-link")?;
+    page.text("#reader-text", "quartzprobe")?;
+    page.value("#reader-query", "")?;
+    page.click("#reader-close")?;
+    page.fill("#paper-filter", "tiny")?;
+    page.click(".reader-link")?;
+    page.text("#reader-text", "Third")?;
+    page.click("#reader-prev")?;
+    page.text("#reader-page-status", "没有可读文字")?;
+    page.until("#reader-send", "e?.disabled")?;
+    page.fill("#reader-question", "留在原论文的草稿")?;
+    page.click("#reader-close")
+}
+
+fn chat(page: &mut Page, downloads: &Path) -> Result<()> {
+    page.click("[data-tab=chat]")?;
+    page.click("#chat-context .context-trigger")?;
+    page.fill("#chat-context .context-budget", "1024")?;
+    page.key("Escape", 0)?;
+    page.fill("#chat-input", "quartzprobe")?;
+    page.click("#send-btn")?;
+    page.text("#messages .context-checkpoint", SUMMARY)?;
+    page.until(
+        "#messages .chat-process",
+        "e && !e.open && e.dataset.active==='false'",
+    )?;
+    page.check_stream(1, true)?;
+    page.fill("#chat-input", "quartzprobe report")?;
+    page.click("#send-btn")?;
+    page.count("#messages .chat-tools", 2)?;
+    page.check_stream(2, false)?;
+    page.until("#messages .chat-analysis", "e && !e.open")?;
+    page.click("#messages .chat-analysis > summary")?;
+    page.until(
+        "#messages .chat-analysis",
+        "e?.open && e.innerText.includes('资料提到五月')",
+    )?;
+    page.click("#messages .chat-analysis > summary")?;
+    page.until(
+        "#messages",
+        "!e.innerText.includes('资料提到五月') && e.innerText.includes('时间精度仅到月份')",
+    )?;
+    page.click("#chat-context .context-trigger")?;
+    page.text("#chat-context .context-usage", "输入 160")?;
+    page.click("#chat-context [data-chat=export]")?;
+    let md = String::from_utf8(download(downloads, "demo-chat.md")?)?;
+    for item in [
+        "## 问答 1",
+        "## 问答 2",
+        "### 来源",
+        SUMMARY,
+        "quartzprobe report",
+        "五月",
+    ] {
+        if !md.contains(item) {
+            return Err(format!("Chat export missing {item}").into());
+        }
+    }
+    page.fill("#chat-input", "保留的草稿")?;
+    page.click("#open-statistics")?;
+    page.fill("stats:#values", "2,4,6")?;
+    page.click("stats:button.primary")?;
+    page.text("stats:#output", "均值")?;
+    page.text("stats:#output", "4")?;
+    page.key("Escape", 0)?;
+    page.until("#statistics-dialog", "e && !e.open")?;
+    page.value("#chat-input", "保留的草稿")?;
+    page.click("#open-statistics")?;
+    page.value("stats:#values", "2,4,6")?;
+    page.text("stats:#output", "均值")?;
+    page.click("stats:.stats-bar a")?;
+    page.until("#statistics-dialog", "e && !e.open")
+}
+
+fn reader_chat(page: &mut Page) -> Result<()> {
+    page.click("[data-tab=papers]")?;
+    page.fill("#paper-filter", "report")?;
+    page.text(".reader-link", "report")?;
+    page.click(".reader-link")?;
+    page.text("#reader-text", "quartzprobe")?;
+    page.value("#reader-question", "")?;
+    page.select_text("#reader-text")?;
+    page.click("#reader-quote")?;
+    page.text("#reader-scope", "选文")?;
+    page.fill("#reader-question", "quartzprobe")?;
+    page.click("#reader-send")?;
+    page.count("#reader-messages .chat-tools", 1)?;
+    page.check_stream(3, false)?;
+    page.count("#reader-messages .chat-analysis", 1)?;
+    page.text("#reader-messages .reader-turn > small", "选文")?;
+    page.click("#reader-messages .chat-references > summary")?;
+    page.click("#reader-messages .source-list summary")?;
+    page.click("#reader-messages [data-action=source-read]")?;
+    page.text("#reader-text mark", "quartzprobe")?;
+    page.click("#reader-context .context-trigger")?;
+    page.click("#reader-context [data-chat=compact]")?;
+    page.text("#reader-messages .context-checkpoint", SUMMARY)?;
+    page.click("#reader-clear")?;
+    page.click(".app-dialog .btn-danger")?;
+    page.count("#reader-messages .reader-turn", 0)?;
+    page.click("#reader-close")?;
+    page.fill("#paper-filter", "tiny")?;
+    page.click(".reader-link")?;
+    page.text("#reader-page-status", "没有可读文字")?;
+    page.value("#reader-question", "留在原论文的草稿")?;
+    page.click("#reader-close")
+}
+
+fn activity(page: &mut Page, downloads: &Path) -> Result<()> {
+    page.click("[data-tab=dialog]")?;
+    page.text("#dialog-tbody", "证据问答")?;
+    page.count("#dialog-tbody tr", 3)?;
+    page.click("#btn-run-monitor")?;
+    page.text(".app-dialog", "本地模型授权")?;
+    page.click(".app-dialog .btn-primary")?;
+    let data: Value = serde_json::from_slice(&download(downloads, "demo-activity.json")?)?;
+    let report = &data["monitor"];
+    let audit = &report["permission_audit"];
+    let runs = data["runs"].as_array().ok_or("Missing run list")?;
+    if runs.len() < 3
+        || report["checkpoints"]["runs"] != runs.len()
+        || report["checkpoints"]["running"] != 0
+        || report["checkpoints"]["structurally_complete"] != true
+        || audit["entries"][0]["code"] != "authorized_local"
+        || audit["allowed"].as_u64().is_none_or(|count| count < 3)
+        || audit["denied"] != 0
+    {
+        return Err("Run report does not match the local requests".into());
+    }
+    Ok(())
+}
+
+fn notes(page: &mut Page, downloads: &Path) -> Result<()> {
+    create(page, "second", "第二工作区")?;
+    page.fill("#global-ws-select", "demo")?;
+    page.click("[data-tab=experiences]")?;
+    page.click("#btn-add-experience")?;
+    page.fill("#exp-title", "第一份记录")?;
+    page.fill("#exp-summary", "文献的统计数据 <img alt='合成数据'>")?;
+    page.click("#btn-suggest-experience")?;
+    page.text(".app-dialog", "文献")?;
+    page.click(".app-dialog .btn-primary")?;
+    page.value("#exp-tags", "分析, 文献")?;
+    page.fill("#exp-ws-select", "second")?;
+    page.value("#exp-title", "")?;
+    page.fill("#exp-ws-select", "demo")?;
+    page.value("#exp-title", "第一份记录")?;
+    page.click("#btn-save-experience")?;
+    page.text("#experience-tbody", "第一份记录")?;
+    page.count("#experience-tbody img", 0)?;
+    page.click("[data-action=edit-experience]")?;
+    page.fill("#exp-summary", "保留的修改")?;
+    page.fill("#exp-ws-select", "second")?;
+    page.fill("#exp-ws-select", "demo")?;
+    page.value("#exp-summary", "保留的修改")?;
+    page.until("#exp-scope", "e?.disabled")?;
+    page.click("#btn-save-experience")?;
+    page.until("#experience-form", "e && !e.getClientRects().length")?;
+    page.click("[data-action=view-experience]")?;
+    page.text(".app-dialog", "保留的修改")?;
+    page.key("Escape", 0)?;
+    page.click("#btn-add-experience")?;
+    page.fill("#exp-scope", "general")?;
+    page.fill("#exp-title", "共享笔记")?;
+    page.fill("#exp-summary", "跨工作区")?;
+    page.click("#btn-save-experience")?;
+    page.click(".app-dialog .btn-danger")?;
+    page.count("#experience-tbody tr", 2)?;
+    page.fill("#exp-filter", "跨工")?;
+    page.count("#experience-tbody tr", 1)?;
+    page.text("#experience-tbody", "共享笔记")?;
+    page.fill("#exp-filter", "")?;
+    page.click("#btn-export-experiences")?;
+    page.click(".app-dialog .btn-primary")?;
+    let rows: Vec<Value> = serde_json::from_slice(&download(downloads, "demo-notes.json")?)?;
+    if rows.len() != 1 || rows[0]["revision"] != 2 || rows[0]["summary"] != "保留的修改" {
+        return Err("Default note export must contain only the revised private note".into());
+    }
+    page.fill("#exp-filter", "第一份记录")?;
+    page.count("#experience-tbody tr", 1)?;
+    page.click("[data-action=view-experience]")?;
+    page.click(".app-dialog .btn-primary")?;
+    page.fill(".app-dialog select", "md")?;
+    page.count(".app-dialog input[type=checkbox]", 0)?;
+    page.click(".app-dialog .btn-primary")?;
+    let name = format!(
+        "demo-note-{}.md",
+        rows[0]["id"].as_str().ok_or("Missing note ID")?
+    );
+    let private = String::from_utf8(download(downloads, &name)?)?;
+    if !private.contains("保留的修改")
+        || !private.contains("修订 2")
+        || private.contains("共享笔记")
+    {
+        return Err("Single-note Markdown export did not match the reviewed revision".into());
+    }
+    page.fill("#exp-filter", "")?;
+    page.click("#btn-export-experiences")?;
+    page.fill(".app-dialog select", "md")?;
+    page.click(".app-dialog input[type=checkbox]")?;
+    page.click(".app-dialog .btn-primary")?;
+    let all = String::from_utf8(download(downloads, "demo-notes.md")?)?;
+    if !all.contains("保留的修改") || !all.contains("跨工作区") {
+        return Err("Markdown export omitted a selected scope".into());
+    }
+    page.fill("#exp-ws-select", "second")?;
+    page.count("#experience-tbody tr", 1)?;
+    page.text("#experience-tbody", "共享笔记")?;
+    page.click("[data-action=delete-experience]")?;
+    page.click(".app-dialog .btn-danger")?;
+    page.text("#experience-tbody", "暂无笔记")
+}
+
+fn templates(page: &mut Page, downloads: &Path) -> Result<()> {
+    let instruction = "核对文献来源<script>bad()</script>";
+    page.click("[data-tab=self-evolution]")?;
+    page.click("#btn-generate-artifacts")?;
+    page.fill("#se-instruction", instruction)?;
+    page.fill("#se-artifact-type", "r_tool")?;
+    page.fill("#se-ws-select", "demo")?;
+    page.value("#se-instruction", "")?;
+    page.fill("#se-ws-select", "second")?;
+    page.value("#se-artifact-type", "r_tool")?;
+    page.value("#se-instruction", instruction)?;
+    page.click("#btn-save-artifact")?;
+    page.text("#self-evolution-tbody", "待复核")?;
+    page.count("[data-file='review.md']", 0)?;
+    page.click("[data-action=confirm-artifact]")?;
+    page.count(".review-preview", 2)?;
+    page.count(".review-preview script", 0)?;
+    page.text(".app-dialog", instruction)?;
+    page.click(".app-dialog .btn-primary")?;
+    page.text("#self-evolution-tbody", "已复核")?;
+    page.click("[data-file='review.md']")?;
+    if !String::from_utf8(download(downloads, "review.md")?)?.contains(instruction) {
+        return Err("Review download differs from the submitted text".into());
+    }
+    page.click("[data-action=delete-artifact]")?;
+    page.click(".app-dialog .btn-danger")?;
+    page.text("#self-evolution-tbody", "暂无模板")?;
+    page.click("[data-tab=dialog]")?;
+    page.text("#dialog-tbody", "暂无对话历史")?;
+    page.click("#btn-run-monitor")?;
+    page.text(".app-dialog", "共 0 个任务")?;
+    page.text(".app-dialog", "允许 0 次 · 拒绝 0 次")?;
+    page.key("Escape", 0)
+}
+
+pub(super) fn open_workspace_list(page: &mut Page) -> Result<()> {
+    page.click("[data-tab=workspaces]")?;
+    // Navigation starts an async reload that replaces the rows. A second,
+    // explicit refresh owns the latest revision and disables this button
+    // until the new rows are installed, including on a slow machine.
+    page.click("#btn-refresh-workspaces")?;
+    page.until("#btn-refresh-workspaces", "e && !e.disabled")
+}
+
+fn recreate(page: &mut Page) -> Result<()> {
+    open_workspace_list(page)?;
+    page.click("[data-action=delete-project][data-id=second]")?;
+    page.click(".app-dialog .btn-danger")?;
+    page.count("[data-action=delete-project][data-id=second]", 0)?;
+    page.click("[data-action=delete-project][data-id=demo]")?;
+    page.click(".app-dialog .btn-danger")?;
+    page.count("[data-action=delete-project][data-id=demo]", 0)?;
+    page.text("#project-count", "0")?;
+    create(page, "demo", "同名新工作区")?;
+    page.fill("#paper-filter", "")?;
+    page.text("#paper-total", "0 篇")?;
+    page.count("#paper-tbody .reader-link", 0)?;
+    page.click("[data-tab=chat]")?;
+    page.value("#chat-input", "")?;
+    page.count("#messages .chat-turn", 0)?;
+    page.click("[data-tab=dialog]")?;
+    page.text("#dialog-tbody", "暂无对话历史")?;
+    page.click("[data-tab=experiments]")?;
+    page.click("#record-saved")?;
+    page.text("#record-count", "没有匹配的记录")?;
+    super::studies::empty(page)
+}
+
+pub(super) fn check(page: &mut Page, dir: &Path, downloads: &Path, model: &Model) -> Result<()> {
+    page.text("#status-text", "已连接")?;
+    page.text("#project-count", "0")?;
+    create(page, "demo", "样本工作区")?;
+    theme_and_records(page, downloads)?;
+    println!(
+        "[INFO]BROWSER_SCENARIO_PASSED: workspace, record revisions, export, theme persistence"
+    );
+    reader(page, dir, downloads)?;
+    super::studies::check(page, downloads)?;
+    println!(
+        "[INFO]BROWSER_SCENARIO_PASSED: paper upload, original download, cross-page find and resume"
+    );
+    chat(page, downloads)?;
+    println!(
+        "[INFO]BROWSER_SCENARIO_PASSED: actual NDJSON replies, automatic summary, Markdown export, statistics"
+    );
+    reader_chat(page)?;
+    activity(page, downloads)?;
+    model.verify()?;
+    println!(
+        "[INFO]BROWSER_SCENARIO_PASSED: isolated reader chat, manual compaction, clear and activity report"
+    );
+    notes(page, downloads)?;
+    println!(
+        "[INFO]BROWSER_SCENARIO_PASSED: note revision, draft isolation, sharing and private export"
+    );
+    templates(page, downloads)?;
+    println!(
+        "[INFO]BROWSER_SCENARIO_PASSED: template review and download, empty second workspace activity"
+    );
+    recreate(page)
+}

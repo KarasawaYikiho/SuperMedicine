@@ -1,124 +1,67 @@
-# Local HTTP API
+# 本机 HTTP API
 
-[Start the app](../guides/INSTALL.md) · [Create a sample library](../guides/getting-started.md) · [CLI equivalents](../examples/README.md)
+运行 `supermedicine web --port 0`，从终端读取 `http://127.0.0.1:<port>`。下表路径以 `/api/v1` 为前缀。请求来自同一台计算机，所有 API 请求均带 `X-SuperMedicine: 1`。浏览器需要同源，Host 必须与监听地址一致。
 
-Start one server. Both default to `http://127.0.0.1:8000`. The editions use separate data stores.
+## 第一次请求
 
-| Edition | Command | Request requirements |
-| --- | --- | --- |
-| Rust on Windows | `.\SuperMedicineNative.exe web` | Send `X-SuperMedicine: 1` on every `/api/` request, including reads. Use the exact host and port printed at startup. Browser requests must come from the same origin. |
-| Python | `supermedicine web` | When token authentication is enabled, send `Authorization: Bearer TOKEN`. A non-loopback listener requires `--auth-token-file`. Use HTTPS and restrict access to trusted clients. |
-
-Keep tokens out of URLs, logs and shared request captures.
-
-## Read a native workspace
-
-This PowerShell example reads the service status and lists papers in the `demo` workspace. If the workspace is missing, create it first or change the ID in the filter.
+将端口换成终端实际输出的值。先读取工作区列表，再绑定所需的实例。
 
 ```powershell
-$api = 'http://127.0.0.1:8000/api/v1'
-$headers = @{ 'X-SuperMedicine' = '1' }
+$api = "http://127.0.0.1:8000/api/v1"
+$headers = @{ "X-SuperMedicine" = "1" }
 Invoke-RestMethod -Uri "$api/health" -Headers $headers
-$workspaces = Invoke-RestMethod -Uri "$api/workspaces" -Headers $headers
-$workspace = $workspaces | Where-Object { $_.id -ceq 'demo' }
-if (-not $workspace.instance_id) { throw 'Select an existing workspace' }
-$headers['X-Workspace-Instance'] = $workspace.instance_id
-$id = [uri]::EscapeDataString($workspace.id)
-Invoke-RestMethod -Uri "$api/workspaces/$id/papers" -Headers $headers
+$items = Invoke-RestMethod -Uri "$api/workspaces" -Headers $headers
+$workspace = $items | Where-Object id -EQ "demo" | Select-Object -First 1
+$headers["X-Workspace-Instance"] = $workspace.instance_id
+Invoke-RestMethod -Uri "$api/workspaces/demo/papers" -Headers $headers
 ```
 
-The native server checks both the workspace ID and `X-Workspace-Instance` on scoped requests, including chat. Recreating a workspace with the same ID changes its instance. On `workspace_changed`, reload the list and confirm the intended workspace before retrying. The Python reader also accepts the instance header for paper details, page reads and questions.
+同名工作区删除后重建会获得新的 `instance_id`。切换时清除旧游标，重新取实例。不要在旧请求失败后自动把原数据写入新实例。
 
-## Find a route
+## 常用请求
 
-Use `/api/v1` as the prefix. In the table, `{ws}` identifies a workspace and `{paper}` identifies one of its papers. Encode each path segment separately. Send JSON with `Content-Type: application/json` unless the route takes file bytes.
-
-| Method and path | Result or input |
+| 方法和路径 | 作用 |
 | --- | --- |
-| `GET /health` | A ready server returns `{"status":"ok"}`. |
-| `GET /status` | Runtime capabilities and configuration status. Rust includes the current `model.revision`. |
-| `GET /workspaces` | Available workspaces. Use the returned IDs in subsequent requests. |
-| `GET /workspaces/{ws}/papers` | Papers in the selected workspace. |
-| `GET /workspaces/{ws}/papers/{paper}/pages/1` | Extracted text for the first page. Page numbers start at 1. |
-| `POST /workspaces/{ws}/papers/{paper}/find` | Send `{"query":"results"}` and `X-Workspace-Instance`. Literal, case-insensitive search within one paper, up to 160 characters. Each hit is `[page, start, end]` with a 1-based page and zero-based, half-open UTF-16 offsets into the page text. `truncated` indicates more than 10,000 hits. |
-| `POST /workspaces/{ws}/papers/{paper}/ask` | A question scoped to one paper. See the reader example below. |
-| `POST /chat` | Workspace question with `workspace_id` and `message`. Rust also requires the current model revision. |
-| `GET /llm/current` | Python model destination, revision and remote flag. Rust exposes these fields under `GET /status`. |
-| `POST /chat/context` | Compact or clear a conversation. |
-| `GET /chat/progress/{request_id}` | Rust processing phase for one request. |
-| `GET /tools/scan` | Available tools for the running edition. |
-| `POST /workspaces/{ws}/tools/{language}/{tool_id}/prepare` | Check the parameters for an enabled tool and return a preview. |
+| `GET /health`、`GET /status` | 存储健康状态、模型状态和能力 |
+| `GET /workspaces`、`POST /workspaces` | 列出或创建工作区 |
+| `GET /workspaces/{ws}/search?q=term` | 返回来源、页码、段落和分数。加 `diagnostics=true` 后改为返回 `hits` 和检索统计 `diagnostics` |
+| `GET /workspaces/{ws}/papers/{id}/pages/{page}` | 读取指定原文页 |
+| `GET /workspaces/{ws}/papers/{id}/original` | 获取原件 |
+| `GET /workspaces/{ws}/collections`、`POST /workspaces/{ws}/collections` | 列出或保存证据集。保存时提交 `key` 和完整检索结果数组 `data` |
+| `POST /workspaces/{ws}/collections/export` | 用 `key` 和 `id` 校验并导出来源 |
+| `GET /llm/current` | 获取模型版本。发起问答前核对目标 |
+| `POST /chat`、`POST /workspaces/{ws}/papers/{id}/ask` | 工作区问答和论文问答 |
+| `POST /chat/context`、`POST /chat/context/clear` | 管理或清除对话上下文 |
+| `POST /workspaces/{ws}/experiences/export` | `format` 可取 `json` 或 `md`。用 `id` 和 `revision` 选择单篇。包含通用笔记需传 `include_general=true` |
+| `GET /workspaces/{ws}/records`、`POST /workspaces/{ws}/records` | 搜索或新增记录，查询支持 `q` 和 `offset` |
+| `GET /experiments?workspace_id={ws}` | 列出会话和命名表单。指定 `session_file` 和可选 `revision` 读取快照 |
+| `POST /experiments/{session_file}/submit?workspace_id={ws}` | 按修订号提交表单或复核意见 |
+| `POST /analysis` | 运行统计请求，参数与 `supermedicine analyze` 相同 |
+| `POST /figure`、`POST /standards` | 提交含 `action` 和 `params` 的对象 |
+| `GET /permissions`、`GET /diagnose` | 查看路径策略和本地诊断 |
+| `GET /diagnose/install` | 读取安装方式、文件核对结果和内嵌资源状态 |
+| `GET /logs`、`GET /logs/{name}` | 列出报告并读取脱敏日志。支持 `session_id`、`level`、`source`、`event`、`limit` 和 `after` |
+| `POST /logs` | 写入 `message`，可选 `level` 和 `session_id`。服务端生成事件、来源和时间 |
 
-### Import and search
+笔记导出的 JSON 响应为数组，Markdown 响应包含 `content`、`count` 和 `format`。文件由客户端保存。单篇修订不匹配时返回 409。
 
-- **Rust** — Send file bytes up to 64 MiB to `POST /workspaces/{ws}/papers/upload?filename=sample.txt`. Encode the filename in the query string. Check `index_status` and `warnings`. Search the local index with `GET /workspaces/{ws}/search?q=revised`.
-- **Python** — Send `{"source_path":"C:/Reading/sample.txt"}` to `POST /workspaces/{ws}/papers`. The file must be accessible to the service on its host computer.
+## 流式问答
 
-### Ask about one page
+`POST /chat` 使用 JSON 字段 `workspace_id`、`message`、`expected_revision`。最后一项来自当前模型状态。`agent_mode` 可取 `single` 或 `multi`。远程模型需要当次明确同意 `allow_remote`。阅读器额外绑定文献、页码和选文。
 
-After importing the [sample text](../guides/getting-started.md), choose the paper ID and read page 1. A Python reader request can use the following body.
+如需流式响应，生成新的 UUID v4 作为 `request_id` 并设置 `Accept: application/x-ndjson`。按换行解析 UTF-8 对象，网络块可能跨行或拆开字符。
 
-```json
-{
-  "page": 1,
-  "message": "When was the report revised?",
-  "selection": "The report was revised in July.",
-  "history": []
-}
-```
-
-For **Rust**, add `expected_revision` with the value of `model.revision` from `GET /status`. For a remote model, review the destination and data first, then set `allow_remote` to `true` for that request. Apply the same rules to `POST /chat`. On `model_changed`, reload the status and review the new destination.
-
-Keep `message` within 2,000 characters. The optional `selection` must match text on the requested page and fit within 4,000 characters. For earlier clients without `conversation`, optional `history` accepts up to three complete exchanges as alternating `{"role":"user","content":"…"}` and `{"role":"assistant","content":"…"}` objects. Check returned citations against the page text.
-
-### Continue a conversation
-
-For `POST /chat` or a paper question, send `conversation` in place of `history`. Use the revision returned by the runtime, and approve any remote destination before setting `allow_remote`. With `auto` enabled, the grant also covers one additional summary request when needed.
-
-```json
-{
-  "workspace_id": "demo",
-  "message": "What date did the report give?",
-  "expected_revision": "<current revision>",
-  "allow_remote": false,
-  "conversation": {"budget": 4096, "auto": true}
-}
-```
-
-After success, copy only `context.cursor` into the next `conversation` object. Keep the same workspace instance, paper and model. The returned `context` also contains `used`, `budget`, `turns`, `retained`, `compacted`, `method` (`none`, `model` or `local`) and `summary`. Never supply a client-generated summary. Python WebSocket clients can pass `workspace_instance` with the same fields.
-
-For `POST /chat/context`, replace `message` with `action` set to `compact` or `clear`. Supply the cursor and add `paper_id` for a paper conversation. Clearing requires no model call. Handle `context_full` by increasing the budget or requesting compaction, `context_empty` by waiting for a completed turn and `context_expired` by starting without a cursor.
-
-Rust accepts an optional UUID `request_id`. While the request runs, poll `GET /chat/progress/{request_id}?workspace_id=demo` with the same instance header and optional `paper_id`. The `phase` field can be `retrieving`, `generating`, `reviewing`, `compacting` or `idle`. Only the original POST returns the answer.
-
-### Stream a reply
-
-For Rust workspace or paper questions, set `Accept: application/x-ndjson` and include a fresh lowercase UUIDv4 in `request_id`. For Python `POST /workspaces/{ws}/papers/{paper_id}/ask`, send the same header and a `conversation` object. Python does not require `request_id`.
-
-Read UTF-8 lines. Each line is a JSON object. Handle ordinary HTTP errors before reading events.
-
-| Event `type` | Payload |
+| `type` | 客户端处理 |
 | --- | --- |
-| `phase` | `phase` names the current step. |
-| `delta` | Append `text` in arrival order. The server sends these chunks after review. |
-| `done` | `result` carries status, context, citations and other metadata. Combine it with the appended text. |
-| `error` | `error.code` identifies the failure. Discard partial output. |
+| `phase` | 更新检索、生成、复核或压缩进度 |
+| `delta` | 按顺序追加已复核的 `text` |
+| `done` | 读取 `result` 中的来源、用量和新上下文，完成本轮 |
+| `error` | 停止拼接并显示 `error.message` |
 
-A disconnected stream with no terminal event is incomplete. Requests without the required streaming fields return a single JSON response. Python `/ws/chat` sends `progress` events for public stages and redacted lines, then `result` or `error`.
+连接提前结束时保留草稿，等待用户重试。只有收到 `done` 后再更新游标。普通 JSON 响应直接包含完整正文。
 
-### Preview a calculation
+## 错误与修订
 
-In Rust, enable the tool with `POST /workspaces/{ws}/tools` and `{"selections":["rust/stats.descriptive"]}`. Send this body to `POST /workspaces/{ws}/tools/rust/stats.descriptive/prepare`.
+失败结果包含 `error.code` 和 `error.message`。遇到 409 时重新读取工作区、资源或模型版本，提示用户核对当前修改。403 表示来源或授权检查未通过。422 表示输入无效。429 表示本机任务槽已满或触发限流。
 
-```json
-{
-  "dry_run": true,
-  "parameters": {"data": [2, 4, 6]}
-}
-```
-
-The preview returns `executed: false`. To calculate, send `{"data":[2,4,6]}` directly to `POST /workspaces/{ws}/tools/rust/stats.descriptive/run`. Expect `output.mean` to equal 4.
-
-The Python compatibility service prepares commands for imported Python or R tools. For `python/python-data-analysis` use `{"dry_run":true,"parameters":{"tool_kind":"correlation","columns":"x1,x2"}}` with the prepare route. Review the command, input paths and dependencies before running any script separately.
-
-[Native routes](../../src/web.rs) · [Native library](../../src/web/library.rs) · [Native tools](../../src/web/tools.rs) · [Python routes](../../core/web/routes.py) · [Retrieval providers](../references/rag/provider-interface.md)
+`POST /shutdown` 需要启动时显式传入 `--allow-shutdown`。桌面窗口拥有自己的服务生命周期。网页可查看和预检已导入的脚本，本机 CLI 处理目录选择、导入与执行。

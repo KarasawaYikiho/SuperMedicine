@@ -9,6 +9,9 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, pa
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+mod roles;
+pub(super) use roles::checkpoints as role_checkpoints;
+
 use super::{
     AskOptions, Evidence, Excerpt, Profile, Research, ResearchError as E, Result, Usage, guard,
 };
@@ -148,7 +151,7 @@ pub(super) struct Progress {
 }
 
 impl Progress {
-    fn read(raw: &str, multi: bool, completed: bool) -> Result<Self> {
+    pub(super) fn read(raw: &str, multi: bool, completed: bool) -> Result<Self> {
         if raw.len() > 8192 {
             return Err(E::Storage);
         }
@@ -177,7 +180,7 @@ impl Progress {
     /// Role names in a snapshot alone cannot authorize skipping review.
     /// Every persisted transition must agree with the ordered event stream,
     /// including stages completed in attempts preceding the most recent one.
-    fn verify_trace(&self, db: &Connection, id: &str) -> Result<()> {
+    pub(super) fn verify_trace(&self, db: &Connection, id: &str) -> Result<()> {
         let mut query = db.prepare(
             "SELECT state,status FROM research_events WHERE run_id=?1 ORDER BY attempt,seq",
         )?;

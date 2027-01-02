@@ -1,48 +1,42 @@
-# Choosing a regression check
+# 验证与依赖维护
 
-Reproduce the failing case in a disposable workspace. Use a synthetic document with known page boundaries and a second empty workspace to catch stale results or data crossing between projects.
+在独立源码副本中使用 `rust-toolchain.toml` 指定的工具链。测试资料放入临时目录。记录操作系统、提交和实际执行的命令。
 
-| Change | First checks |
-| --- | --- |
-| Public feature or runtime | `tests/test_architecture.py`, `tests/test_feature_manifest.py`, `tests/test_runtime_capabilities.py` |
-| Evidence and retrieval | `tests/test_research_workflow.py`, `tests/test_retrieval_integrity.py` |
-| Web and reader | `tests/test_web_security.py`, `tests/test_web_artifacts.py`, `node tests/test_web_reader.mjs`, `node tests/test_web_workspace_views.mjs` |
-| Installation | `tests/test_install_payload.py`, `tests/test_runtime_paths.py` |
-| CI and publication | `tests/test_ci_workflows.py`, `tests/test_release.py`, `tests/test_release_publication.py`, `tests/test_dependency_contract.py` |
-| Documentation | `tests/test_docs_contract.py` and `tests/test_repository_policy.py` |
-
-## Source checks
-
-Use the [development environment](../../CONTRIBUTING.md). Run focused tests first, then the suite on the revision under review.
+## 本地检查
 
 ```sh
-python scripts/maintainers/check_docs.py
-python scripts/maintainers/sync_release_metadata.py --check
-python -m ruff check --select=E,F,W --ignore=E501 .
-python -m mypy core permission cli plugins agents adapters installer
-cargo fmt --all -- --check
-cargo metadata --locked --format-version 1
-python -m pytest tests -q --tb=short
-git diff --check
+cargo fetch --locked
+cargo fmt --all --check
+cargo clippy --locked --workspace --all-features --all-targets -- -D warnings
+cargo clippy --locked -p supermedicine-ui --target wasm32-unknown-unknown -- -D warnings
+cargo test --locked --workspace --all-features --all-targets
+cargo check --locked -p supermedicine --no-default-features --all-targets
+cargo run --locked -p supermedicine-xtask -- verify
+cargo run --locked -p supermedicine-xtask -- notices --check
+cargo deny --workspace --all-features --locked check advisories sources
 ```
 
-## Terminal
+安装 `cargo-deny` 后执行最后一项。设置 `SM_TEST_INTERPRETERS=1` 并把 Python 3 与 Rscript 放入 PATH，可启用真实脚本往返验证。需要第三方包的工具按各自清单准备独立环境。
 
-Use the locked npm packages with Bun. Check dependency notices before exercising the renderer, keyboard, mouse, navigation and Python bridge.
+完成七个工具的环境准备后，加上 `SM_TEST_PLOTS=1` 验证热图、UMAP 图片和坐标。使用不含绘图依赖的独立解释器时，设置 `SM_TEST_PLOTS=missing` 检查缺包提示。两种环境分开运行。
+
+## 无头浏览器
 
 ```sh
-npm ci --ignore-scripts --no-audit --no-fund
-python scripts/ci/check_opentui_dependencies.py
-npm run opentui:smoke
-npm run opentui:test:all
-python -m core.tui.opentui_runtime --interaction-matrix
+cargo build --locked -p supermedicine --bin supermedicine
+cargo run --locked -p supermedicine-xtask -- browser
 ```
 
-## Distribution
+自定义目标目录时，传入 `--bin` 和可执行文件路径。可用 `--chrome` 指定浏览器。回归使用独立浏览器配置、临时工作区和回环模型，检查真实表单、流式响应、文件下载、修订冲突、快捷键与退出。
 
-1. In a clean checkout, `python -m build` creates the source distribution and builds the Wheel from it. Install the resulting Wheel with its dependencies into an empty target. Run `python scripts/ci/smoke_wheel_install.py TARGET` to verify imports and entrypoints away from the checkout.
-2. Test the locked Rust targets. On the extracted executable, run `python scripts/ci/smoke_native.py --binary PATH` and `python scripts/ci/smoke_native_web.py --binary PATH`. These cover local state, permissions, recovery and model interactions with a loopback provider.
-3. Check the [Windows archive](../architecture/release-architecture.md). Run the compatibility installer twice in a disposable directory, launch from another directory, then uninstall. Verify that user files survive.
-4. Record interactive WebView2 checks separately with Windows and WebView2 versions. Check page navigation, file downloads, focus and cancellation.
+## 更新依赖
 
-Include the commit, platform, failures, skips and untested paths with the results. [Find the corresponding Actions jobs](ci-workflows.md).
+先运行 `cargo update --dry-run` 查看可兼容更新，审阅直接依赖的版本与功能开关。修改清单后刷新锁文件，核对新增来源、平台依赖和授权要求。WebAssembly 的绑定生成器与运行时必须使用匹配版本。
+
+执行 `cargo fetch --locked`，再运行 `cargo run --locked -p supermedicine-xtask -- notices`。生成器检查本机归档与锁文件中的校验值，合并各平台运行和构建依赖。若补充许可的上游版本改变，重新核对原文、来源和摘要后再更新固定值。
+
+## 版本与归档
+
+用 `cargo run --locked -p supermedicine-xtask -- version X.Y.Z` 同步版本。更新变更记录并在干净的 Git 提交上运行 `cargo run --locked -p supermedicine-xtask -- release validate`。该命令核对提交、版本和发行说明。
+
+[Windows 构建与独立复验](../architecture/release-architecture.md)由 CI 接续完成。

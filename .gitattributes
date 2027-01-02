@@ -1,15 +1,9 @@
 * text=auto eol=lf
 
-*.bat text eol=crlf
-*.cmd text eol=crlf
-*.ps1 text eol=crlf
-
 *.png binary
 *.jpg binary
 *.jpeg binary
 *.ico binary
 *.pdf binary
 *.zip binary
-
-# The npm license audit checks the original bytes, including CRLF.
-core/tui/notices/** binary
+*.wasm binary

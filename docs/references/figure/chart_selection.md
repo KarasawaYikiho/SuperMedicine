@@ -1,18 +1,14 @@
-# Pick a chart by question
+# 按研究问题选图
 
-Write the comparison as a question before selecting a chart. A column called `score` could support a distribution, a between-group comparison or a change over time. Each needs a different display.
+先写出希望读者完成的比较。相同的数值列可以用来展示一段时间内的变化、两个指标的关联，或不同组的汇总值。
 
-| Reader’s question | Start with | Check before plotting |
+| 问题 | 工作台图形 | 关键检查 |
 | --- | --- | --- |
-| How do individual values vary? | Stacked dots for small samples or a histogram for larger sets | Bin width and repeated values |
-| How common is each category? | Horizontal bars with a shared zero | Counts versus percentages and the denominator |
-| How do independent groups differ? | Points by group with a clearly defined summary | Sample size, skew and hidden outliers |
-| How did the same people change? | Paired dots or individual trajectories | Stable participant IDs and missing visits |
-| How large is the estimated effect? | Point estimates and intervals on a common axis | Reference value of 0 for differences or 1 for ratios |
-| Are two measurements related? | Scatter plot of complete pairs | Units, overplotting and influential observations |
-| Which features vary together? | Heatmap of a precomputed correlation matrix | Shared limits on either side of zero |
-| Which records have similar profiles? | Matrix heatmap or a PCA or UMAP projection | Scaling, missing values and sensitivity to settings |
+| 同一指标随有序坐标如何变化 | 折线图 `line` | 横轴顺序、真实间距和缺失区间 |
+| 两个数值是否共同变化 | 散点图 `scatter` | 每一对坐标来自同一观测，检查重叠点 |
+| 多组汇总值相差多少 | 柱状图 `bar` | 基线、各组样本量、单位和汇总定义 |
+| 行列组成的矩阵有哪些模式 | 热图 `heatmap` | 行列名、数值范围、标准化方向和排序依据 |
 
-When observations fit comfortably on the page, show them. If marks overlap, use transparency, separate panels or summarize the distribution. Keep any grouping visible in the legend.
+数值跨度较大时，先检查单位和极值。如果需要呈现分布、中位数或置信区间，选择能直接表达这些量的图形，并把统计定义写进图注。
 
-[Check the source table](data_profiling.md) · [Prepare a plot](plot_recipes.md)
+[核对输入数据](data_profiling.md) · [绘图示例](plot_recipes.md)

@@ -1,21 +1,15 @@
-# Install, update or remove SuperMedicine
+# 安装、迁移和卸载
 
-SuperMedicine **Beta0.6.2**.
+SuperMedicine **Beta0.6.3**.
 
-[中文操作指南](WEB.md) · [First paper](getting-started.md) · [Troubleshooting](#troubleshooting)
-
-| If you need… | Choose |
-| --- | --- |
-| A portable Windows app with built-in analysis and a local library | [Rust edition](#native) |
-| An existing Python workspace, OpenTUI or Python/R tool integrations | [Windows compatibility installer](#windows-archive) |
-| A Python environment for development or automation | [Source or Wheel](#source-or-wheel) |
+[操作指南](WEB.md) · [First workspace](getting-started.md) · [排查启动问题](#troubleshooting)
 
 <a id="verify"></a>
-## Check a Windows download
+## 核对下载文件
 
-Download the application ZIP and its matching `.zip.sha256` file from the same [release](https://github.com/KarasawaYikiho/SuperMedicine/releases). GitHub's **Source code** archives contain source files. For a ready-to-use Windows app, choose the ZIP named for SuperMedicine.
+在同一 [Release](https://github.com/KarasawaYikiho/SuperMedicine/releases) 页面下载 Windows x64 应用 ZIP 和文件名末尾带 `.sha256` 的校验文件。文件名中的版本必须相同。GitHub 自动生成的 Source code 归档用于从源码构建。
 
-In PowerShell, open the download folder and enter the actual ZIP filename when prompted.
+在下载目录打开 PowerShell，运行以下命令并输入 ZIP 文件名。每次解压请选择新的目标目录。
 
 ```powershell
 $zip = Read-Host "ZIP filename"
@@ -25,160 +19,75 @@ if ($actual -ne $expected) { throw "Checksum mismatch" }
 Expand-Archive -LiteralPath $zip -DestinationPath .\SuperMedicineDownload
 ```
 
-Use a fresh extraction folder for each version. Open the folder inside `SuperMedicineDownload` containing the executables. Both desktop apps use Microsoft Edge WebView2. Keep the extracted folder separate from the installation and your data.
+## 直接使用或安装到固定位置
+
+打开解压后的版本目录。双击 `SuperMedicineGUI.exe` 可启动桌面工作台，系统需有 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。命令行使用 `SuperMedicine.exe`。旧快捷方式可继续指向内容相同的 `SuperMedicineNative.exe`。
+
+需要固定安装位置时，运行 `SuperMedicineInstaller.exe`，选择与解压目录分开的空文件夹。安装器会写入命令行程序、桌面程序和安装记录。适配器、导入工具示例和文档仍在解压目录中。
+
+```powershell
+.\SuperMedicine.exe --version
+.\SuperMedicine.exe test
+.\SuperMedicine.exe web --port 8000
+```
+
+浏览器打开 <http://127.0.0.1:8000>，按 Ctrl+C 停止服务。要使用终端界面，运行 `.\SuperMedicine.exe tui`。
+
+## 备份与更新
+
+1. 运行 `.\SuperMedicine.exe init` 读取数据目录位置。此命令会初始化尚不存在的目录。`SM_DATA_DIR` 或 `--data-dir` 可指定其他位置，所有入口应使用同一路径。
+2. 退出桌面、终端和 Web 服务，复制整个数据目录。请同时保留外部配置、原始文件和旧项目备份。
+3. 核对并完整解压新版本。便携用户从新目录启动。已安装用户从新解压目录启动安装器，选择现有安装位置并确认更新。
+4. 查看工作区与文献数量，打开有记录的页面，检查模型和笔记。Windows 保存的密钥与当前用户绑定，换机或换账户后可能需要重填。
 
 <a id="native"></a>
-## Rust edition for Windows
+## 从旧项目迁入
 
-Open `SuperMedicineNative.exe` directly. The portable app stores data in your Windows profile. The desktop, Web, terminal and command-line interfaces all read the same native storage directory.
-
-```powershell
-.\SuperMedicineNative.exe --version
-.\SuperMedicineNative.exe status
-.\SuperMedicineNative.exe web --port 8000
-```
-
-Open <http://127.0.0.1:8000>. Stop the server with Ctrl+C. For the terminal, run `.\SuperMedicineNative.exe tui`. To use a different data directory, set `SM_DATA_DIR` or pass `--data-dir` consistently to each launch.
-
-### Import an existing library
-
-Stop both editions and back up your project. If the original workspace lives at `D:\Research\LegacyProject\workspaces\review\workspace.yaml`, pass the project root and the original workspace ID. The ID must be unused in the native library.
+旧版项目目录和新安装目录分开放置。如果原文件是 `D:\Research\Old\workspaces\review\workspace.yaml`，传入旧项目根目录和原工作区 ID。新库中该 ID 必须尚未使用。
 
 ```powershell
-.\SuperMedicineNative.exe workspace migrate "D:\Research\LegacyProject" -w review
-.\SuperMedicineNative.exe paper list -w review
+.\SuperMedicine.exe -w review workspace migrate "D:\Research\Old"
+.\SuperMedicine.exe -w review paper list
+.\SuperMedicine.exe -w review experience list
+.\SuperMedicine.exe -w review history
 ```
 
-Migration copies the papers and their metadata, checks the originals and rebuilds the search index locally. If a file is missing or an ID conflicts, resolve the conflict and repeat the import. Check the paper count, open a page and search for a known phrase before switching.
+迁移会核对原件和元数据，重建检索索引，并读取已确认的私有笔记与会话历史摘要。原件不匹配、记录损坏或导入途中来源发生变化时，本次导入回滚。核对记录数、页码和一个已知检索词后再开始编辑。
 
-Keep the original project for your notes, conversations, credentials, tools and checkpoints. After import, changes remain in the edition where you made them.
-
-### Models and privacy
-
-In **设置 → 模型服务**, check the destination and model before saving. On Windows, the native app encrypts saved keys for the current user using DPAPI. It upgrades older plaintext keys when the native database opens. After moving a database between accounts or computers, re-enter or clear any unavailable credentials. Existing backups and external configuration files still require protection.
-
-For a process-specific configuration, set `SM_LLM_PROVIDER`, `SM_LLM_MODEL`, `SM_LLM_BASE_URL`, `SM_LLM_API_FORMAT` and `SM_LLM_API_KEY` before launching. Use `SM_CONFIG` for a compatible configuration file. On other operating systems, restrict access to the local SQLite store, which saves keys without additional encryption.
-
-### Study records
-
-Choose **实验** and search by name, category or abbreviation. Both editions can open and export JSON. The Rust edition also saves records in the selected workspace. A file reference stores its location as text. Archive the original file separately.
-
-For a list of templates, run `.\SuperMedicineNative.exe experiment-record templates`. In a workspace named `demo`, use `experiment-record list -w demo` to find a record ID and `experiment-record export ID -w demo` to print its JSON.
-
-### Install, update or remove the native app
-
-You can keep using the portable copy or install a managed copy in a dedicated folder. Close the installed app and run these commands from the extracted ZIP. Check the preview before proceeding.
+通用笔记对所有工作区可见。先审阅旧版通用笔记的 `confirmed.jsonl`，再单独导入该文件。
 
 ```powershell
-$target = Join-Path $env:LOCALAPPDATA "SuperMedicineNativeApp"
-.\SuperMedicineNative.exe install $target --dry-run
-.\SuperMedicineNative.exe install $target
+.\SuperMedicine.exe workspace migrate-general "D:\Backup\confirmed.jsonl" --confirm
 ```
 
-The installed app is `SuperMedicine.exe` in the chosen folder. Keep its `.supermedicine-install.json` receipt. Read the bundled dependency notices with `.\SuperMedicineNative.exe license --third-party`.
+请在新工作台重新选择模型、授权目录和导入可信工具。旧检查点与完整会话保留在原项目中。导入是一次性复制。
 
-**Update** — Close all instances and copy the entire native data directory, including both databases. Repeat the install commands with the new executable and the same target. Opening a version 1 library upgrades it to schema 2. To return to an older version, restore the matching backup in a separate directory.
+## 从源码运行
 
-**Remove** — From the extracted copy, set `$target` to the installation directory and preview the removal. The command checks ownership and preserves your data.
-
-```powershell
-.\SuperMedicineNative.exe uninstall $target --dry-run
-.\SuperMedicineNative.exe uninstall $target --confirm
-```
-
-If the app reports a rollback conflict or pending cleanup, retain the backup directory it identifies until you have checked the installed files.
-
-## Windows archive
-
-For the Python compatibility edition, start with the [verified ZIP](#verify).
-
-1. Run `SuperMedicineInstaller.exe`. Choose a separate writable folder such as `%LOCALAPPDATA%\SuperMedicine`. Keep the default components for the desktop app, which needs Web and CLI.
-2. Open `SuperMedicineGUI.exe` **in the installation folder**. The packaged apps include Python.
-3. For the compatibility CLI, open PowerShell in that folder and run `.\dist\SuperMedicine.exe status`. The installer leaves PATH unchanged. Use `.\dist\SuperMedicine.exe` in place of `supermedicine` in the Python examples.
-
-Keep the installer for [updates and removal](#update-or-remove).
-
-## Default install and automation
-
-### Source or Wheel
-
-Use Python 3.10–3.13. From a new working directory, prepare a virtual environment.
+准备 [rustup](https://rustup.rs/)、Git 和本机 C/C++ 链接工具。Windows 采用 MSVC x64，使用 Visual Studio 的 C++ 桌面开发组件和 Windows SDK。首次运行会按 `rust-toolchain.toml` 获取 Rust 及 `wasm32-unknown-unknown`，Cargo 按锁文件解析依赖。
 
 ```sh
 git clone https://github.com/KarasawaYikiho/SuperMedicine.git
 cd SuperMedicine
-python -m venv .venv
+cargo run --locked -- web
 ```
 
-Activate it with `.\.venv\Scripts\Activate.ps1` in PowerShell or `source .venv/bin/activate` in Bash. For an editable source install, run the following commands.
+用 `cargo run --locked -- tui` 打开终端界面。Windows 可运行 `cargo run --locked -- desktop`。Linux 和 macOS 使用 Web、CLI 或 TUI。内置分析、文献库与网页都随程序提供。需要外部工具时再配置相应解释器。
 
-```sh
-python -m pip install -e .
-supermedicine status
-supermedicine permission status
-```
+## 卸载
 
-For desktop support, install `python -m pip install -e ".[desktop]"` and run `supermedicine-gui`. If you already have a Wheel, use `python -m pip install` with its `.whl` path instead. This installs the Python package and entrypoints.
+退出程序，再从解压目录运行安装器。选中原安装目录，选择卸载并核对确认内容。安装器按安装记录核对文件，保留数据目录和个人文件。若程序文件已被其他程序修改，先核对其来源。
 
-Ordinary users who need a separate program copy can run `python install.py` with no flags. The only question is the installation directory. Existing installs are updated while preserving workspaces and configuration. Choosing the checkout keeps files in place. The copy uses your existing Python environment. Run `python cli_entry.py status` from the copied directory.
+便携用户可直接移除解压目录。停用设备前单独检查数据目录、WebView2 缓存、导出文件、备份和已保存凭据。
 
-### OpenTUI
+<a id="troubleshooting"></a>
+## 常见启动问题
 
-The Windows compatibility CLI bundles `@opentui/core@0.9.19`. Install Bun 1.3.14+ and run `.\dist\SuperMedicine.exe tui`. The Rust terminal has its own renderer.
-
-For source or Wheel installs, add Node.js 26.4.0+ with npm and Bun 1.3.14+. Run the following commands in the folder containing `package-lock.json`. This is the project root for source installs and the installed `core/tui` directory for Wheels.
-
-```sh
-npm ci --ignore-scripts
-npm run opentui:smoke
-supermedicine tui --dry-run
-supermedicine tui
-```
-
-The smoke command checks the renderer. The dry run describes the launcher. If Bun is outside PATH, set `SUPERMEDICINE_OPENTUI_JS_RUNTIME` to its executable for the Python launcher. npm scripts use `bun` from PATH.
-
-### Advanced automation / CI
-
-The Windows installer accepts an absolute target directory. Wait for the process and check its exit code before using the installed copy.
-
-```powershell
-$dir = Join-Path $env:LOCALAPPDATA "SuperMedicine"
-$setupArgs = '--install-dir "{0}"' -f $dir
-$p = Start-Process .\SuperMedicineInstaller.exe -ArgumentList $setupArgs -Wait -PassThru
-if ($p.ExitCode -ne 0) { throw "Installer exited with code $($p.ExitCode)" }
-```
-
-Use Python's `install.py` to preview extraction from a staged release payload or to preview desktop copies. Supply the absolute path of your staged payload and run these commands from the extracted release folder.
-
-```powershell
-python install.py --extract-release-to C:\Temp\SM --release-payload-root C:\Temp\Payload --exe-dry-run
-python install.py --release-exe dist/SuperMedicine.exe --exe-dry-run
-python install.py --release-gui-exe SuperMedicineGUI.exe --exe-dry-run
-```
-
-- `--exe-dry-run` previews copies. Adding `--init` still writes configuration and may save credentials from `SM_LLM_*`. To keep the key in the environment, [configure a key reference](getting-started.md#model).
-- `--if-installed update` refreshes recorded files. A conflicting unregistered file stops the update. Check the destination before using `--exe-overwrite` to replace a different desktop file.
-- With a separate `--project-dir`, program files remain registered at `--extract-release-to`. Manage those directories and any external desktop copies separately.
-
-## Update or remove
-
-For the Python edition, close the app and back up `workspaces`, `.supermedicine` and any external configuration directory selected by `SM_CONFIG`.
-
-| Installation | Update | Remove |
-| --- | --- | --- |
-| Windows components | Run the new installer against the original target. Unselected components stay installed. | Run `.\SuperMedicineInstaller.exe --uninstall-dir "C:\Path To\SuperMedicine"` from the extracted ZIP. Check the file count and confirm. |
-| Python program copy | Run `python install.py` from the new source and select the existing target. | In the installed copy, run `python uninstall_entry.py --dry-run`, review the list, then run `python uninstall_entry.py` and confirm. |
-| Python environment | Install the new Wheel or update the source and reinstall the editable package. | Run `python -m pip uninstall supermedicine` in the active environment. |
-
-Normal removal preserves workspaces and configuration. For unattended Windows removal, `--yes` confirms deletion. For selected components, preview `python uninstall_entry.py --components gui,web --dry-run`. Remove dependent components together. GUI requires Web, and Web and TUI require CLI. The separate `--purge-user-data` option permanently deletes user data.
-
-## Troubleshooting
-
-| Symptom | What to check |
+| 现象 | 处理 |
 | --- | --- |
-| `ModuleNotFoundError: No module named 'installer'` | Extract the complete ZIP. Keep the entry scripts beside `installer/`. |
-| `Exe source does not exist` | Look for `dist/SuperMedicine.exe` and `SuperMedicineGUI.exe` in the extracted folder. |
-| `supermedicine` is unknown | Activate the Python environment, use `python -m cli` from source or specify the Windows executable path. |
-| File in use or ownership conflict | Close the running copy. Check the target directory, receipt and manifest. For a new install, choose an empty folder. |
-| Library appears empty | Check the edition, active workspace and data directory. See [migration](#import-an-existing-library). |
-| No model configured | [Add a provider](getting-started.md#model) after checking local import and search. |
+| 校验值不一致 | 重新下载同一版本的 ZIP 和校验值。 |
+| 桌面窗口无法打开 | 检查 WebView2，用 `supermedicine test` 检查本地服务，也可先使用 Web 入口。 |
+| 端口已占用 | 运行 `supermedicine web --port 0`，使用终端打印的地址。 |
+| 新版本工作区为空 | 对照两个入口的 `init` 输出，检查 `SM_DATA_DIR` 和启动参数。 |
+| PDF 提示需要 OCR | 在本机生成带文字层的副本，重新导入并核对页码。 |
+| 安装器拒绝更新 | 检查选中的目录和安装记录。旧 Python 安装请保留原目录，另选空目录并按迁移步骤处理。 |

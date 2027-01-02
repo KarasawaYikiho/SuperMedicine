@@ -1,28 +1,70 @@
 name: Package Smoke
 
 on:
-  pull_request:
-    branches: [master, main]
-    paths-ignore:
-      - "tests/**"
-      - "docs/maintainers/**"
-      - "docs/architecture/**"
-      - "CONTRIBUTING.md"
-  push:
-    # On master, Release verifies the exact commit after CI succeeds.
-    branches: [main]
   workflow_dispatch:
+  workflow_call:
+    outputs:
+      artifact_id:
+        description: Verified Windows package artifact
+        value: ${{ jobs.verify.outputs.artifact_id }}
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: package-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
 
 jobs:
-  build-windows-artifacts:
-    uses: ./.github/workflows/_reusable-windows-package.yml
-    with:
-      artifact-name: package-smoke-${{ github.sha }}-${{ github.run_attempt }}
-      source-sha: ${{ github.sha }}
+  windows:
+    name: Build and test the Windows archive
+    runs-on: windows-latest
+    timeout-minutes: 45
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/rust
+      - run: cargo run --locked -p supermedicine-xtask -- release validate
+      - run: cargo build --release --locked -p supermedicine --bins
+      - run: cargo run --locked -p supermedicine-xtask -- release build
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+      - name: Store the tested archive and checksums
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-${{ github.sha }}-${{ github.run_attempt }}
+          path: release-artifacts/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  verify:
+    name: Compare the Windows archive with the source commit
+    needs: windows
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      artifact_id: ${{ needs.windows.outputs.artifact_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/rust
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.windows.outputs.artifact_id }}
+          merge-multiple: true
+          path: release-artifacts
+          digest-mismatch: error
+      - run: cargo run --locked -p supermedicine-xtask -- release verify

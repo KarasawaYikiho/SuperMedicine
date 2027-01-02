@@ -1,7 +1,12 @@
 //! Scientific charts from structured measurements. Renderers accept neither
 //! markup nor paths. The same measured layout feeds vector and raster output.
+mod files;
+mod labels;
 mod raster;
 mod svg;
+mod table;
+mod workflow;
+pub use files::FILE_LIMIT;
 #[cfg(test)]
 mod tests;
 
@@ -63,6 +68,8 @@ struct Spec {
     kind: Kind,
     journal: Journal,
     title: String,
+    description: String,
+    task: String,
     panel_label: String,
     x_label: String,
     y_label: String,
@@ -75,7 +82,6 @@ struct Spec {
     font_pt: Option<f64>,
     dpi: Option<u32>,
     formats: Option<Formats>,
-    count: Option<usize>,
     grayscale_preview: bool,
 }
 
@@ -185,9 +191,16 @@ impl Spec {
             .iter()
             .any(|s| s.name.trim().is_empty() || !label(&s.name) || !names.insert(s.name.trim()))
             || self.labels.iter().any(|s| !label(s) || s.trim().is_empty())
-            || [&self.x_label, &self.y_label, &self.title, &self.panel_label]
-                .iter()
-                .any(|s| !label(s))
+            || [
+                &self.x_label,
+                &self.y_label,
+                &self.title,
+                &self.panel_label,
+                &self.description,
+                &self.task,
+            ]
+            .iter()
+            .any(|s| !label(s))
         {
             return Err(LABELS);
         }
@@ -326,15 +339,6 @@ fn prepare(action: &str, params: &Value) -> Result<(Spec, Style, bool)> {
     let png = spec.png()? || action == "figure-qa.preview";
     match action {
         "figure-style.setup" | "figure-style.list-fonts" => (),
-        "figure-layout.labels" => {
-            let count = spec.count.unwrap_or(spec.labels.len());
-            if !(1..=4096).contains(&count)
-                || !spec.labels.is_empty() && spec.labels.len() != count
-                || spec.labels.iter().any(|v| !label(v) || v.trim().is_empty())
-            {
-                return Err(LABELS);
-            }
-        }
         "figure-profile.profile"
         | "figure.workflow"
         | "figure-check.audit"
@@ -371,28 +375,33 @@ fn prepare(action: &str, params: &Value) -> Result<(Spec, Style, bool)> {
 /// Shared by tool previews and execution. It does not initialize the system
 /// font database, lay out text or allocate a bitmap.
 pub(crate) fn validate(action: &str, params: &Value) -> Result<()> {
+    if action == "figure-layout.labels" {
+        return labels::plan(params.clone()).map(drop);
+    }
+    if action == "figure-check.audit" && params.get("file").is_some() {
+        return files::audit_request(params).map(drop);
+    }
+    if params.get("file").is_some() {
+        let (data, _) = workflow::source(action, params.clone())?;
+        return prepare(action, &data).map(drop);
+    }
     prepare(action, params).map(drop)
 }
 
 pub fn execute(action: &str, params: Value) -> Result<Value> {
+    if action == "figure-layout.labels" {
+        return labels::apply(params);
+    }
+    if action == "figure-check.audit" && params.get("file").is_some() {
+        return files::audit_request(&params)?.run();
+    }
+    let (params, source) = workflow::source(action, params)?;
     let (spec, style, png) = prepare(action, &params)?;
     let mut output = json!({"style":style});
     let mut audit = Audit::default();
     match action {
         "figure-style.setup" => (),
         "figure-style.list-fonts" => output["fonts"] = json!(raster::fonts()),
-        "figure-layout.labels" => {
-            let count = spec.count.unwrap_or(spec.labels.len());
-            output["labels"] = if spec.labels.is_empty() {
-                json!(
-                    (1..=count)
-                        .map(|n| panel(n, spec.journal))
-                        .collect::<Vec<_>>()
-                )
-            } else {
-                json!(spec.labels)
-            };
-        }
         "figure-profile.profile" => {
             output["profile"] = summarize(&spec);
         }
@@ -421,6 +430,9 @@ pub fn execute(action: &str, params: Value) -> Result<Value> {
             output["vector_bytes"] = json!(chart.svg.len());
             if !qa_only && !audit.failed && spec.svg() {
                 output["svg"] = json!(chart.svg);
+            }
+            if action == "figure.workflow" {
+                workflow::record(&mut output, &spec, &style, &source, &params);
             }
         }
         _ => return Err(Error::Invalid("未知的图表操作。")),

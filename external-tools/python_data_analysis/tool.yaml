@@ -1,0 +1,31 @@
+id: python-data-analysis
+language: python
+name: "Python 表格分析"
+description: "使用标准库生成统计摘要、回归和聚类结果。可单独查询可选机器学习包。"
+version: "1.1.0"
+entrypoint: runner.py
+dependencies: []
+inputs:
+  - name: input
+    type: "path:csv_or_tsv"
+    description: "提供带表头的 UTF-8 CSV 或 TSV 文本。省略时使用内置示例。"
+    required: false
+  - name: tool-kind
+    type: string
+    description: "可选 all-light、descriptive、missing、scale、correlation、linear-regression、logistic-regression、pca、kmeans、hierarchical-clustering、time-series、t-test、chi-square、anova。random-forest 和 gradient-boosting 只检查可选包。"
+    default: all-light
+    required: false
+  - name: columns
+    type: string
+    description: "按顺序填写列名，用英文逗号分隔。"
+    required: false
+  - name: clusters
+    type: integer
+    description: "仅用于 kmeans，取 2 至 256，不能超过互异的完整观测数。"
+    default: 2
+    required: false
+outputs:
+  - name: output
+    type: "path:json"
+    description: "json 返回分析文件，省略时在 stdout 中查看 JSON。"
+    required: false

@@ -1,5 +1,10 @@
 //! Project-scoped diagnostics over immutable per-attempt events. Only bounded
 //! samples leave this module. Counts and rates include every recorded attempt.
+mod checkpoint;
+mod offline;
+#[cfg(test)]
+mod tests;
+
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 
@@ -8,6 +13,13 @@ use super::{Research, ResearchError as E, Result, harness::connect};
 const SAMPLE: i64 = 100;
 
 pub(super) fn verify(db: &Connection, workspace: &str) -> Result<()> {
+    if !consistent(db, workspace, None)? {
+        return Err(E::Storage);
+    }
+    Ok(())
+}
+
+fn consistent(db: &Connection, workspace: &str, task: Option<&str>) -> Result<bool> {
     let damaged: bool = db.query_row(
         "WITH attempts AS (
              SELECT r.id,r.attempts,r.state AS current_state,e.attempt,min(e.seq) AS first_seq,
@@ -16,22 +28,19 @@ pub(super) fn verify(db: &Connection, workspace: &str) -> Result<()> {
                  max(CASE WHEN e.state!='running' THEN e.seq END) AS terminal_seq,
                  sum(e.seq=0 AND e.status='dispatch') AS starts
              FROM research_runs r JOIN research_events e ON r.id=e.run_id
-             WHERE r.workspace=?1 GROUP BY r.id,e.attempt
+             WHERE r.workspace=?1 AND (?2 IS NULL OR r.id=?2) GROUP BY r.id,e.attempt
          ) SELECT EXISTS(
              SELECT 1 FROM attempts WHERE attempt>attempts OR first_seq!=0 OR last_seq+1!=steps OR starts!=1
                  OR endings!=(attempt<attempts OR current_state!='running')
                  OR (endings=1 AND terminal_seq!=last_seq)
              UNION ALL
-             SELECT 1 FROM research_runs r WHERE r.workspace=?1 AND
+             SELECT 1 FROM research_runs r WHERE r.workspace=?1 AND (?2 IS NULL OR r.id=?2) AND
                  (r.attempts!=(SELECT count(*) FROM attempts a WHERE a.id=r.id)
                   OR NOT EXISTS(SELECT 1 FROM research_events e WHERE e.run_id=r.id
                      AND e.attempt=r.attempts AND e.seq=r.seq AND e.status=r.status AND e.state=r.state))
          )",
-        [workspace],|r|r.get(0))?;
-    if damaged {
-        return Err(E::Storage);
-    }
-    Ok(())
+            params![workspace,task],|r|r.get(0))?;
+    Ok(!damaged)
 }
 
 fn performance(db: &Connection, workspace: &str) -> Result<Value> {
@@ -137,6 +146,7 @@ impl Research {
         let audit = audit(&tx, workspace_instance)?;
         let summary = json!({
             "checkpoints":{"structurally_complete":true,"runs":runs,"attempts":attempts,"running":active},
+            "role_checkpoints":super::harness::role_checkpoints(&tx,workspace_instance)?,
             "performance":performance(&tx,workspace_instance)?,
             "denied_actions":audit["denied"],"permission_audit":audit,
             "failure_patterns":patterns(&tx,workspace_instance)?,

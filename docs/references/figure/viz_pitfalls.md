@@ -1,17 +1,15 @@
-# Figure problems and fixes
+# 图表常见问题
 
-Use the source table to distinguish a data problem from a rendering problem.
-
-| Symptom | Check | Correction |
+| 现象 | 优先核对 | 修正 |
 | --- | --- | --- |
-| Points disappear | Missing pairs, duplicate coordinates or axis limits | Report exclusions, show overlapping points and restore the intended range |
-| A small group looks uniform | Summary bars conceal spread | Plot every observation and label the group count |
-| Bars exaggerate a small difference | A truncated baseline changes the apparent ratio | Start bars at zero or use dots for precise differences |
-| A smooth curve suggests two peaks | The density estimate depends on bandwidth | Compare with raw values and a histogram |
-| A line crosses unobserved periods | Missing dates disappeared during filtering | Leave a visible gap and show observed times |
-| Similar colors imply similar magnitudes across panels | Each panel uses a different color range | Share limits across panels or label each scale prominently |
-| Negative correlations look like small positive ones | The color map has no neutral midpoint | Use a diverging palette with zero at its center |
-| Asterisks or intervals are ambiguous | Caption omits the comparison or uncertainty measure | Name the contrast, test, adjustment and interval definition |
-| Labels become illegible after export | A large canvas was scaled down | Design at final size and split crowded panels |
+| 曲线突然跌到零 | 原表是否有空值被替换 | 恢复缺失标记，说明缺失规则 |
+| 横轴间距失真 | 数值横轴被当作分类标签 | 使用排序后的真实 `x` 值 |
+| 柱高差异过大 | 坐标轴起点与比例 | 展示合理基线，并注明截断 |
+| 同一组在多图中颜色不同 | 自动配色随分组顺序变化 | 固定分组顺序与颜色 |
+| 散点明显偏少 | 重复坐标、筛选或配对缺失 | 对照有效行数，单独汇总重叠位置 |
+| 热图分组发生变化 | 是否启用聚类或不同标准化方式 | 保存排序和变换参数 |
+| 导出后字符缺失 | 字体回退或字号过小 | 选用包含所需字形的字体并重导 |
 
-[Chart selection](chart_selection.md) · [Export settings](journal_specs.md)
+先用小规模、数值已知的数据复现问题，再用原始表格检查修正结果。
+
+[数据概览](data_profiling.md) · [视觉复核](visual_review.md)

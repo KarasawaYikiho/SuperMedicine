@@ -1,63 +1,26 @@
 ---
 name: supermedicine
-description: Check the local Claude Code CLI and run authorized SuperMedicine requests.
+description: Check local Claude Code availability and preview or send an explicitly authorized request.
 ---
 
-# SuperMedicine · optional Claude Code adapter
+# SuperMedicine 与 Claude Code
 
-Users interact with **SuperMedicine**. Internal roles supply workflow context. Use this adapter when a user requests the local Claude Code CLI and has authorized the request.
+先运行 `supermedicine adapter --platform claude-code capabilities`，查看 `result.runtime.available`。检查仅查找 PATH 上可执行的原生 Claude Code 命令。Windows 使用 `claude.exe`。本机缺少命令时，其他平台仍可使用。
 
-## Installation Manifest Entry
+## 预览
 
-`install.json` registers `claude-code` with entry file: `adapters/claude_code/SKILL.md`. The Python implementation lives in `adapters/claude_code/adapter.py`.
+以下示例使用虚构文字。预览不会发送提示词，也不会在结果中回显原文。
 
-| Tool | When to call it | What to inspect |
-| --- | --- | --- |
-| `claude.capabilities` | Before choosing a tool | Supported actions, limits and runtime status |
-| `claude.runtime_status` | Before sending a prompt | Whether the configured command is on PATH |
-| `claude.invoke` | After permission checks | A nonempty `prompt` or `task`, the timeout and the returned status |
-
-Set `dry_run` to `true` to preview the command. A live invocation passes the prompt to `claude --print` in the project directory. If the command is missing, report `runtime_unavailable`. The rest of SuperMedicine remains available. Respect a denial and distinguish invalid input, timeout and command failure in the response.
-
-Native Claude Code skill loading and subagent dispatch are unavailable.
-
-## Provider and data policy
-
-Confirm authorization before sending data. Check which account and destination the local CLI uses. Its runtime configuration can differ from the model configured in SuperMedicine.
-
-SuperMedicine supports OpenAI-compatible and Anthropic-compatible endpoints and OpenRouter. Use settings or environment references such as `SM_LLM_API_KEY`, `OPENAI_API_KEY` and `ANTHROPIC_API_KEY`. Replace secret values with `<redacted>`. Keep private URLs, raw logs and identifiable records out of prompts.
-
-## Core examples
-
-These local Python examples use fictional records. In the application, route requests through the Kernel so permissions and audit checks apply.
-
-Search the text in an isolated index. Keep the source and page for each claim. An empty search can indicate missing text or a poor query. Describe it separately from negative findings reported by an author.
-
-```python
-from tempfile import TemporaryDirectory
-from plugins.rag.main import execute
-
-with TemporaryDirectory() as folder:
-    result = execute("rag.query", {
-        "storage_dir": folder,
-        "provider": "local",
-        "query": "follow-up",
-        "documents": [{"id": "paper-1", "text": "Follow-up lasted six months."}],
-        "top_k": 1,
-    })
-    assert result["status"] == "success"
-    assert result["output"]["items"]
+```powershell
+'{"prompt":"Summarize the fictional example.","dry_run":true}' | supermedicine adapter --platform claude-code tool-call claude.invoke
 ```
 
-Format a verified record after checking the supporting passage.
+## 发出请求之前
 
-```python
-from plugins.standards.medical_citation.ama_format import AMAFormatter, JournalArticle
+请用户确认项目目录、当前 Claude Code 账号和允许发送的数据。外部 CLI 的账号和服务地址可能与工作台配置不同。移除可识别记录、密钥、内部地址和原始日志。OpenAI 兼容接口、Anthropic 兼容接口和 OpenRouter 的模型设置由工作台单独管理。
 
-record = JournalArticle(
-    authors=["Jo Example"], title="Follow-up reporting", journal="Demo Journal",
-    year=2024, volume="12", pages="4-7",
-)
-reference = AMAFormatter().format_journal(record)
-assert record.title in reference
-```
+获得授权后，宿主在 `tool-call claude.invoke` 之前传入 `--project-dir <项目绝对路径> --allow-claude`。向标准输入提供包含 `prompt` 或 `task` 的 JSON 对象。Claude Code 通过标准输入接收文本，内置工具和斜杠命令均禁用。默认超时 30 秒，最长 120 秒。
+
+检查 `status` 和 `error_code`。缺少运行程序时返回 `runtime_unavailable`，未授权时返回 `permission_denied`，含疑似凭据的内容会被拒绝。不要将超时或外部命令失败报告成已完成的分析。对可能含凭据的输出显示 `<redacted>`。
+
+本接口只提供运行环境检查、说明和单次授权调用。Claude Code 的原生技能加载及子代理分发不可用。

@@ -476,6 +476,35 @@ impl App {
         session.publish(self, None)
     }
 
+    /// Revoke all branches displayed in a single tab, including regenerated
+    /// first turns. Old/evicted cursors are harmless and cannot name another scope.
+    pub fn clear_branches(
+        &self,
+        ws: &str,
+        instance: &str,
+        paper_id: Option<&str>,
+        cursors: &[String],
+    ) -> Result<()> {
+        self.library.for_workspace(ws, instance).workspace(ws)?;
+        if cursors.is_empty()
+            || cursors.len() > CAPACITY
+            || cursors.iter().any(|v| v.len() > 128 || v.is_empty())
+        {
+            return Err(Error::Invalid("请核对要清空的会话。"));
+        }
+        let cursors = cursors.iter().map(String::as_str).collect::<BTreeSet<_>>();
+        let mut queue = self.conversations.entries()?;
+        let lineages = queue
+            .iter()
+            .filter(|e| {
+                cursors.contains(e.cursor.as_str()) && e.snapshot.matches(ws, instance, paper_id)
+            })
+            .map(|e| e.snapshot.lineage)
+            .collect::<BTreeSet<_>>();
+        queue.retain(|e| !lineages.contains(&e.snapshot.lineage));
+        Ok(())
+    }
+
     pub fn clear_conversation(
         &self,
         ws: &str,

@@ -156,6 +156,7 @@ pub(super) fn open(root: &Path) -> Result<Connection> {
             tx.pragma_update(None, "user_version", VERSION)?;
         }
         health(&tx)?;
+        crate::journal::logs::install(&tx)?;
         tx.commit()?;
     }
     Ok(db)

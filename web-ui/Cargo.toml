@@ -1,0 +1,45 @@
+[package]
+name = "supermedicine-ui"
+version = "0.6.3-beta.0"
+edition = "2024"
+license-file = "../LICENSE"
+description = "Rust browser interface for SuperMedicine Web and Desktop"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+futures-channel = "0.3"
+js-sys = "0.3.109"
+pulldown-cmark = { version = "0.13.6", default-features = false }
+regex = { version = "1", default-features = false, features = ["std", "unicode-case", "perf-literal"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+unicode-segmentation = "1.14"
+wasm-bindgen = "=0.2.132"
+wasm-bindgen-futures = "0.4.82"
+
+[dependencies.web-sys]
+version = "0.3.109"
+features = [
+    "AbortController", "AbortSignal", "BeforeUnloadEvent", "Blob", "BlobPropertyBag",
+    "CanvasRenderingContext2d", "Clipboard", "CompositionEvent", "Crypto", "CssStyleDeclaration",
+    "DomRect", "DomRectReadOnly",
+    "DataTransfer", "DataTransferItemList", "DataTransferItem", "Document", "DocumentFragment",
+    "DomParser", "DomTokenList", "Element", "Event",
+    "EventTarget", "File", "FileList", "FocusOptions", "FormData", "Headers", "History",
+    "HtmlAnchorElement", "HtmlButtonElement", "HtmlCanvasElement", "HtmlCollection",
+    "HtmlDetailsElement", "HtmlDialogElement", "HtmlDocument", "HtmlElement", "HtmlFormElement",
+    "HtmlImageElement", "HtmlInputElement", "HtmlOptionElement", "HtmlSelectElement",
+    "HtmlTextAreaElement", "IdbDatabase", "IdbFactory", "IdbObjectStore", "IdbOpenDbRequest",
+    "IdbRequest", "IdbTransaction", "IdbTransactionMode", "ImageBitmap", "InputEvent",
+    "KeyboardEvent", "Location", "MediaQueryList", "MouseEvent", "Navigator", "Node",
+    "NodeList", "Performance", "PointerEvent", "Range", "ReadableStream", "ReadableStreamDefaultReader",
+    "Request", "RequestInit", "RequestMode", "RequestRedirect", "Response", "ScrollBehavior",
+    "ScrollIntoViewOptions", "ScrollLogicalPosition", "Selection", "ShadowRoot", "ShadowRootInit",
+    "ShadowRootMode", "Storage", "SubmitEvent", "SupportedType", "Text", "Url", "Window",
+]
+
+[lints.rust]
+unsafe_code = "forbid"

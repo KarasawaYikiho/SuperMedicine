@@ -78,6 +78,7 @@ fn receipt_publication_failure_restores_both_old_files() {
     let next = stage(
         &root,
         &f.source,
+        None,
         Receipt::new(&root, hash(&f.source).unwrap()),
     )
     .unwrap();
@@ -100,6 +101,7 @@ fn an_occupied_lock_and_a_late_file_change_never_get_overwritten() {
     let next = stage(
         &root,
         &f.source,
+        None,
         Receipt::new(&root, hash(&f.source).unwrap()),
     )
     .unwrap();
@@ -201,4 +203,166 @@ fn never_follow_aliased_destinations() {
     symlink(&f.source, destination.join(APP)).unwrap();
     assert!(install(&destination, &f.source, false).is_err());
     assert_eq!(fs::read(&f.source).unwrap(), b"first version");
+}
+
+fn release(f: &Fixture) -> PathBuf {
+    let release = f.root.with_file_name("完整安装包");
+    fs::create_dir(&release).unwrap();
+    fs::write(release.join(APP), b"cli 2").unwrap();
+    fs::write(release.join(GUI), b"gui 2").unwrap();
+    release
+}
+
+#[test]
+fn single_file_install_can_be_upgraded_without_claiming_unrelated_files() {
+    let f = fixture();
+    let release = release(&f);
+    fs::create_dir(&f.root).unwrap();
+    let original = f.root.join("unrelated.txt");
+    fs::write(&original, b"user file").unwrap();
+    assert!(install_package(&f.root, &release, true).is_err());
+    assert!(install_package(&f.root, &release, false).is_err());
+    install(&f.root, &f.source, false).unwrap();
+    assert_eq!(
+        install_package(&f.root, &release, true).unwrap()["action"],
+        "update"
+    );
+    assert!(!f.root.join(GUI).exists());
+    let upgraded = install_package(&f.root, &release, false).unwrap();
+    assert_eq!(upgraded["files"], json!([APP, GUI, RECEIPT]));
+    assert_eq!(upgraded["cleanup_pending"], false);
+    assert!(install(&f.root, &f.source, false).is_err());
+    let work = f.root.join("workspace");
+    fs::create_dir(&work).unwrap();
+    fs::write(work.join(GUI), b"user data").unwrap();
+    fs::write(release.join(GUI), b"gui 3").unwrap();
+    assert_eq!(
+        install_package(&f.root, &release, false).unwrap()["action"],
+        "update"
+    );
+    assert_eq!(fs::read(f.root.join(GUI)).unwrap(), b"gui 3");
+    assert_eq!(fs::read(f.root.join(APP)).unwrap(), b"cli 2");
+    assert!(uninstall(&f.root, false, false).is_err());
+    assert_eq!(
+        uninstall(&f.root, false, true).unwrap()["files"],
+        upgraded["files"]
+    );
+    assert_eq!(
+        uninstall(&f.root, true, false).unwrap()["cleanup_pending"],
+        false
+    );
+    for name in [APP, GUI, RECEIPT] {
+        assert!(!f.root.join(name).exists());
+    }
+    assert_eq!(fs::read(&original).unwrap(), b"user file");
+    assert_eq!(fs::read(work.join(GUI)).unwrap(), b"user data");
+}
+
+#[test]
+fn missing_source_foreign_gui_and_legacy_installs_are_never_claimed() {
+    let f = fixture();
+    let release = release(&f);
+    assert!(install_package(&release, &release, false).is_err());
+    fs::remove_file(release.join(GUI)).unwrap();
+    assert!(install_package(&f.root, &release, false).is_err());
+    assert!(!f.root.exists());
+    fs::write(release.join(GUI), b"gui").unwrap();
+    fs::create_dir(&f.root).unwrap();
+    fs::write(f.root.join(GUI), b"foreign").unwrap();
+    assert!(install_package(&f.root, &release, false).is_err());
+    assert!(install(&f.root, &f.source, false).is_err());
+    assert_eq!(fs::read(f.root.join(GUI)).unwrap(), b"foreign");
+    let legacy = f.root.join("old");
+    let receipt = legacy.join(".supermedicine").join("install-record.json");
+    fs::create_dir_all(receipt.parent().unwrap()).unwrap();
+    fs::write(&receipt, b"legacy").unwrap();
+    assert!(install(&legacy, &f.source, false).is_err());
+    assert!(install_package(&legacy, &release, false).is_err());
+    assert!(uninstall(&legacy, true, false).is_err());
+    assert_eq!(fs::read(receipt).unwrap(), b"legacy");
+    assert!(!legacy.join(APP).exists());
+}
+
+#[test]
+fn a_copied_receipt_or_modified_gui_blocks_both_update_and_removal() {
+    let f = fixture();
+    let release = release(&f);
+    install_package(&f.root, &release, false).unwrap();
+    let copy = f.root.with_file_name("copy");
+    fs::create_dir(&copy).unwrap();
+    for name in [APP, GUI, RECEIPT] {
+        fs::copy(f.root.join(name), copy.join(name)).unwrap();
+    }
+    fs::write(f.root.join(GUI), b"altered").unwrap();
+    for target in [&f.root, &copy] {
+        assert!(install_package(target, &release, false).is_err());
+        assert!(uninstall(target, true, false).is_err());
+        assert_eq!(fs::read(target.join(APP)).unwrap(), b"cli 2");
+        assert!(target.join(RECEIPT).is_file());
+    }
+    assert_eq!(fs::read(f.root.join(GUI)).unwrap(), b"altered");
+    assert_eq!(fs::read(copy.join(GUI)).unwrap(), b"gui 2");
+}
+
+#[cfg(any(windows, unix))]
+#[test]
+fn hard_links_to_programs_and_receipts_block_mutation() {
+    let f = fixture();
+    let release = release(&f);
+    install_package(&f.root, &release, false).unwrap();
+    let alias = f.root.with_file_name("alias");
+    for name in [APP, GUI, RECEIPT] {
+        let file = f.root.join(name);
+        fs::hard_link(&file, &alias).unwrap();
+        assert!(install_package(&f.root, &release, false).is_err());
+        assert!(uninstall(&f.root, true, false).is_err());
+        assert_eq!(fs::read(&file).unwrap(), fs::read(&alias).unwrap());
+        fs::remove_file(&alias).unwrap();
+    }
+    fs::hard_link(release.join(GUI), &alias).unwrap();
+    assert!(install_package(&f.root, &release, false).is_err());
+}
+
+#[test]
+fn two_programs_and_original_receipt_are_restored_if_publication_fails() {
+    let f = fixture();
+    let release = release(&f);
+    install_package(&f.root, &release, false).unwrap();
+    let root = f.root.canonicalize().unwrap();
+    let old = inventory(&root, &root).unwrap().unwrap();
+    let original = fs::read(root.join(RECEIPT)).unwrap();
+    let gui = release.join(GUI);
+    fs::write(&gui, b"gui 3").unwrap();
+    let mut updated = old.clone();
+    updated.sha256 = hash(&f.source).unwrap();
+    updated.gui_sha256 = Some(hash(&gui).unwrap());
+    let staged = stage(&root, &f.source, Some(&gui), updated).unwrap();
+    fs::remove_file(&staged.receipt).unwrap();
+    assert!(replace(&root, Some(&old), Some(staged)).is_err());
+    assert_eq!(inventory(&root, &root).unwrap(), Some(old));
+    assert_eq!(fs::read(root.join(APP)).unwrap(), b"cli 2");
+    assert_eq!(fs::read(root.join(GUI)).unwrap(), b"gui 2");
+    assert_eq!(fs::read(root.join(RECEIPT)).unwrap(), original);
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 3);
+}
+
+#[test]
+fn installer_self_test_only_uses_disposable_files() {
+    assert_eq!(self_test().unwrap()["isolated"], true);
+}
+
+#[test]
+fn confirmation_cannot_authorize_a_different_release_or_a_changed_installation() {
+    let f = fixture();
+    let release = release(&f);
+    let preview = package_plan(&f.root, &release).unwrap();
+    fs::write(release.join(GUI), b"changed after preview").unwrap();
+    assert!(preview.execute(true, false).is_err());
+    assert!(!f.root.join(APP).exists());
+    install_package(&f.root, &release, false).unwrap();
+    let remove = uninstall_plan(&f.root).unwrap();
+    fs::write(release.join(APP), b"new install").unwrap();
+    install_package(&f.root, &release, false).unwrap();
+    assert!(remove.execute(true, false).is_err());
+    assert_eq!(fs::read(f.root.join(APP)).unwrap(), b"new install");
 }

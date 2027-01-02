@@ -1,0 +1,17 @@
+id: r-template
+language: r
+name: "R 缺失值统计示例"
+description: "读取 CSV 或 TSV，报告行列数、缺失值总数和各列缺失数。"
+version: "1.1.0"
+entrypoint: runner.R
+dependencies: []
+inputs:
+  - name: input
+    type: "path:csv_or_tsv"
+    description: "提供带表头的 UTF-8 CSV 或 TSV 文本。省略时使用内置示例。"
+    required: false
+outputs:
+  - name: output
+    type: "path:text"
+    description: "txt 返回文本文件，省略时在 stdout 中查看结果。"
+    required: false

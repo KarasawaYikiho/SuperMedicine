@@ -3,6 +3,29 @@
 use crate::app::{App, Error, Result};
 use tokio::runtime::Runtime;
 
+// The native window only accepts lifecycle messages from its own shell. An
+// in-page skip link may add a fragment without replacing that document.
+#[cfg(any(all(windows, feature = "desktop"), test))]
+fn shell_document(url: &str, target: &str) -> bool {
+    target.split('#').next() == Some(url)
+}
+
+#[cfg(test)]
+#[test]
+fn lifecycle_authority_is_one_local_document() {
+    let url = "http://127.0.0.1:8411/";
+    assert!(shell_document(url, url));
+    assert!(shell_document(url, &format!("{url}#main")));
+    for other in [
+        "http://127.0.0.1:8412/",
+        "http://127.0.0.1:8411/api/v1/status",
+        "http://127.0.0.1:8411/?mode=other",
+        "https://example.invalid/#http://127.0.0.1:8411/",
+    ] {
+        assert!(!shell_document(url, other));
+    }
+}
+
 #[cfg(not(all(windows, feature = "desktop")))]
 pub fn run(_: App, _: &Runtime) -> Result<()> {
     Err(Error::Invalid(
@@ -87,6 +110,9 @@ fn window(url: String, server: &tokio::task::JoinHandle<Result<()>>) -> Result<(
     let allowed = url.clone();
     let source = url.clone();
     let exit = events.create_proxy();
+    // Unknown until the renderer explicitly publishes its first state.
+    let draft = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let state = draft.clone();
     // WebView2 otherwise attempts to create a profile beside the executable.
     // Honor WebView2's own profile override without creating an unused
     // directory in the signed-in user's profile during isolated runs.
@@ -104,26 +130,54 @@ fn window(url: String, server: &tokio::task::JoinHandle<Result<()>>) -> Result<(
         .with_url(&url)
         .with_incognito(true)
         .with_devtools(false)
-        // WebView2's window.close() destroys the child view only. Forward a
-        // single exact event from our own document to the parent window.
+        // Only the workbench may signal an unsaved edit or a confirmed exit.
         .with_ipc_handler(move |request| {
-            if request.body() == "supermedicine:close" && request.uri().to_string() == source {
-                let _ = exit.send_event(());
+            if !shell_document(&source, &request.uri().to_string()) {
+                return;
+            }
+            match request.body().as_str() {
+                "supermedicine:close" => {
+                    let _ = exit.send_event(());
+                }
+                "supermedicine:dirty" => state.store(true, std::sync::atomic::Ordering::Release),
+                "supermedicine:clean" => state.store(false, std::sync::atomic::Ordering::Release),
+                _ => {}
             }
         })
-        .with_navigation_handler(move |target| target.starts_with(&allowed))
+        .with_navigation_handler(move |target| shell_document(&allowed, &target))
         .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
         .build(&window)
         .map_err(|_| Error::Invalid("窗口初始化失败，请检查 Microsoft Edge WebView2 运行时。"))?;
     window.set_visible(true);
     let mut failed = false;
     events.run_return(|event, _, flow| {
-        if server.is_finished() {
+        if !failed && server.is_finished() {
             failed = true;
-            *flow = ControlFlow::Exit;
-            return;
+            if !draft.load(std::sync::atomic::Ordering::Acquire) {
+                *flow = ControlFlow::Exit;
+                return;
+            }
+            // Keep the renderer available so unsubmitted text can be copied.
+            window.set_title("SuperMedicine · 服务已停止，请在退出前复制未保存的内容");
         }
         *flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_secs(1));
+        if matches!(
+            event,
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            }
+        ) && draft.load(std::sync::atomic::Ordering::Acquire)
+            && rfd::MessageDialog::new()
+                .set_title("退出工作台")
+                .set_description("有未保存的内容或正在进行的请求。关闭当前窗口？")
+                .set_level(rfd::MessageLevel::Warning)
+                .set_buttons(rfd::MessageButtons::YesNo)
+                .show()
+                != rfd::MessageDialogResult::Yes
+        {
+            return;
+        }
         if matches!(
             event,
             Event::UserEvent(())

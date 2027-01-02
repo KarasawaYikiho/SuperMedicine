@@ -13,42 +13,5 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  python-matrix:
-    name: ${{ matrix.os }} / Python ${{ matrix.python-version }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-        python-version: ["3.10", "3.11", "3.12", "3.13"]
-    uses: ./.github/workflows/_reusable-python.yml
-    with:
-      os: ${{ matrix.os }}
-      python-version: ${{ matrix.python-version }}
-
-  opentui-matrix:
-    name: OpenTUI / ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-    uses: ./.github/workflows/_reusable-opentui.yml
-    with:
-      os: ${{ matrix.os }}
-
-  docs-and-build:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-          cache: pip
-          cache-dependency-path: pyproject.toml
-      - run: python -m pip install "build>=1.2" "PyYAML>=6"
-      - run: |
-          python scripts/maintainers/check_docs.py
-          python scripts/maintainers/sync_release_metadata.py --check
-          python -m build
+  verify:
+    uses: ./.github/workflows/ci.yml

@@ -1,21 +1,14 @@
-# SuperMedicine guides
+# 文档索引
 
-[English](../README.md) · [简体中文](../README.zh-CN.md) · [中文操作指南](guides/WEB.md)
-
-## Start a project
-
-1. [Choose and install an edition](guides/INSTALL.md). The Rust and Python apps store their libraries separately.
-2. [Read a paper and check a citation](guides/getting-started.md). You can import a file and inspect its text before setting up a model.
-3. [Try the CLI examples](examples/README.md). Use a sample workspace to review a calculation or prepare a Python tool command.
-
-## Find a task
-
-| Task | Reference |
+| 任务 | 入口 |
 | --- | --- |
-| Move an existing library, update the app or remove it | [Native migration](guides/INSTALL.md#native) · [Compatibility maintenance](guides/INSTALL.md#update-or-remove) |
-| Save a study record or share a copy | [Study records](guides/INSTALL.md#study-records) |
-| Choose a chart, review a manuscript or check a retrieval provider | [Research references](references/README.md) |
-| Connect a local client to a workspace | [HTTP API](api/README.md) |
-| Review data access or report a vulnerability | [Security policy](../SECURITY.md) |
-| Check what changed between releases | [Changelog](../CHANGELOG.md) |
-| Locate an implementation or verify a change | [Architecture](architecture/README.md) · [Maintainer guide](maintainers/README.md) · [Feature inventory](../feature_manifest.json) |
+| 安装、更新、备份、迁移与卸载 | [安装指南](guides/INSTALL.md) |
+| 阅读第一篇论文 | [工作台操作](guides/WEB.md) · [First workspace](guides/getting-started.md) |
+| 在终端处理文件和数据 | [命令行示例](examples/README.md) |
+| 选择统计方法、图表与报告清单 | [研究参考](references/README.md) |
+| 配置本地模型和反向代理 | [模型设置](guides/WEB.md#第一次使用) |
+| 连接外部工具或宿主 | [Python 和 R](examples/README.md#external) · [宿主适配器](../adapters/README.md) |
+| 调用本机服务 | [HTTP API](api/README.md) |
+| 修改项目 | [架构](architecture/ARCHITECTURE.md) · [维护手册](maintainers/README.md) |
+
+[中文首页](../README.zh-CN.md) · [English](../README.md) · [安全政策](../SECURITY.md) · [第三方许可](../THIRD_PARTY_NOTICES.md)

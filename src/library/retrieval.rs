@@ -28,6 +28,31 @@ pub struct Evidence {
     pub pmid: Option<String>,
 }
 
+/// Counts from the same ranking pass as the returned, source-checked hits.
+/// They never contain query text or names of non-matching documents.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct SearchDiagnostics {
+    pub algorithm: &'static str,
+    pub indexed_passages: usize,
+    pub query_terms: usize,
+    pub matched_terms: usize,
+    pub matched_passages: usize,
+    pub returned_passages: usize,
+    pub limit: usize,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SearchReport {
+    pub hits: Vec<Evidence>,
+    pub diagnostics: SearchDiagnostics,
+}
+
+struct Ranking {
+    scores: Vec<(i64, f64)>,
+    diagnostics: SearchDiagnostics,
+}
+
 /// Offsets are UTF-16 code units in the exact text returned by the reader.
 /// Positions keep the result bounded without copying private passages.
 #[derive(Debug, Serialize)]
@@ -186,8 +211,8 @@ fn rank(
     papers: Option<&str>,
     terms: &BTreeSet<String>,
     limit: usize,
-) -> Result<Vec<(i64, f64)>> {
-    let (total, average): (f64, f64) = db.query_row(
+) -> Result<Ranking> {
+    let (indexed_passages, average): (usize, f64) = db.query_row(
         "SELECT count(*),COALESCE(avg(words),1.0) FROM chunks
          WHERE workspace=?1 AND (?2 IS NULL OR paper IN (SELECT value FROM json_each(?2)))",
         params![ws, papers],
@@ -205,7 +230,9 @@ fn rank(
          WHERE p.workspace=?1 AND p.term=?2
          AND (?3 IS NULL OR c.paper IN (SELECT value FROM json_each(?3)))",
     )?;
+    let total = indexed_passages as f64;
     let mut scores = HashMap::<i64, f64>::new();
+    let mut matched_terms = 0;
     for term in terms {
         let df: f64 = count.query_row(params![ws, term, papers], |row| row.get(0))?;
         if df == 0.0 {
@@ -214,6 +241,7 @@ fn rank(
         if df > total || average < 1.0 {
             return Err(LibraryError::Integrity);
         }
+        matched_terms += 1;
         let weight = ((total - df + 0.5) / (df + 0.5)).ln_1p();
         let mut rows = postings.query(params![ws, term, papers])?;
         let mut seen = 0;
@@ -232,6 +260,7 @@ fn rank(
             return Err(LibraryError::Integrity);
         }
     }
+    let matched_passages = scores.len();
     let mut ranked: Vec<_> = scores.into_iter().collect();
     let compare = |a: &(i64, f64), b: &(i64, f64)| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0));
     if ranked.len() > limit {
@@ -239,13 +268,25 @@ fn rank(
         ranked.truncate(limit);
     }
     ranked.sort_unstable_by(compare);
-    Ok(ranked)
+    Ok(Ranking {
+        diagnostics: SearchDiagnostics {
+            algorithm: "BM25",
+            indexed_passages,
+            query_terms: terms.len(),
+            matched_terms,
+            matched_passages,
+            returned_passages: ranked.len(),
+            limit,
+            truncated: matched_passages > limit,
+        },
+        scores: ranked,
+    })
 }
 
 // Per-read-transaction cache only. A subsequent role, search or page request
 // must see a changed or missing original, including edits by another process.
 #[derive(Default)]
-struct Archives(BTreeMap<String, (u32, Option<String>)>);
+pub(super) struct Archives(BTreeMap<String, (u32, Option<String>)>);
 
 impl Archives {
     fn verify(&mut self, db: &Connection, ws: &str, id: &str) -> Result<()> {
@@ -282,7 +323,13 @@ impl Archives {
         Ok(())
     }
 
-    fn read_page(&mut self, db: &Connection, ws: &str, id: &str, page: u32) -> Result<String> {
+    pub(super) fn read_page(
+        &mut self,
+        db: &Connection,
+        ws: &str,
+        id: &str,
+        page: u32,
+    ) -> Result<String> {
         self.verify(db, ws, id)?;
         let (count, expected) = self.0.get(id).ok_or(LibraryError::Integrity)?;
         if page == 0 || page > *count {
@@ -382,6 +429,10 @@ impl Library {
         self.search_within(ws, query, limit, None)
     }
 
+    pub fn search_report(&self, ws: &str, query: &str, limit: usize) -> Result<SearchReport> {
+        self.search_report_within(ws, query, limit, None)
+    }
+
     /// Restrict score statistics and top-K selection together. Filtering a
     /// workspace-wide top K afterwards can lose the original topic entirely.
     pub(crate) fn search_within(
@@ -391,6 +442,16 @@ impl Library {
         limit: usize,
         papers: Option<&BTreeSet<String>>,
     ) -> Result<Vec<Evidence>> {
+        Ok(self.search_report_within(ws, query, limit, papers)?.hits)
+    }
+
+    fn search_report_within(
+        &self,
+        ws: &str,
+        query: &str,
+        limit: usize,
+        papers: Option<&BTreeSet<String>>,
+    ) -> Result<SearchReport> {
         if !(1..=100).contains(&limit) || query.trim().is_empty() || query.len() > 64 * 1024 {
             return Err(LibraryError::InvalidQuery);
         }
@@ -450,8 +511,8 @@ impl Library {
                 // crowd the selected paper out of a workspace-wide top K.
                 let papers =
                     serde_json::to_string(&[id]).map_err(|_| LibraryError::InvalidQuery)?;
-                let hits = archives.retrieve(db, ws, Some(&papers), &terms, 10)?;
-                for hit in hits {
+                let report = archives.retrieve(db, ws, Some(&papers), &terms, 10)?;
+                for hit in report.hits {
                     if hit.page != page || !sources[0].text.contains(&hit.text) {
                         sources.push(hit);
                         if sources.len() == 6 {
@@ -473,19 +534,22 @@ impl Archives {
         papers: Option<&str>,
         terms: &BTreeSet<String>,
         limit: usize,
-    ) -> Result<Vec<Evidence>> {
-        let ranked = rank(db, ws, papers, terms, limit)?;
+    ) -> Result<SearchReport> {
+        let Ranking {
+            scores,
+            diagnostics,
+        } = rank(db, ws, papers, terms, limit)?;
         let mut source = db.prepare(
             "SELECT p.id,p.title,c.page,p.doi,p.pmid,c.start,c.end_offset FROM chunks c
                  JOIN papers p ON c.workspace=p.workspace AND c.paper=p.id
                  WHERE c.workspace=?1 AND c.id=?2 AND p.status='imported'
                        AND (?3 IS NULL OR c.paper IN (SELECT value FROM json_each(?3)))",
         )?;
-        let mut hits = Vec::with_capacity(ranked.len());
+        let mut hits = Vec::with_capacity(scores.len());
         // Read each selected page just once, even if several overlapping
         // chunks from a long UTF-8 note hit. Restore rank order afterwards.
         let mut pages = BTreeMap::<(String, u32), Vec<(usize, usize, usize)>>::new();
-        for (chunk, score) in ranked {
+        for (chunk, score) in scores {
             let (hit, start, end) = source.query_row(params![ws, chunk, papers], |row| {
                 Ok((
                     Evidence {
@@ -519,6 +583,6 @@ impl Archives {
                 hits[index].text = slice.to_owned();
             }
         }
-        Ok(hits)
+        Ok(SearchReport { hits, diagnostics })
     }
 }

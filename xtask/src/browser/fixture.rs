@@ -1,0 +1,235 @@
+//! Deterministic local model and test papers. Never contact an external host.
+use super::{LOCAL, POLL, Process};
+use crate::Result;
+use serde_json::{Value, json};
+use std::{
+    io::{Read, Write},
+    net::{TcpListener, TcpStream},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+pub(super) const SUMMARY: &str = "这份样本报告发布于五月。";
+const ENDPOINT: &str = "/proxy/v1/chat/completions";
+
+#[derive(Default)]
+struct Calls {
+    // (summary request, includes previous summary)
+    log: Vec<(bool, bool)>,
+    error: Option<String>,
+}
+
+pub(super) struct Model {
+    port: u16,
+    state: Arc<Mutex<Calls>>,
+    stop: Arc<AtomicBool>,
+    worker: Option<thread::JoinHandle<()>>,
+}
+impl Model {
+    pub(super) fn start() -> Result<Self> {
+        let listener = TcpListener::bind((LOCAL, 0))?;
+        let port = listener.local_addr()?.port();
+        listener.set_nonblocking(true)?;
+        let state = Arc::new(Mutex::new(Calls::default()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (calls, done) = (Arc::clone(&state), Arc::clone(&stop));
+        let worker = thread::spawn(move || {
+            while !done.load(Ordering::Relaxed) {
+                let result = match listener.accept() {
+                    Ok((stream, _)) => reply(stream, &calls),
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(POLL);
+                        continue;
+                    }
+                    Err(e) => Err(e.into()),
+                };
+                if let Err(e) = result {
+                    calls.lock().expect("model state").error = Some(e.to_string());
+                    return;
+                }
+            }
+        });
+        Ok(Self {
+            port,
+            state,
+            stop,
+            worker: Some(worker),
+        })
+    }
+    pub(super) fn url(&self) -> String {
+        format!("http://{LOCAL}:{}{ENDPOINT}", self.port)
+    }
+    pub(super) fn verify(&self) -> Result<()> {
+        let state = self.state.lock().map_err(|_| "model worker failed")?;
+        if let Some(e) = &state.error {
+            return Err(e.clone().into());
+        }
+        let expected = [
+            (false, false),
+            (true, false),
+            (false, true),
+            (false, false),
+            (true, false),
+        ];
+        if state.log != expected {
+            return Err(format!("Unexpected model calls or context leak: {:?}", state.log).into());
+        }
+        Ok(())
+    }
+}
+impl Drop for Model {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(handle) = self.worker.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn read_request(stream: &mut TcpStream) -> Result<Value> {
+    let mut buffer = Vec::new();
+    let mut chunk = [0; 8192];
+    let (start, len) = loop {
+        if buffer.len() >= 32_768 {
+            return Err("Model request headers too large".into());
+        }
+        let n = stream.read(&mut chunk)?;
+        if n == 0 {
+            return Err("Model request closed early".into());
+        }
+        buffer.extend_from_slice(&chunk[..n]);
+        let mut headers = [httparse::EMPTY_HEADER; 64];
+        let mut req = httparse::Request::new(&mut headers);
+        if let httparse::Status::Complete(offset) = req.parse(&buffer)? {
+            if req.method != Some("POST")
+                || req.path != Some(ENDPOINT)
+                || req
+                    .headers
+                    .iter()
+                    .any(|h| h.name.eq_ignore_ascii_case("Authorization"))
+            {
+                return Err("Unexpected model route, method or credential".into());
+            }
+            let header = req
+                .headers
+                .iter()
+                .find(|h| h.name.eq_ignore_ascii_case("Content-Length"))
+                .ok_or("Missing model request length")?;
+            let len = std::str::from_utf8(header.value)?.parse::<usize>()?;
+            if len > 2 * 1024 * 1024 {
+                return Err("Model request too large".into());
+            }
+            break (offset, len);
+        }
+    };
+    if let Some(missing) = (start + len).checked_sub(buffer.len()) {
+        stream.take(missing as u64).read_to_end(&mut buffer)?;
+    }
+    if buffer.len() != start + len {
+        return Err("Model request has the wrong length".into());
+    }
+    Ok(serde_json::from_slice(&buffer[start..])?)
+}
+
+fn reply(mut stream: TcpStream, state: &Mutex<Calls>) -> Result<()> {
+    // Windows can inherit the listener's nonblocking mode. Read a complete
+    // request with timeouts even when the client's body arrives later.
+    stream.set_nonblocking(false)?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+    let request = read_request(&mut stream)?;
+    let messages = &request["messages"];
+    let system = messages[0]["content"]
+        .as_str()
+        .ok_or("Missing model instructions")?;
+    let input = messages[1]["content"]
+        .as_str()
+        .ok_or("Missing model input")?;
+    let summary = system.contains("Summarize the earlier conversation");
+    let index = {
+        let mut state = state.lock().map_err(|_| "model worker failed")?;
+        state.log.push((summary, input.contains(SUMMARY)));
+        state.log.len()
+    };
+    if !summary && !input.to_ascii_lowercase().contains("quartzprobe") {
+        return Err("Model did not receive the synthetic paper".into());
+    }
+    let answer = if summary {
+        SUMMARY.to_owned()
+    } else if index == 1 {
+        format!(
+            "## 核对日期\n\n五月 [1]\n\n{}",
+            "报告日期复核。".repeat(180)
+        )
+    } else {
+        "## 分析过程\n资料提到五月 [1]。\n## 结论\n已找到日期 [1]。\n## 局限性\n时间精度仅到月份。"
+            .into()
+    };
+    let data = serde_json::to_vec(
+        &json!({"choices":[{"finish_reason":"stop","message":{"content":answer}}],
+        "usage":{"prompt_tokens":160,"completion_tokens":48}}),
+    )?;
+    write!(
+        stream,
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        data.len()
+    )?;
+    stream.write_all(&data)?;
+    Ok(())
+}
+
+pub(super) fn shutdown(port: u16, server: &mut Process) {
+    if let Ok(mut stream) = TcpStream::connect((LOCAL, port)) {
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
+        let _ = write!(
+            stream,
+            "POST /api/v1/shutdown HTTP/1.1\r\nHost: {LOCAL}:{port}\r\nX-SuperMedicine: 1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        let until = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < until && matches!(server.0.try_wait(), Ok(None)) {
+            thread::sleep(POLL);
+        }
+    }
+}
+
+// A real three-page PDF, including a blank physical second page. The full-text
+// query occurs once on page one and twice with different casing on page three.
+pub(super) fn pdf() -> Vec<u8> {
+    let mut pdf = "%PDF-1.4\n".to_owned();
+    let mut positions = Vec::new();
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Count 3 /Kids [4 0 R 6 0 R 8 0 R] >>".to_string(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+            .to_string(),
+    ];
+    for (n, text) in [
+        (5, "First: qProbe"),
+        (7, ""),
+        (9, "Third: Qprobe and qprobe."),
+    ] {
+        objects.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << /Font << /F1 3 0 R >> >> /Contents {n} 0 R >>"));
+        let stream = format!("BT /F1 12 Tf 40 700 Td ({text}) Tj ET\n");
+        objects.push(format!(
+            "<< /Length {} >>\nstream\n{stream}endstream",
+            stream.len()
+        ));
+    }
+    for (idx, object) in objects.iter().enumerate() {
+        positions.push(pdf.len());
+        pdf.push_str(&format!("{} 0 obj\n{object}\nendobj\n", idx + 1));
+    }
+    let xref = pdf.len();
+    pdf.push_str("xref\n0 10\n0000000000 65535 f \n");
+    for offset in positions {
+        pdf.push_str(&format!("{offset:010} 00000 n \n"));
+    }
+    pdf.push_str(&format!(
+        "trailer\n<< /Root 1 0 R /Size 10 >>\nstartxref\n{xref}\n%%EOF\n"
+    ));
+    pdf.into_bytes()
+}

@@ -1,6 +1,9 @@
 //! Notebook, minimal history and preferences. All operate on the same
 //! instance-bound transaction as the library, including shared-note writes.
+mod export;
+pub mod logs;
 use crate::library::{Library, LibraryError as Error};
+pub use export::{NoteExport, NoteFormat};
 use regex::Regex;
 use rusqlite::{OptionalExtension, Row, Transaction, params};
 use serde::{Deserialize, Serialize};
@@ -94,7 +97,7 @@ pub fn suggest(summary: &str) -> Result<Value> {
         .filter_map(|(tag, words)| words.iter().any(|w| text.contains(*w)).then_some(*tag))
         .collect();
     Ok(
-        json!({"scope":"workspace","tags":tags,"reason":"仅根据本地关键词建议标签，默认保留在当前工作区。","requires_confirmation":true}),
+        json!({"scope":"workspace","tags":tags,"reason":"根据本地关键词匹配。","requires_confirmation":true}),
     )
 }
 
@@ -176,7 +179,19 @@ impl Library {
     pub fn history(&self, ws: &str) -> Result<Vec<Value>> {
         self.transaction(Some(ws),false,|tx|{
             let mut stmt=tx.prepare("SELECT run_id,summary,created_at FROM activity WHERE workspace=? ORDER BY id DESC LIMIT 500")?;
-            let rows=stmt.query_map([ws],|r|Ok(json!({"run_id":r.get::<_,String>(0)?,"event":"证据问答","summary":r.get::<_,String>(1)?,"created_at":r.get::<_,String>(2)?})))?;
+            let rows = stmt.query_map([ws], |r| {
+                let run: String = r.get(0)?;
+                let summary: String = r.get(1)?;
+                let created_at: String = r.get(2)?;
+                // A legacy event has no reviewed run, cursor, or evidence. Some
+                // clients display only the summary, so mark it there as well.
+                if let Some(id) = run.strip_prefix("legacy-dialog:") {
+                    Ok(json!({"kind":"legacy_dialog","legacy_id":id,"event":"旧版对话摘要",
+                        "summary":format!("【旧版未核验】{summary}"),"created_at":created_at}))
+                } else {
+                    Ok(json!({"run_id":run,"event":"证据问答","summary":summary,"created_at":created_at}))
+                }
+            })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
     }
@@ -195,19 +210,12 @@ impl Library {
         }
         self.transaction(None, true, |tx| {
             put(tx, "log-limit", limit)?;
-            trim(tx, limit)
+            logs::trim(tx, limit)
         })
     }
     pub fn write_log(&self, message: &str) -> Result<()> {
-        let line = redact(field(message, 4096).map_err(|_| Error::InvalidLog)?);
-        self.transaction(None, true, |tx| {
-            let limit = preference(tx, "log-limit", 1 << 30)?;
-            if line.len() as i64 + 26 > limit {
-                return Err(Error::InvalidLog);
-            }
-            tx.execute("INSERT INTO journal(content) VALUES(?)", [line])?;
-            trim(tx, limit)
-        })
+        self.append_log(message, None, "INFO", logs::Origin::Native)
+            .map(|_| ())
     }
     pub fn logs(&self) -> Result<String> {
         Ok(self
@@ -217,30 +225,13 @@ impl Library {
             .collect::<Vec<_>>()
             .join("\n"))
     }
-    /// Start on the latest page, then drain in order even if more than 500
-    /// entries were added between two polls.
     pub fn log_entries(&self, after: Option<i64>) -> Result<Vec<(i64, String)>> {
-        self.transaction(None, false, |tx| {
-            let mut stmt = tx.prepare(if after.is_some() {
-                "SELECT id,content FROM journal WHERE id>?1 ORDER BY id LIMIT 500"
-            } else {
-                "SELECT id,content FROM journal WHERE ?1 IS NULL ORDER BY id DESC LIMIT 500"
-            })?;
-            let rows = stmt.query_map([after], |r| {
-                // created_at stays in the database. A manual message cannot
-                // choose a severity, inject a second line or forge an event.
-                let content: String = r.get(1)?;
-                Ok((
-                    r.get(0)?,
-                    format!("[INFO]LOG_MANUAL_ENTRY: {}", redact(&content)),
-                ))
-            })?;
-            let mut lines = rows.collect::<rusqlite::Result<Vec<_>>>()?;
-            if after.is_none() {
-                lines.reverse();
-            }
-            Ok(lines)
-        })
+        Ok(self
+            .read_logs(&logs::Filter::default(), after, 500)?
+            .entries
+            .into_iter()
+            .map(|row| (row.id, row.line()))
+            .collect())
     }
 }
 fn preference(tx: &Transaction<'_>, key: &str, default: i64) -> Result<i64> {
@@ -255,15 +246,16 @@ fn put(tx: &Transaction<'_>, key: &str, value: i64) -> Result<()> {
     tx.execute("INSERT INTO preferences(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",params![key,value])?;
     Ok(())
 }
-fn trim(tx: &Transaction<'_>, limit: i64) -> Result<()> {
-    tx.execute("DELETE FROM journal WHERE id IN (SELECT id FROM (
-        SELECT id,SUM(length(CAST(content AS BLOB))+26) OVER (ORDER BY id DESC) AS bytes FROM journal
-        ) WHERE bytes>?1)",[limit])?;
-    Ok(())
-}
 fn redact(raw: &str) -> String {
     static SECRET: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"(?i)(?:authorization|bearer|password|api[_ -]?key|token|secret|密钥|密码)\b|sk-[a-z0-9_-]{8,}|https?://\S*[?@]"#).expect("constant pattern")
+        Regex::new(r#"(?ix)
+          (?:authorization|bearer|password|passwd|api[_\x20-]?key|token|secret|cookie|credential|密钥|密码|口令|令牌)
+          |(?:request|response|http)[_\x20-]?(?:body|headers?)\b
+          |(?:sk-|github_pat_|ghp_|glpat-)[a-z0-9_-]{8,}
+          |(?:https?|file|ftp)://\S+|[a-z]:[\\/]|\\\\[^\s\\]+\\
+          |(?:^|[\s"'=:])/[^/\s]|(?:^|[\s"'=:])~[/\\]
+          |eyj[a-z0-9_-]{6,}\.[a-z0-9_-]+\.[a-z0-9_-]+
+          |-----[^\r\n]*KEY-----"#).expect("constant pattern")
     });
     if SECRET.is_match(raw) || crate::research::sensitive_input(raw) {
         return "已省略可能含凭据的日志内容".into();

@@ -1,1 +1,0 @@
-"""SuperMedicine web interface package."""

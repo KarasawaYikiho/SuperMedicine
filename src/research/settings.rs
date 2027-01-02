@@ -1,8 +1,7 @@
 //! The private database and imported configuration are distinct authorities.
 //! Selecting a provider never copies credentials between them.
 use std::collections::BTreeMap;
-use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -17,6 +16,12 @@ use uuid::Uuid;
 use super::harness::{connect, digest};
 use super::{Research, ResearchError as E, Result};
 use super::{credentials::Binding, guard};
+
+mod environment;
+use environment::{RetrievalLimits, finite, unsigned};
+
+#[cfg(test)]
+mod tests;
 
 #[derive(Clone, Default, Serialize)]
 pub struct ModelStatus {
@@ -270,32 +275,44 @@ impl Profile {
             let Some(value) = raw.get(field) else {
                 continue;
             };
-            let number = value.as_f64().filter(|x| x.is_finite()).ok_or(E::Config)?;
-            let valid = match field {
-                "timeout" => (1.0..=180.0).contains(&number),
-                "temperature" => (0.0..=if anthropic { 1.0 } else { 2.0 }).contains(&number),
-                "top_p" => number > 0.0 && number <= 1.0,
+            let normalized = match field {
                 "max_tokens" | "max_output_tokens" | "top_k" => {
-                    value.as_u64().is_some_and(|n| (1..=1_000_000).contains(&n))
-                        && (field != "top_k" || anthropic)
-                        && (field != "max_output_tokens"
-                            || (responses && raw.get("max_tokens").is_none()))
+                    let count = unsigned(value)?;
+                    if !(1..=1_000_000).contains(&count)
+                        || (field == "top_k" && !anthropic)
+                        || (field == "max_output_tokens"
+                            && (!responses || raw.get("max_tokens").is_some()))
+                    {
+                        return Err(E::Config);
+                    }
+                    Value::from(count)
                 }
-                _ => !anthropic && !responses && (-2.0..=2.0).contains(&number),
+                _ => {
+                    let number = finite(value)?;
+                    let valid = match field {
+                        "timeout" => (1.0..=180.0).contains(&number),
+                        "temperature" => {
+                            (0.0..=if anthropic { 1.0 } else { 2.0 }).contains(&number)
+                        }
+                        "top_p" => number > 0.0 && number <= 1.0,
+                        _ => !anthropic && !responses && (-2.0..=2.0).contains(&number),
+                    };
+                    if !valid {
+                        return Err(E::Config);
+                    }
+                    if field == "timeout" {
+                        self.timeout = number;
+                        continue;
+                    }
+                    Value::from(number)
+                }
             };
-            if !valid {
-                return Err(E::Config);
-            }
-            if field == "timeout" {
-                self.timeout = number;
+            let target = if responses && field == "max_tokens" {
+                "max_output_tokens"
             } else {
-                let target = if responses && field == "max_tokens" {
-                    "max_output_tokens"
-                } else {
-                    field
-                };
-                self.generation.insert(target.to_string(), value.clone());
-            }
+                field
+            };
+            self.generation.insert(target.to_string(), normalized);
         }
         Ok(())
     }
@@ -305,90 +322,14 @@ impl Profile {
 pub(super) struct External {
     profiles: BTreeMap<String, Profile>,
     selected: Option<String>,
+    startup_selection: Arc<AtomicBool>,
+    retrieval: RetrievalLimits,
     pub max_retries: Option<u32>,
     max_steps: Option<u32>,
     policies: Vec<(PathBuf, Arc<AtomicBool>)>,
 }
 
-fn variable(key: &str) -> Result<Option<String>> {
-    match env::var(key) {
-        Ok(v) if !v.trim().is_empty() => Ok(Some(v.trim().to_owned())),
-        Ok(_) | Err(env::VarError::NotPresent) => Ok(None),
-        Err(_) => Err(E::Config),
-    }
-}
-
-fn string(value: &Value, field: &str) -> Result<Option<String>> {
-    match value.get(field) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(s)) if s.trim().is_empty() => Ok(None),
-        Some(Value::String(s)) => Ok(Some(s.trim().to_string())),
-        _ => Err(E::Config),
-    }
-}
-
 impl External {
-    pub fn load() -> Result<Self> {
-        let mut settings = Self::default();
-        if let Some(file) = env::var_os("SM_CONFIG").filter(|s| !s.is_empty()) {
-            let path = std::path::absolute(file).map_err(|_| E::Config)?;
-            // A missing explicitly selected configuration must not silently
-            // switch the request to a provider saved in the native database.
-            settings.read_legacy(guard::yaml(&path)?)?;
-            settings.add_policy_root(path.parent().ok_or(E::Config)?.join("policies"))?;
-        }
-        let provider = variable("SM_LLM_PROVIDER")?;
-        let model = variable("SM_LLM_MODEL")?;
-        let base_url = variable("SM_LLM_BASE_URL")?;
-        let api_format = variable("SM_LLM_API_FORMAT")?;
-        let api_key = variable("SM_LLM_API_KEY")?;
-        if provider.is_some()
-            || model.is_some()
-            || base_url.is_some()
-            || api_key.is_some()
-            || api_format.is_some()
-        {
-            let id = name(
-                provider
-                    .or_else(|| settings.selected.clone())
-                    .as_deref()
-                    .unwrap_or("environment"),
-            )?;
-            let prior = settings.profiles.get(&id);
-            let edit = ProviderEdit {
-                provider: id.clone(),
-                model: model
-                    .or_else(|| prior.map(|p| p.model.clone()))
-                    .ok_or(E::Config)?,
-                base_url: base_url
-                    .or_else(|| prior.map(|p| p.base_url.clone()))
-                    .ok_or(E::Config)?,
-                api_format: api_format
-                    .or_else(|| prior.map(|p| p.api_format.clone()))
-                    .unwrap_or_else(|| default_format(&id)),
-                ..ProviderEdit::default()
-            };
-            let mut profile = Profile::new(&edit, api_key.unwrap_or_default(), String::new())?;
-            if let Some(previous) = prior
-                && previous.base_url == profile.base_url
-                && previous.api_format == profile.api_format
-            {
-                if profile.api_key.is_empty() {
-                    // Recheck all displayable fields against the effective
-                    // credential after applying environment overrides.
-                    profile = Profile::new(&edit, previous.api_key.clone(), String::new())?;
-                }
-                profile.explicit_key_env = previous.explicit_key_env;
-                profile.generation.clone_from(&previous.generation);
-                profile.timeout = previous.timeout;
-            }
-            Self::bind_revision(&mut profile)?;
-            settings.profiles.insert(id.clone(), profile);
-            settings.selected = Some(id);
-        }
-        Ok(settings)
-    }
-
     fn bind_revision(profile: &mut Profile) -> Result<()> {
         // No API key or reusable credential digest is exposed as a revision.
         profile.revision = digest(&(
@@ -402,103 +343,6 @@ impl External {
             profile.timeout,
             &profile.generation,
         ))?;
-        Ok(())
-    }
-
-    pub(super) fn read_legacy(&mut self, config: Value) -> Result<()> {
-        if !config.is_object() {
-            return Err(E::Config);
-        }
-        if let Some(agents) = config.get("agents") {
-            if !agents.is_object() {
-                return Err(E::Config);
-            }
-            let limit = |key: &str| -> Result<Option<u32>> {
-                agents
-                    .get(key)
-                    .map(|value| {
-                        value
-                            .as_u64()
-                            .and_then(|n| u32::try_from(n).ok())
-                            .ok_or(E::Config)
-                    })
-                    .transpose()
-            };
-            self.max_steps = limit("max_steps")?;
-            self.max_retries = limit("max_retries")?;
-        }
-        let Some(llm) = config.get("llm") else {
-            return Ok(());
-        };
-        if !llm.is_object() {
-            return Err(E::Config);
-        }
-        let entries = match llm.get("providers") {
-            Some(Value::Object(map)) => map
-                .iter()
-                .map(|(key, value)| (key.clone(), value))
-                .collect(),
-            Some(Value::Array(items)) => items
-                .iter()
-                .map(|v| {
-                    Ok((
-                        string(v, "provider")?
-                            .or(string(v, "name")?)
-                            .or(string(v, "id")?)
-                            .ok_or(E::Config)?,
-                        v,
-                    ))
-                })
-                .collect::<Result<Vec<_>>>()?,
-            None => Vec::new(),
-            _ => return Err(E::Config),
-        };
-        for (key, item) in entries {
-            if !item.is_object() {
-                return Err(E::Config);
-            }
-            let id = name(&key)?;
-            let edit = ProviderEdit {
-                provider: id.clone(),
-                model: string(item, "model")?.ok_or(E::Config)?,
-                api_format: string(item, "api_format")?
-                    .or(string(item, "format")?)
-                    .unwrap_or_else(|| default_format(&id)),
-                base_url: string(item, "base_url")?
-                    .or(string(item, "baseURL")?)
-                    .ok_or(E::Config)?,
-                ..ProviderEdit::default()
-            };
-            let mut profile = Profile::new(&edit, String::new(), String::new())?;
-            // A local mapping called "openai" must never inherit a cloud
-            // OPENAI_API_KEY unless the operator explicitly selected it.
-            let env_name = string(item, "api_key_env")?;
-            let explicit_key_env = env_name.is_some();
-            let key = match (string(item, "api_key")?, env_name) {
-                (Some(key), _) => Some(key),
-                (None, None) if !profile.remote => None,
-                (None, env_name) => {
-                    let var = env_name.unwrap_or_else(|| format!("{}_API_KEY", id.to_uppercase()));
-                    if !var.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
-                        return Err(E::Config);
-                    }
-                    variable(&var)?
-                }
-            };
-            if let Some(key) = key {
-                profile = Profile::new(&edit, key, String::new())?;
-            }
-            profile.explicit_key_env = explicit_key_env;
-            profile.options(item)?;
-            Self::bind_revision(&mut profile)?;
-            if self.profiles.insert(id, profile).is_some() {
-                return Err(E::Config);
-            }
-        }
-        self.selected = string(llm, "provider")?
-            .or(string(llm, "last_provider")?)
-            .map(|s| name(&s))
-            .transpose()?;
         Ok(())
     }
 
@@ -517,7 +361,7 @@ impl External {
 
     // A policy which disappears during a session has not granted permission.
     // Native and explicitly imported policy roots apply cumulatively.
-    fn check_policies(&self, multi: bool, remote: bool, online: bool) -> Result<()> {
+    fn check_roots(&self, check: impl Fn(&Path) -> Result<()>) -> Result<()> {
         for (path, required) in &self.policies {
             match std::fs::symlink_metadata(path) {
                 Ok(_) => required.store(true, Ordering::SeqCst),
@@ -529,7 +373,7 @@ impl External {
                 }
                 Err(_) => return Err(E::Policy),
             }
-            guard::permissions(path, multi, remote, online)?;
+            check(path)?;
         }
         Ok(())
     }
@@ -538,17 +382,8 @@ impl External {
         if self.max_steps.unwrap_or(4) < if multi { 4 } else { 1 } {
             return Err(E::Policy);
         }
-        self.check_policies(multi, remote, false)
+        self.check_roots(|path| guard::permissions(path, multi, remote, false))
     }
-}
-
-fn default_format(id: &str) -> String {
-    if id.contains("anthropic") || id.contains("claude") {
-        "anthropic"
-    } else {
-        "openai"
-    }
-    .to_owned()
 }
 
 fn native(conn: &Connection, id: &str) -> Result<Option<Profile>> {
@@ -605,13 +440,28 @@ fn select(conn: &Connection, id: &str) -> Result<()> {
 }
 
 impl Research {
+    pub(crate) fn retrieval_limits(&self) -> RetrievalLimits {
+        self.external.retrieval
+    }
+
     /// Applies the user's network policy to the built-in literature clients.
     /// The caller must separately obtain consent and pin approved destinations.
     pub fn authorize_online(&self) -> Result<()> {
-        self.external.check_policies(false, true, true)
+        self.external
+            .check_roots(|path| guard::permissions(path, false, true, true))
+    }
+
+    pub(crate) fn authorize_tool(&self, scope: &str) -> Result<()> {
+        self.external
+            .check_roots(|path| guard::tool_permissions(path, scope))
     }
 
     fn selected(&self, conn: &Connection) -> Result<Option<String>> {
+        // Process overrides are never persisted. An explicit in-session save
+        // or switch takes precedence, including across clones of this service.
+        if self.external.startup_selection.load(Ordering::SeqCst) {
+            return Ok(self.external.selected.clone());
+        }
         let saved: Option<String> = conn
             .query_row("SELECT name FROM selection WHERE id=1", [], |row| {
                 row.get(0)
@@ -675,6 +525,39 @@ impl Research {
     }
 
     pub fn save_provider(&self, edit: ProviderEdit) -> Result<ProviderInfo> {
+        self.write_provider(edit, |_| true)
+    }
+
+    /// The terminal form can stay open while another client edits a provider.
+    /// Only the public fields and an opaque revision may leave the service.
+    pub(crate) fn provider_for_edit(
+        &self,
+        provider: &str,
+    ) -> Result<Option<(ProviderInfo, String)>> {
+        let id = name(provider)?;
+        if self.external.profiles.contains_key(&id) {
+            return Err(E::ReadOnly);
+        }
+        let mut db = connect(&self.db)?;
+        let tx = db.transaction()?;
+        let selected = self.selected(&tx)?.as_ref() == Some(&id);
+        Ok(native(&tx, &id)?.map(|p| (p.info(selected, false), p.revision)))
+    }
+
+    /// A missing revision is a create-only request, never an upsert.
+    pub(crate) fn save_provider_checked(
+        &self,
+        edit: ProviderEdit,
+        revision: Option<&str>,
+    ) -> Result<ProviderInfo> {
+        self.write_provider(edit, |current| current == revision)
+    }
+
+    fn write_provider(
+        &self,
+        edit: ProviderEdit,
+        accepts: impl FnOnce(Option<&str>) -> bool,
+    ) -> Result<ProviderInfo> {
         let id = name(&edit.provider)?;
         if self.external.profiles.contains_key(&id) {
             return Err(E::ReadOnly);
@@ -682,6 +565,9 @@ impl Research {
         let mut conn = connect(&self.db)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let prior = native(&tx, &id)?;
+        if !accepts(prior.as_ref().map(|p| p.revision.as_str())) {
+            return Err(E::ModelChanged);
+        }
         let replacement = edit
             .api_key
             .as_deref()
@@ -733,6 +619,9 @@ impl Research {
         )?;
         select(&tx, &id)?;
         tx.commit()?;
+        self.external
+            .startup_selection
+            .store(false, Ordering::SeqCst);
         Ok(profile.info(true, false))
     }
 
@@ -745,6 +634,9 @@ impl Research {
         }
         select(&tx, &id)?;
         tx.commit()?;
+        self.external
+            .startup_selection
+            .store(false, Ordering::SeqCst);
         Ok(())
     }
 
@@ -759,10 +651,16 @@ impl Research {
             return Err(E::Unconfigured);
         }
         // Deletion never silently switches the next dispatch to a remote fallback.
-        if self.selected(&tx)?.as_ref() == Some(&id) {
+        let selected = self.selected(&tx)?.as_ref() == Some(&id);
+        if selected {
             select(&tx, "")?;
         }
         tx.commit()?;
+        if selected {
+            self.external
+                .startup_selection
+                .store(false, Ordering::SeqCst);
+        }
         Ok(())
     }
 }

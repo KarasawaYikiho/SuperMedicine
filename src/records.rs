@@ -6,7 +6,7 @@ use std::{collections::BTreeMap, sync::OnceLock};
 use uuid::Uuid;
 
 type Result<T> = std::result::Result<T, Error>;
-pub(crate) const CATALOG: &str = include_str!("../core/web/frontend/record-templates.json");
+pub(crate) const CATALOG: &str = include_str!("../web-ui/assets/record-templates.json");
 
 #[derive(Deserialize, Serialize)]
 pub struct Field {
@@ -28,6 +28,22 @@ pub struct Catalog {
     templates: Vec<Template>,
 }
 impl Catalog {
+    pub(crate) fn template_name(&self, id: &str) -> Option<&str> {
+        self.templates
+            .iter()
+            .find(|t| t.id == id)
+            .map(|t| t.name.as_str())
+    }
+
+    pub(crate) fn blank(&self, template: &str, title: &str) -> Document {
+        Document {
+            format: self.format.clone(),
+            template: template.into(),
+            title: title.into(),
+            fields: BTreeMap::new(),
+        }
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.templates.len()
     }
@@ -37,7 +53,7 @@ pub fn catalog() -> &'static Catalog {
     DATA.get_or_init(|| serde_json::from_str(CATALOG).expect("embedded record catalog"))
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Document {
     pub format: String,
@@ -60,7 +76,7 @@ fn valid_text(text: &str, limit: usize, multiline: bool) -> bool {
             .any(|c| c.is_control() && !(multiline && matches!(c, '\n' | '\r' | '\t')))
 }
 
-fn validate(doc: &Document) -> Result<()> {
+pub(crate) fn validate(doc: &Document) -> Result<()> {
     let spec = catalog();
     if doc.format != spec.format
         || !spec.templates.iter().any(|t| t.id == doc.template)
@@ -100,7 +116,7 @@ fn validate(doc: &Document) -> Result<()> {
     Ok(())
 }
 
-fn read(tx: &Transaction<'_>, ws: &str, id: &str) -> Result<Record> {
+pub(crate) fn read(tx: &Transaction<'_>, ws: &str, id: &str) -> Result<Record> {
     let item = tx
         .query_row(
             "SELECT id,revision,updated_at,template,title,fields
@@ -126,6 +142,18 @@ fn read(tx: &Transaction<'_>, ws: &str, id: &str) -> Result<Record> {
         .ok_or(Error::RecordNotFound)?;
     validate(&item.data).map_err(|_| Error::Integrity)?;
     Ok(item)
+}
+
+pub(crate) fn insert(tx: &Transaction<'_>, ws: &str, doc: &Document) -> Result<String> {
+    validate(doc)?;
+    let id = Uuid::new_v4().simple().to_string();
+    let fields = serde_json::to_string(&doc.fields).map_err(|_| Error::InvalidRecord)?;
+    tx.execute(
+        "INSERT INTO study_records(id,workspace,template,title,fields)
+         VALUES(?1,?2,?3,?4,?5)",
+        params![id, ws, doc.template, doc.title.trim(), fields],
+    )?;
+    Ok(id)
 }
 
 #[derive(Serialize)]
@@ -198,9 +226,10 @@ impl Library {
     ) -> Result<Record> {
         validate(&doc)?;
         doc.title = doc.title.trim().to_string();
-        let fields = serde_json::to_string(&doc.fields).map_err(|_| Error::InvalidRecord)?;
         self.transaction(Some(ws), true, |tx| {
             let id = if let Some((id, revision)) = prior {
+                let fields =
+                    serde_json::to_string(&doc.fields).map_err(|_| Error::InvalidRecord)?;
                 let current = read(tx, ws, id)?;
                 if current.revision != revision {
                     return Err(Error::StaleRecord);
@@ -219,13 +248,7 @@ impl Library {
                 }
                 id.to_string()
             } else {
-                let id = Uuid::new_v4().simple().to_string();
-                tx.execute(
-                    "INSERT INTO study_records(id,workspace,template,title,fields)
-                     VALUES(?1,?2,?3,?4,?5)",
-                    params![id, ws, doc.template, doc.title, fields],
-                )?;
-                id
+                insert(tx, ws, &doc)?
             };
             read(tx, ws, &id)
         })

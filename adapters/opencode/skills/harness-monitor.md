@@ -1,25 +1,12 @@
 ---
 name: supermedicine-harness-monitor
-description: Agent monitoring, quality assessment, and execution sandbox for medical research workflows
+description: 检查研究运行记录
 ---
 
-# Inspect a Harness run
+# 检查研究运行记录
 
-Identify the task ID and the authorized checkpoint directory. Check whether Harness can respond before inspecting the run.
+先运行 `supermedicine diagnose`，确认本地文献库和运行记录服务可用。在已授权的工作区使用 `supermedicine --workspace example history --runs` 查看运行结果，再用 `supermedicine --workspace example history --monitor` 汇总检查。
 
-```python
-from plugins.harness.main import execute
+分别记录任务中断、检查点不可用、权限拒绝和正常完成。只在确定工作区、问题和证据范围均未变化后恢复中断的任务。检查最后一步的输出，保留仍需人工复核的项目。
 
-health = execute("harness.runtime.health", {})
-assert health["status"] == "success"
-assert health["output"]["required"] and health["output"]["healthy"]
-```
-
-Use `harness.integration.checkpoint` with `checkpoint_dir` and `task_id` to review one task. For a directory summary, pass `checkpoint_dir` to `harness.integration.checkpoint_all`. Report missing or invalid checkpoints separately from task failures. Read the final outcome even when all expected checkpoints exist.
-
-| Investigation | Actions | Input |
-| --- | --- | --- |
-| Access decisions | `harness.monitor.permission_audit`, `harness.monitor.denied_actions`, `harness.monitor.anomaly` | `audit_log_path` |
-| Latency and failures | `harness.monitor.performance`, `harness.monitor.failure_patterns` | `performance_log_path` |
-
-Summarize counts and patterns over the reviewed interval. Keep raw logs local. For model review, send authorized aggregates through the configured OpenAI-compatible, Anthropic-compatible or OpenRouter connection. Replace credentials with `<redacted>`. If the bridge is missing, report that dispatch is unavailable.
+如需外部模型复核，请先确认服务地址和允许发送的内容。移除凭据和可识别记录，保留待人工复核的问题。宿主报告 `degraded` 时，内部角色尚未执行任务。

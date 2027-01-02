@@ -1,0 +1,329 @@
+//! Same-origin API client. Bind every workspace request to the instance selected
+//! before the first await, including uploads and streamed conversation requests.
+use js_sys::Uint8Array;
+use serde_json::Value;
+use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen_futures::JsFuture;
+use web_sys::{AbortSignal, RequestInit, RequestMode, RequestRedirect, Response};
+
+pub type Reply = Result<Value, JsValue>;
+
+const CONNECTION: &str = "服务连接失败，请检查连接后重试。";
+const FORMAT: &str = "返回数据不完整，请重试。";
+const STALE: &str = "工作区已更换，请重新选择。";
+
+pub fn reason(error: &JsValue) -> String {
+    error
+        .as_string()
+        .unwrap_or_else(|| "操作失败，请重试。".into())
+}
+
+fn message(data: &Value) -> JsValue {
+    data["error"]["message"]
+        .as_str()
+        .filter(|s| !s.is_empty() && s.chars().count() <= 512)
+        .unwrap_or("请求未完成，请检查输入后重试。")
+        .into()
+}
+
+fn check_path(path: &str) -> Result<(), &'static str> {
+    if !path.starts_with("/api/v1/")
+        || path.contains(['\\', '#'])
+        || path.chars().any(char::is_control)
+        || path
+            .split('?')
+            .next()
+            .unwrap_or("")
+            .split('/')
+            .any(|part| matches!(part, "." | ".."))
+    {
+        return Err("无效的服务地址。");
+    }
+    Ok(())
+}
+
+async fn fetch(
+    method: &str,
+    path: &str,
+    body: Option<&JsValue>,
+    mime: &str,
+    stream: bool,
+    signal: Option<&AbortSignal>,
+    instance: Option<&str>,
+) -> Result<Response, JsValue> {
+    check_path(path)?;
+    let options = RequestInit::new();
+    options.set_method(method);
+    options.set_mode(RequestMode::SameOrigin);
+    options.set_redirect(RequestRedirect::Error);
+    options.set_signal(signal);
+    let headers = web_sys::Headers::new()?;
+    headers.set("X-SuperMedicine", "1")?;
+    let current = crate::workspace();
+    if let Some(token) = instance.or_else(|| current.as_ref().map(|(_, key)| key.as_str())) {
+        headers.set("X-Workspace-Instance", token)?;
+    }
+    if stream {
+        headers.set("Accept", "application/x-ndjson")?;
+    }
+    if let Some(content) = body {
+        headers.set("Content-Type", mime)?;
+        options.set_body(content);
+    }
+    options.set_headers(&headers);
+    let window = web_sys::window().ok_or(CONNECTION)?;
+    let response = JsFuture::from(window.fetch_with_str_and_init(path, &options))
+        .await
+        .map_err(|_| JsValue::from_str(CONNECTION))?
+        .dyn_into::<Response>()?;
+    if !response.ok() {
+        let error = decode(response).await?;
+        return Err(message(&error));
+    }
+    Ok(response)
+}
+
+async fn decode(response: Response) -> Reply {
+    if response.status() == 204 {
+        return Ok(Value::Null);
+    }
+    let bytes = JsFuture::from(response.array_buffer()?)
+        .await
+        .map_err(|_| JsValue::from_str(CONNECTION))?;
+    serde_json::from_slice(&Uint8Array::new(&bytes).to_vec()).map_err(|_| FORMAT.into())
+}
+
+pub async fn request(method: &str, path: &str, body: Option<&Value>) -> Reply {
+    controlled(method, path, body, None).await
+}
+
+pub async fn controlled(
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+    signal: Option<&AbortSignal>,
+) -> Reply {
+    let content = body.map(|value| JsValue::from_str(&value.to_string()));
+    let response = fetch(
+        method,
+        path,
+        content.as_ref(),
+        "application/json",
+        false,
+        signal,
+        None,
+    )
+    .await?;
+    decode(response).await
+}
+
+pub async fn request_scoped(
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+    instance: &str,
+) -> Reply {
+    let content = body.map(|value| JsValue::from_str(&value.to_string()));
+    let response = fetch(
+        method,
+        path,
+        content.as_ref(),
+        "application/json",
+        false,
+        None,
+        Some(instance),
+    )
+    .await?;
+    decode(response).await
+}
+
+pub async fn get(path: &str) -> Reply {
+    request("GET", path, None).await
+}
+
+pub async fn post(path: &str, body: &Value) -> Result<Value, String> {
+    request("POST", path, Some(body))
+        .await
+        .map_err(|err| reason(&err))
+}
+
+pub async fn upload(path: &str, file: &web_sys::File) -> Reply {
+    let response = fetch(
+        "POST",
+        path,
+        Some(file),
+        "application/octet-stream",
+        false,
+        None,
+        None,
+    )
+    .await?;
+    decode(response).await
+}
+
+pub async fn file_bytes(path: &str, instance: &str) -> Result<Vec<u8>, JsValue> {
+    let response = fetch("GET", path, None, "", false, None, Some(instance)).await?;
+    let data = JsFuture::from(response.array_buffer()?).await?;
+    Ok(Uint8Array::new(&data).to_vec())
+}
+
+pub async fn for_instance(method: &str, path: &str, body: Option<&Value>, instance: &str) -> Reply {
+    if !crate::workspace().is_some_and(|(_, id)| id == instance) {
+        return Err(STALE.into());
+    }
+    let response = request(method, path, body).await?;
+    if !crate::workspace().is_some_and(|(_, id)| id == instance) {
+        return Err(STALE.into());
+    }
+    Ok(response)
+}
+
+pub async fn stream(
+    path: &str,
+    body: &Value,
+    signal: &AbortSignal,
+    mut event: impl FnMut(&str, &str),
+) -> Reply {
+    let content = JsValue::from_str(&body.to_string());
+    let response = fetch(
+        "POST",
+        path,
+        Some(&content),
+        "application/json",
+        true,
+        Some(signal),
+        None,
+    )
+    .await?;
+    if !response
+        .headers()
+        .get("Content-Type")?
+        .is_some_and(|v| v.split(';').next() == Some("application/x-ndjson"))
+    {
+        return Err(FORMAT.into());
+    }
+    let reader = response
+        .body()
+        .ok_or(FORMAT)?
+        .get_reader()
+        .dyn_into::<web_sys::ReadableStreamDefaultReader>()?;
+    let mut frames = Frames::default();
+    loop {
+        let next = JsFuture::from(reader.read())
+            .await
+            .map_err(|_| JsValue::from_str(CONNECTION))?;
+        if signal.aborted() {
+            return Err("已停止接收。".into());
+        }
+        if js_sys::Reflect::get(&next, &"done".into())?.is_truthy() {
+            break;
+        }
+        let bytes = Uint8Array::new(&js_sys::Reflect::get(&next, &"value".into())?).to_vec();
+        if let Err(failure) = frames.push(&bytes, &mut event) {
+            let _ = reader.cancel();
+            return Err(failure.into());
+        }
+    }
+    frames.finish().map_err(Into::into)
+}
+
+/// Buffer raw bytes so split UTF-8 characters survive arbitrary network chunking.
+#[derive(Default)]
+struct Frames {
+    pending: Vec<u8>,
+    text: String,
+    result: Option<Value>,
+}
+impl Frames {
+    fn push(&mut self, data: &[u8], event: &mut impl FnMut(&str, &str)) -> Result<(), String> {
+        for chunk in data.split_inclusive(|&byte| byte == b'\n') {
+            if self.pending.len() + chunk.len() > 4 * 1024 * 1024 {
+                return Err(FORMAT.into());
+            }
+            self.pending.extend_from_slice(chunk);
+            if !chunk.ends_with(b"\n") {
+                continue;
+            }
+            if self.result.is_some() {
+                return Err(FORMAT.into());
+            }
+            let frame: Value = serde_json::from_slice(&self.pending).map_err(|_| FORMAT)?;
+            self.pending.clear();
+            match frame["type"].as_str() {
+                Some("phase") => event("phase", frame["phase"].as_str().ok_or(FORMAT)?),
+                Some("delta") => {
+                    let delta = frame["text"].as_str().ok_or(FORMAT)?;
+                    if self.text.len() + delta.len() > 2 * 1024 * 1024 {
+                        return Err(FORMAT.into());
+                    }
+                    self.text.push_str(delta);
+                    event("delta", delta);
+                }
+                Some("done") if frame["result"]["status"] == "success" => {
+                    self.result = Some(frame["result"].clone())
+                }
+                Some("error") => {
+                    return Err(frame["error"]["message"]
+                        .as_str()
+                        .filter(|s| s.len() <= 1536)
+                        .unwrap_or("本次问答未完成。")
+                        .to_owned());
+                }
+                _ => return Err(FORMAT.into()),
+            }
+        }
+        Ok(())
+    }
+    fn finish(self) -> Result<Value, String> {
+        if !self.pending.is_empty() || self.text.trim().is_empty() {
+            return Err(FORMAT.into());
+        }
+        let mut result = self.result.ok_or(FORMAT)?;
+        result["text"] = Value::String(self.text);
+        Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_local_api_routes_are_accepted() {
+        for url in [
+            "https://example.com/api/v1/",
+            "//x",
+            "/api/v1/../asset",
+            "/api/v1/x#y",
+            "/api/v1/x\n",
+        ] {
+            assert!(check_path(url).is_err());
+        }
+        assert!(check_path("/api/v1/workspaces/test/papers?q=1").is_ok());
+    }
+    #[test]
+    fn ndjson_reassembles_split_utf8_and_requires_one_complete_reply() {
+        let data = "{\"type\":\"phase\",\"phase\":\"generating\"}\n{\"type\":\"delta\",\"text\":\"模型🧭\"}\n{\"type\":\"done\",\"result\":{\"status\":\"success\"}}\n";
+        let mut events = Vec::new();
+        let mut frames = Frames::default();
+        for b in data.as_bytes() {
+            frames
+                .push(&[*b], &mut |k, s| events.push((k.to_owned(), s.to_owned())))
+                .unwrap();
+        }
+        assert_eq!(frames.finish().unwrap()["text"], "模型🧭");
+        assert_eq!(events[0].1, "generating");
+        assert_eq!(events[1].1, "模型🧭");
+        for bad in [
+            data.trim_end().to_owned(),
+            data.repeat(2),
+            data.lines().take(2).collect::<Vec<_>>().join("\n"),
+            "{}\n".into(),
+        ] {
+            let mut frames = Frames::default();
+            let result = frames
+                .push(bad.as_bytes(), &mut |_, _| {})
+                .and_then(|_| frames.finish());
+            assert!(result.is_err());
+        }
+    }
+}

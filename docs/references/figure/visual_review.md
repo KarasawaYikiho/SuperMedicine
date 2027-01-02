@@ -1,14 +1,16 @@
-# Review the rendered figure
+# 按最终阅读尺寸复核
 
-Open the exported file at the size it will occupy on the page. Ask a colleague to describe the main comparison without seeing the plotting code.
+打开最终导出文件，按期刊版面宽度查看。请一名不了解绘图过程的读者说明主要比较、单位与样本量。
 
-## Four checks
+## 先看数据
 
-1. **Read the smallest label.** Inspect tick marks, panel letters, superscripts and units. Check clipping along every edge.
-2. **Follow one series.** Trace a group from its legend key across panels. Switch to grayscale and repeat. Add a marker shape or line pattern if color carries the entire distinction.
-3. **Trace a value.** Find a typical row, an extreme value and a missing observation in the source table. Verify their positions or documented exclusions. Check that the figure and caption use the same denominator.
-4. **Read the caption aloud.** Identify the unit of analysis, time window, summary statistic and interval. A reader should be able to say what a point and a bar each represent.
+抽查原表中的首尾值、极值和缺失值。核对横轴间距、坐标范围与图例。多面板共用坐标时，确认相同数值位于同一高度。
 
-Record the panel, observed problem and proposed correction. After re-export, repeat the affected check on the new file.
+## 再看排版
 
-[Common fixes](viz_pitfalls.md) · [Final review](publication_checklist.md)
+- 观察页边、轴标签、图例与面板编号是否相互遮挡。
+- 检查中文、负号、希腊字母、上下标和单位。换一台设备打开 SVG，核对字体替换。
+- 打开灰度预览。为相近颜色增加形状、线型或直接文字标签。
+- 缩放位图检查压缩痕迹。保留原始导出，避免反复转码。
+
+将发现的问题记录到对应图号和文件版本。修订后对照[提交清单](publication_checklist.md)复查。

@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>统计分析 · SuperMedicine</title>
+<link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="/static/statistics.css">
+<script type="module" src="/static/start.mjs"></script>
+</head>
+<body>
+<div class="stats-bar"><a href="/">← 返回研究工作台</a><strong>SuperMedicine</strong><span>本地计算</span></div>
+<main class="study">
+  <h1>统计分析</h1>
+  <p class="lede">粘贴表格或导入本地文件。请核对所选数据和分析条件，结果需手动导出。</p>
+  <div class="grid">
+    <form id="sample">
+      <label for="method">分析方法</label>
+      <select id="method">
+        <optgroup label="基础分析"><option value="stats.descriptive">描述性统计</option>
+        <option value="stats.ttest">Welch 独立样本 t 检验</option>
+        <option value="stats.anova">单因素方差分析</option>
+        <option value="stats.regression">一元线性回归</option></optgroup>
+        <optgroup label="生存分析"><option value="r.survival.km">Kaplan–Meier 生存曲线</option>
+        <option value="r.survival.logrank">两组对数秩检验（LogRank）</option>
+        <option value="r.survival.cox">Cox 回归 · Breslow 法</option></optgroup>
+        <optgroup label="绘图与质量检查">
+          <option value="line">折线图</option><option value="scatter">散点图</option>
+          <option value="bar">柱状图</option><option value="heatmap">热图</option>
+        </optgroup>
+      </select>
+      <div id="figure-options" hidden>
+        <label>图题<input id="title" maxlength="120"></label>
+        <label>图表说明<input id="figure-caption" maxlength="256" placeholder="留空时自动概括观测数和缺失情况"></label>
+        <label>面板编号<input id="panel-label" maxlength="16" placeholder="可选，例如 (a)"></label>
+        <div class="row"><label>横轴<input id="x-label" maxlength="60"></label>
+        <label>纵轴<input id="y-label" maxlength="60"></label></div>
+        <label>格式<select id="format"><option value="svg">SVG 矢量图</option><option value="png">PNG 位图</option></select></label>
+      </div>
+      <div class="row controls">
+        <label for="values">数据</label>
+        <button type="button" id="example">载入示例</button>
+        <button type="button" id="import" aria-describedby="import-help">导入 CSV / TSV</button>
+        <input type="file" id="source" accept=".csv,.tsv,text/csv,text/tab-separated-values" hidden aria-label="选择数据文件">
+      </div>
+      <p class="hint" id="import-help">支持 UTF-8 文件，最大 1.5 MB。点击计算前，数据仅在当前页面预览。</p>
+      <p class="hint" id="source-name" role="status"></p>
+      <textarea id="values" rows="5" spellcheck="false" required aria-describedby="instructions header-help error"></textarea>
+      <div class="row options">
+        <label>分隔符<select id="delimiter">
+          <option value="auto">自动识别</option><option value=",">逗号</option>
+          <option value="tab">制表符</option><option value="space">空格</option>
+        </select></label>
+        <label id="layout-option">数据排列<select id="layout">
+          <option id="auto-layout" value="auto">自动</option><option value="columns">按列选择</option><option id="row-layout" value="rows">每行一组</option>
+        </select></label>
+      </div>
+      <label class="check"><input type="checkbox" id="header">首行是列名</label>
+      <p id="header-help" class="hint" hidden>首行可能是列名。确认后请勾选，未勾选时首行也会参与计算。</p>
+      <p id="instructions"></p>
+      <div id="mapping"></div>
+      <p role="alert" id="error" tabindex="-1"></p>
+      <div class="row"><button type="button" id="clear">清空</button><button class="primary" type="submit">开始计算 →</button></div>
+    </form>
+    <section aria-labelledby="output-heading">
+      <details id="preview" open hidden>
+        <summary>数据预览<span id="dimensions"></span></summary>
+        <div id="sample-preview" role="region" aria-label="输入数据预览" tabindex="0"></div>
+        <p class="hint" id="preview-note"></p>
+      </details>
+      <div class="row controls">
+        <h2 id="output-heading" tabindex="-1">分析结果</h2>
+        <select id="export-format" aria-label="结果文件格式" disabled>
+          <option value="json">JSON</option><option value="csv">CSV</option>
+        </select>
+        <button type="button" id="download" disabled>导出结果</button>
+        <button type="button" id="save-spec" hidden>保存图表规格</button>
+      </div>
+      <p id="table-help" hidden>左右滑动表格或用方向键查看其余列。</p>
+      <p class="hint" id="result-status" role="status"></p>
+      <div id="output"></div>
+    </section>
+  </div>
+  <section class="file-check">
+    <details id="inspect-figure">
+      <summary>检查已有图表或添加面板编号</summary>
+      <p class="hint">选择不超过 1.5 MB 的图片或文档进行只读检查。选择已保存的图表规格 JSON 可添加编号并重新绘图。点击处理后，文件内容才会提交给本机服务。</p>
+      <label>本地图表<input id="inspect-source" type="file" accept=".png,.jpg,.jpeg,.tif,.tiff,.svg,.pdf,.eps,.json"></label>
+      <div class="roles" id="inspect-resolution">
+        <label>最低 DPI<input id="inspect-dpi" type="number" min="1" max="9600" value="300"></label>
+        <label>目标宽度（英寸）<input id="inspect-width" type="number" min="0.01" max="1000" step="any" placeholder="可选"></label>
+        <label>目标高度（英寸）<input id="inspect-height" type="number" min="0.01" max="1000" step="any" placeholder="可选"></label>
+      </div>
+      <label id="inspect-label-row" hidden>新面板编号<input id="inspect-label" maxlength="16" value="a"></label>
+      <div class="row controls">
+        <button id="inspect-run" type="button" disabled>处理文件</button>
+        <button id="inspect-export" type="button" disabled>导出检查报告</button>
+      </div>
+      <div id="inspect-result" role="status"></div>
+    </details>
+  </section>
+</main>
+</body>
+</html>

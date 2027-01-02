@@ -240,7 +240,7 @@ fn detail(tx: &Transaction<'_>, key: &str, ws: Option<&str>) -> DbResult<Option<
     result["status"] = json!(if done { "success" } else { "preview" });
     result["mode"] = json!(if done { "confirmed" } else { "preview" });
     result["message"] = json!(if done {
-        "已确认。可按建议文件名下载文本，程序未执行任何脚本。"
+        "已确认，可下载模板。"
     } else {
         "请核对工作说明和复核计划，确认后即可下载文本。"
     });

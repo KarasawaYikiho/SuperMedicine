@@ -378,11 +378,12 @@ pub(super) fn render(spec: &Spec, style: &Style, audit: &mut Audit) -> Result<Ch
     let h = style.height_mm * 72. / 25.4;
     let mut chart = Chart {
         svg: format!(
-            r##"<svg xmlns="http://www.w3.org/2000/svg" width="{}mm" height="{}mm" viewBox="0 0 {w:.5} {h:.5}" role="img" font-family="{}" fill="#192A35"><title>{}</title><rect width="100%" height="100%" fill="#FFFFFF"/>"##,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="{}mm" height="{}mm" viewBox="0 0 {w:.5} {h:.5}" role="img" font-family="{}" fill="#192A35"><title>{}</title><desc>{}</desc><rect width="100%" height="100%" fill="#FFFFFF"/>"##,
             style.width_mm,
             style.height_mm,
             style.font_family,
-            escape(&spec.title)
+            escape(&spec.title),
+            escape(&super::workflow::caption(spec))
         ),
         glyphs: BTreeSet::new(),
         texts: 0,

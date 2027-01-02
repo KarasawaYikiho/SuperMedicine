@@ -1,40 +1,12 @@
 ---
 name: supermedicine-rag-query
-description: RAG-based medical literature retrieval and context management for evidence-based research
+description: 检索并核对文献证据
 ---
 
-# Retrieve evidence
+# 检索并核对文献证据
 
-Choose the workspace and search terms. The local provider ranks passages with BM25. Use the ranking to decide what to read first. Evaluate study quality from the original paper.
+在获得授权的工作区中运行 `supermedicine --workspace example paper search "follow-up" --limit 5`。保留来源编号、页码和命中片段，再用 `supermedicine --workspace example paper page <文献编号> <页码>` 回看原文。
 
-```python
-from tempfile import TemporaryDirectory
-from plugins.rag.main import execute
+区分没有匹配项、索引不可用和论文报告阴性结果。检索排名只帮助安排阅读顺序。逐条检查每个结论的支持证据、研究质量和局限性。需要查阅外部文献服务时，先核对允许发送的检索词。
 
-with TemporaryDirectory() as folder:
-    result = execute("rag.query", {
-        "storage_dir": folder, "provider": "local", "query": "follow-up",
-        "documents": [{"id": "s1", "text": "Follow-up lasted one year."}],
-        "top_k": 1,
-    })
-    assert result["status"] == "success" and result["output"]["items"]
-```
-
-Keep source IDs and page numbers with each excerpt. Report an empty search separately from an unavailable index. To reuse context, pass the same explicit key and storage scope to `rag.context.store` and `rag.context.retrieve`.
-
-Use the application permission check for external searches. To exercise the vector provider interface offline, use the mock with a fixed record.
-
-```python
-from plugins.rag.providers import MockExternalVectorStoreProvider, RAGProviderConfig
-
-config = RAGProviderConfig(
-    provider_type="external_vector", endpoint="mock://vector-store",
-    index_name="demo", api_key_env="SM_RAG_API_KEY",
-)
-provider = MockExternalVectorStoreProvider(
-    config, records=[{"id": "s1", "text": "Follow-up lasted one year."}],
-)
-assert provider.query("lasted", top_k=1)["items"][0]["score"] > 0
-```
-
-For model review, send authorized passages through the configured OpenAI-compatible, Anthropic-compatible or OpenRouter connection. Mask keys as `<redacted>`. If the bridge is missing, report that dispatch is unavailable.
+如需外部模型复核，请先确认服务地址和允许发送的内容。移除凭据和可识别记录，保留待人工复核的问题。宿主报告 `degraded` 时，内部角色尚未执行任务。

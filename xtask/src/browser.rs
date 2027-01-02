@@ -1,0 +1,227 @@
+//! Run a compiled workbench against disposable storage, a loopback model and
+//! a private headless Chrome profile. No Python, WebDriver or model key needed.
+mod cdp;
+mod figures;
+mod fixture;
+mod lifecycle;
+mod logs;
+mod permissions;
+mod scenario;
+mod studies;
+
+use crate::Result;
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+const LOCAL: &str = "127.0.0.1";
+const POLL: Duration = Duration::from_millis(45);
+const WAIT: Duration = Duration::from_secs(20);
+
+fn executable(
+    root: &Path,
+    args: &[String],
+    key: &str,
+    variable: &str,
+    defaults: Vec<PathBuf>,
+) -> Result<PathBuf> {
+    let explicit = args
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .find(|a| a[0] == key)
+        .map(|a| PathBuf::from(&a[1]))
+        .or_else(|| {
+            env::var_os(variable)
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        });
+    let path = explicit
+        .or_else(|| defaults.into_iter().find(|p| p.is_file()))
+        .ok_or_else(|| format!("Specify {key} PATH or set {variable}."))?;
+    let path = if path.is_absolute() {
+        path
+    } else {
+        root.join(path)
+    };
+    if !path.is_file() {
+        return Err(format!("{key} is not a file: {}", path.display()).into());
+    }
+    Ok(path.canonicalize()?)
+}
+
+fn chrome_paths() -> Vec<PathBuf> {
+    let mut paths: Vec<_> = ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"]
+        .into_iter()
+        .filter_map(env::var_os)
+        .map(|p| PathBuf::from(p).join("Google/Chrome/Application/chrome.exe"))
+        .collect();
+    paths.extend(
+        [
+            "/usr/bin/google-chrome",
+            "/usr/bin/google-chrome-stable",
+            "/usr/bin/chromium",
+            "/usr/bin/chromium-browser",
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        ]
+        .into_iter()
+        .map(PathBuf::from),
+    );
+    paths
+}
+
+struct Process(Child);
+impl Process {
+    fn start(mut command: Command, folder: &Path, log: &str) -> Result<Self> {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        Ok(Self(
+            command
+                .current_dir(folder)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(fs::File::create(folder.join(log))?)
+                .spawn()?,
+        ))
+    }
+    fn wait_for<T>(&mut self, what: &str, mut read: impl FnMut() -> Option<T>) -> Result<T> {
+        let until = Instant::now() + WAIT;
+        loop {
+            if let Some(exit) = self.0.try_wait()? {
+                return Err(format!("{what} exited early ({exit})").into());
+            }
+            if let Some(value) = read() {
+                return Ok(value);
+            }
+            if Instant::now() >= until {
+                return Err(format!("Timed out waiting for {what}").into());
+            }
+            thread::sleep(POLL);
+        }
+    }
+}
+impl Drop for Process {
+    fn drop(&mut self) {
+        if !matches!(self.0.try_wait(), Ok(Some(_))) {
+            let _ = self.0.kill();
+        }
+        let _ = self.0.wait();
+    }
+}
+
+fn isolated(exe: &Path, folder: &Path) -> Command {
+    let mut cmd = Command::new(exe);
+    cmd.env_clear();
+    for key in [
+        "Path",
+        "PATH",
+        "SystemRoot",
+        "WINDIR",
+        "COMSPEC",
+        "LANG",
+        "LC_ALL",
+    ] {
+        if let Some(value) = env::var_os(key) {
+            cmd.env(key, value);
+        }
+    }
+    for key in [
+        "HOME",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "XDG_CONFIG_HOME",
+        "XDG_CACHE_HOME",
+        "TEMP",
+        "TMP",
+        "TMPDIR",
+    ] {
+        cmd.env(key, folder);
+    }
+    cmd
+}
+
+pub fn run(root: &Path, args: &[String]) -> Result<()> {
+    let (pairs, rest) = args.as_chunks::<2>();
+    if !rest.is_empty()
+        || ["--bin", "--chrome"]
+            .iter()
+            .any(|flag| pairs.iter().filter(|pair| pair[0] == *flag).count() > 1)
+        || pairs
+            .iter()
+            .any(|a| !matches!(a[0].as_str(), "--bin" | "--chrome") || a[1].is_empty())
+    {
+        return Err("Expected browser [--bin PATH] [--chrome PATH]".into());
+    }
+    let app = executable(
+        root,
+        args,
+        "--bin",
+        "SM_DEV_BIN",
+        ["debug", "release"]
+            .into_iter()
+            .map(|p| {
+                root.join("target")
+                    .join(p)
+                    .join(format!("supermedicine{}", env::consts::EXE_SUFFIX))
+            })
+            .collect(),
+    )?;
+    let chrome = executable(root, args, "--chrome", "CHROME_PATH", chrome_paths())?;
+    let folder = tempfile::Builder::new().prefix("sm-browser-").tempdir()?;
+    let dir = folder.path();
+    let downloads = dir.join("downloads");
+    fs::create_dir(&downloads)?;
+    let model = fixture::Model::start()?;
+    let mut server = isolated(&app, dir);
+    server
+        .args(["web", "--port", "0", "--allow-shutdown"])
+        .env("SM_DATA_DIR", dir.join("data"))
+        .env("SM_LLM_BASE_URL", model.url())
+        .env("SM_LLM_PROVIDER", "demo")
+        .env("SM_LLM_MODEL", "local")
+        .env("SM_LLM_API_FORMAT", "openai");
+    let mut server = Process::start(server, dir, "server.log")?;
+    let port = server.wait_for("workbench server", || {
+        let log = fs::read_to_string(dir.join("server.log")).ok()?;
+        let address = log.split_once("WEB_SERVER_STARTED: http://127.0.0.1:")?.1;
+        address
+            .split_whitespace()
+            .next()?
+            .parse::<u16>()
+            .ok()
+            .filter(|p| *p > 0)
+    })?;
+    let origin = format!("http://{LOCAL}:{port}");
+    let mut page = cdp::Page::launch(&chrome, dir, &downloads, &origin)?;
+    let outcome = permissions::check(&mut page, &app, dir)
+        .and_then(|()| lifecycle::editor(&mut page))
+        .and_then(|()| logs::check(&mut page, &app, dir))
+        .and_then(|()| scenario::check(&mut page, dir, &downloads, &model))
+        .and_then(|()| figures::check(&mut page, &app, dir, &downloads))
+        .and_then(|()| lifecycle::stop(&mut page, &mut server));
+    if outcome.is_err() {
+        page.diagnostics();
+        if let Err(reason) = model.verify() {
+            eprintln!("[ERROR]BROWSER_MODEL_FAILED: {reason}");
+        }
+    }
+    page.close();
+    drop(page);
+    if server.0.try_wait()?.is_none() {
+        fixture::shutdown(port, &mut server);
+    }
+    outcome?;
+    model.verify()?;
+    println!(
+        "[INFO]BROWSER_TESTS_PASSED: Headless Chrome checked workspace isolation, records, uploads, reader, chat, downloads, theme and statistics."
+    );
+    Ok(())
+}

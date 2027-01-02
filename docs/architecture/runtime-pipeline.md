@@ -1,57 +1,29 @@
-# From task to result
+# 从问题到引用
 
-First identify the runtime and operation. Looking up a status, opening an original or editing a record can complete locally. A question that needs a model follows the evidence and audit path below.
+## 接收请求
 
-## Rust application
+客户端发送问题、工作区 ID、工作区实例和模型版本。论文阅读器还提供论文 ID、页码与可选选文。服务重新读取来源，检查选文确实属于当前页面。浏览器不能自行指定本机证据文件路径。
 
-1. **Validate the request.** Resolve the workspace instance and check the question. Resolve the optional conversation cursor against the workspace instance, model revision and paper identity. Legacy reader clients may send up to three prior pairs with matching receipts. Prior turns help resolve references.
-2. **Retrieve the evidence.** `App::ask` searches the selected workspace for up to six passages. `App::ask_paper` limits retrieval to one paper and uses the page, selected text and current question. Citations always refer to the current passages.
-3. **Check permission.** `Research::ask_checked` validates evidence, the active model profile and the authorization for a remote request. A missing grant, a changed profile or insufficient evidence stops generation.
-4. **Generate and review.** Single-agent mode is the default. In collaborative mode Delta coordinates the run, Alpha extracts exact quotations, Beta selects the evidence and Gamma writes. Dispatch rechecks the profile and source state. Recovery also validates the current evidence and grant.
-5. **Record the outcome.** The service rejects a response if access changed while the request was in flight. It checks source numbers, finalizes the run and rechecks the library before saving an activity summary. Review the original passages to judge whether they support the claims.
+## 检索与授权
 
-## Python compatibility edition
+工作区问答检索该实例的相关段落。论文问答限定在单篇文献。模型接收的来源序号由本次检索生成。旧对话摘要可帮助理解问题，其中的内容不能充当新证据。
 
-`Kernel.execute_task` in `core/kernel/runtime.py` serializes tasks on the same Kernel, reloads configuration and selects the action and agent mode. Runtime health checks cover both required capabilities, RAG and Harness.
+服务核对当前提供商、权限、来源和审计状态。缺少证据、授权失效或必要服务不可用时，请求终止。状态、检索和表单保存可以直接在本机完成。
 
-Harness begins one run and supplies its ID to the execution path. A failed start returns `harness_unavailable`. The Kernel applies the relevant workspace and permission checks and records the retrieval decision.
+## 生成与复核
 
-| Path | What to inspect |
-| --- | --- |
-| Workspace question | Local source matches, page references and the response to missing evidence |
-| Reader question | Selected paper, current page or excerpt and accepted conversation context |
-| Control command | `metadata.rag.skip_reason` is `control_task` |
-| Deterministic plugin | `metadata.rag.skip_reason` is `deterministic_plugin` |
-| Explicit collaboration | Role checks, shared run context and recovery checkpoints |
+默认使用单角色模式。打开协作后，Delta 协调任务，Alpha 提取原文，Beta 复核证据，Gamma 组织回答。每次模型调用前复查配置与授权。恢复任务时还要核对工作区、原问题、已有检查点和证据状态。
 
-A failed external search can yield a marked local fallback. A damaged required index is an error. Keep both outcomes distinct from a successful search with no matches.
+流式请求先发送公开阶段，再按顺序发送通过复核的正文与最终来源。连接关闭时取消未完成的请求。迟到的结果不能写入另一个工作区或覆盖新编辑。
 
-The Kernel finalizes every started run once, including denied, cancelled and failed tasks. A finalization failure returns `harness_unavailable`. Inspect the result status together with Harness, permission and retrieval metadata before presenting an answer.
+## 对话压缩
 
-## Conversation context
+游标绑定工作区实例、文献和模型版本。达到历史预算的 80% 时，自动压缩保留较新的轮次，并对更早的内容生成摘要。若有授权，服务在一次独立请求中调用当前模型。连接失败、超时或模型返回不完整时，可使用本地提取摘要。授权撤销或上下文变更会中止写回。
 
-The transcript belongs to the window. A request supplies a server-issued cursor, never a browser-generated summary. The Rust and Python Web services keep at most 128 in-memory snapshots, each valid for up to two hours. Snapshots are bound to the workspace instance, model revision and optional paper. The OpenTUI parent retains trusted snapshots across short-lived workers. Clearing revokes the branch family. A late result cannot restore a cleared parent.
+模型摘要和本地摘要均受长度限制。活动记录、历史游标和导出的完整对话有不同的保存范围。用户可在上下文面板查看摘要并开始新对话。
 
-| Stage | Rule |
-| --- | --- |
-| Estimate | Count each run of up to four ASCII characters or one non-ASCII code point as one Token. Add eight per exchange and four for a summary. Exclude system instructions, the current question and retrieved passages. Provider-reported usage is displayed separately. |
-| Plan | Default to 4,096 history Tokens. Accept 1,024–8,192. When a lowered budget overflows, form a temporary local view. With automation disabled, reject the next over-budget request and preserve the transcript. |
-| Compact | After an accepted answer, trigger at 80% or on explicit request. Keep up to two recent complete exchanges within half the budget. Merge the rest with the previous summary, capped at one quarter of the budget and 1,024 Tokens. |
-| Generate | Use the current authorized model for one summary call. A failed or empty summary falls back to a bounded local extract. Recheck identity and access on dispatch and before committing. |
-| Continue | Commit a fresh cursor only after success. Regeneration uses the pre-question cursor. Switching branches restores the selected response’s cursor. The summary and recent turns help interpret references. Only fresh retrieval supplies citation evidence. |
+## 结束与恢复
 
-The browser renders reviewed answers as text nodes and a limited Markdown subset. Inline PNG, JPEG, GIF and WebP data can render as images. HTML event handlers and external image URLs stay inert. Search, stars and exports stay local. The native progress endpoint reports phases without answer drafts. Rust clients may negotiate an NDJSON stream. Reading its body drives the request future, so disconnecting releases its progress registration. Only accepted answers produce text frames. The Python reader streams the same NDJSON events for conversational requests. It checks for cancellation before saving the next cursor. Python workspace chat uses WebSocket events for processing stages, redacted complete lines and the final result. The renderer collapses public steps when the answer finishes. Explicit analysis sections fold only when a nonempty conclusion is present. The timeline shows a checkpoint only when a successful response includes the updated snapshot.
+运行标识和尝试序号把每次提交与当前检查点关联。完成后验证引用序号，核对来源状态，记录用量和结果，再保存工作区活动摘要。运行监控会校验事件顺序和终态。
 
-The design follows [OpenCode’s compaction and recent-turn handling](https://github.com/anomalyco/opencode/blob/2d1bd21124dc87be6730a27bd1ee738f3920e86a/packages/core/src/session/compaction.ts) and [Codex’s separation of active compaction from completed events](https://github.com/openai/codex/blob/cfbdbdcc4a6308425c91e70d30fca332f1bdd530/codex-rs/tui/src/chatwidget/compaction.rs). The history budget is an application setting and is independent of each provider’s context limit.
-
-## Model endpoints and output
-
-A loopback BaseURL can use an optional key, a custom port and an explicit path prefix. A bare origin selects the root. Use `/v1` when the upstream expects it. The request builder adds the selected API suffix exactly once. A local proxy can forward data upstream, so the operator must verify the mapping.
-
-Use PascalCase for English interface labels, preserving Chinese, brands, standard abbreviations, commands and original content. Redacted text log lines use `[LEVEL]EVENT_CODE: message`, such as `[INFO]LOG_MANUAL_ENTRY: saved`. Machine-readable objects retain their original field names. Older log entries remain readable.
-
-## Appearance storage
-
-Web preferences and a downscaled background are stored in IndexedDB for the current origin. Desktop WebViews use a private loopback port on each launch. Only the desktop server exposes `/api/v1/settings/appearance`. It checks the local origin and custom header and limits the payload. Rust uses an optional single-row SQLite table. Python atomically replaces `appearance.json` under the runtime data root. The image is re-encoded in the client and is independent of conversations and provider requests. Native and compatibility terminal themes use separate local preferences.
-
-[System boundaries](ARCHITECTURE.md) · [Retrieval contract](../references/rag/provider-interface.md) · [Regression checks](../maintainers/quality-gates.md)
+[检索契约](../references/rag/provider-interface.md) · [流式响应](../api/README.md#流式问答)

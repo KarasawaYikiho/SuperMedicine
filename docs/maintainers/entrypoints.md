@@ -1,40 +1,23 @@
-# Entrypoints
+# 入口与行为
 
-Identify the executable first. Both editions can install a command named `SuperMedicine.exe`. Check the installation folder and `--version` before reproducing a report.
-
-## Native entrypoints
-
-The portable Windows entry is `SuperMedicineNative.exe`. `src/main.rs` reports failures and `src/cli.rs` parses arguments. The application opens its native stores under `--data-dir` or `SM_DATA_DIR`, falling back to the current user's application data directory.
-
-| Command | Implementation and behavior |
+| 入口 | 调用路径 |
 | --- | --- |
-| `desktop` or no arguments | `src/desktop.rs` starts a loopback server and the Windows WebView |
-| `web` | `src/web.rs` serves the embedded frontend and HTTP API |
-| `tui` | `src/terminal.rs` runs the Ratatui event loop |
-| `status`, `diagnose` | `src/app.rs` exposes workspace, model and store health |
-| `test` | Runs a small application check with synthetic data in a temporary directory |
+| `supermedicine` | 由 `src/main.rs` 进入 Clap。无参数在 Windows 请求桌面窗口。 |
+| `supermedicine web` | 在回环地址启动 Axum，嵌入 WebAssembly 工作台。默认由启动进程关闭。 |
+| `supermedicine tui` | 使用 Ratatui 和 Crossterm。`--dry-run` 检查初始化并输出运行状态。 |
+| `supermedicine-gui` | Windows 窗口入口。`--self-test` 在临时目录执行自检。 |
+| `supermedicine-installer` | 预览、安装、更新与卸载。`--self-test` 使用合成文件。 |
+| `supermedicine-adapter` | 和 `supermedicine adapter` 共用宿主请求处理。 |
+| `supermedicine-xtask` | 维护工具，负责版本、文档、许可、浏览器回归和归档校验。 |
 
-Pass `-w ID` for workspace commands. For example, `tool scan` lists actions and `tool add -w demo stats.descriptive` enables an action in an existing workspace. Both `tool prepare` and `tool run` accept a JSON object on standard input. Use `prepare` to validate the parameters and `run` to compute. Inspect activity with `history -w demo --runs` or `history -w demo --monitor`.
+## 输入与输出
 
-Native HTTP clients send `X-SuperMedicine: 1` on API requests and `X-Workspace-Instance` for scoped operations. A managed process can use `web --port 0 --allow-shutdown` to select a free port and enable `POST /api/v1/shutdown` for local clients. By default, the parent process controls shutdown and the endpoint returns `503 shutdown_unavailable`.
+工作区命令使用 `-w ID`。`--data-dir` 优先于 `SM_DATA_DIR`。显式命令行输入和交互式对话走同一应用服务。管道中的 `status` 和 `run` 默认返回 JSON，面向人的终端输出保留摘要。
 
-## Interactive and scripted use
+环境配置可使用 `SM_CONFIG` 或 `SM_LLM_PROVIDER`、`SM_LLM_MODEL`、`SM_LLM_BASE_URL`、`SM_LLM_API_FORMAT`、`SM_LLM_API_KEY`。在命令行新增提供商时通过 `--key-stdin` 传入密钥。避免在命令历史、调试日志和 CI 输出中展开凭据。
 
-The Python compatibility edition registers two console scripts in `pyproject.toml`.
+`SM_CONFIG` 指向只读 YAML 文件，支持 `~/`。程序只读取明确支持的字段。环境配置在进程内生效。启动后可手动切换提供商。模型地址或协议变化时，原密钥不会跟随迁移。
 
-| Command | Implementation and behavior |
-| --- | --- |
-| `supermedicine --help` or `python -m cli --help` | `cli/__main__.py` loads the parser, facade and command modules |
-| `supermedicine status`, `supermedicine diagnose` | Shared services check runtime readiness |
-| `supermedicine tui --dry-run` | `core/tui/app.py` checks the terminal launch path |
-| `supermedicine tui` | `core/tui/opentui_runtime.mjs` starts the TypeScript renderer through Bun |
-| `supermedicine web` | `core/web/server.py` hosts the routes and shared frontend |
-| `supermedicine-gui` or `python -m desktop` | `desktop/__main__.py` manages the desktop session |
+本机模型或反代需要认证时，在相应配置中填写专用的 `api_key_env` 变量名。若完全通过环境变量配置本机路由，请一起提供模型、完整地址和该服务专用的密钥。配置中的空 `api_key_env` 会关闭按提供商名称推导密钥变量的行为。
 
-## Distribution wrappers
-
-The compatibility package uses `cli_entry.py`, `gui_entry.py` and `gui_standalone.py` for its launchers. Keep their arguments and exit codes aligned with the intended entrypoint.
-
-`install.py` delegates to `install_entry.py`. The Windows installer starts from `installer/gui_installer.py`. Both use the component definitions in `install.json`. Preview source removal with `python uninstall_entry.py --dry-run`. For an installed Windows component, use the installer's removal flow.
-
-When changing an option, check the parser, the service call, the failure message and the packaged launcher. See [installation and migration](../guides/INSTALL.md) for the user-facing commands.
+[命令行示例](../examples/README.md) · [HTTP API](../api/README.md)

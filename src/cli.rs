@@ -1,3 +1,10 @@
+mod collections;
+mod external;
+mod figure;
+mod harness;
+mod logs;
+mod studies;
+mod tools;
 use clap::{Parser, Subcommand, ValueEnum};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -8,12 +15,12 @@ use std::{
 use supermedicine::{
     analysis::Analysis,
     app::{App, Error, Result, source_options},
-    artifacts, citation, desktop, figure, install,
-    journal::{self, NoteEdit, Scope},
+    artifacts, citation, desktop, install,
+    journal::{self, NoteEdit, NoteExport, NoteFormat, Scope},
     library::{Library, Metadata},
     online,
     research::{Answer, ProviderEdit},
-    terminal, tools, web,
+    terminal, tools as native, web,
 };
 
 fn help_color() -> clap::ColorChoice {
@@ -33,7 +40,7 @@ fn help_color() -> clap::ColorChoice {
 )]
 struct Cli {
     /// 原生数据库目录
-    #[arg(long, global = true, env = "SM_DATA_DIR")]
+    #[arg(long, global = true, env = "SM_DATA_DIR", hide_env_values = true)]
     data_dir: Option<PathBuf>,
     /// 目标工作区 ID
     #[arg(long, short = 'w', global = true)]
@@ -87,6 +94,9 @@ enum Command {
     /// 导入、编辑、检索和回看原文
     #[command(subcommand)]
     Paper(Papers),
+    /// 保存、复核和导出当前工作区的本地证据集
+    #[command(subcommand, visible_alias = "rag-context")]
+    Collection(collections::Commands),
     /// 只根据当前工作区文献回答问题
     #[command(alias = "ask")]
     Run {
@@ -109,21 +119,32 @@ enum Command {
         #[arg(long)]
         monitor: bool,
     },
+    /// 核验独立任务或离线汇总用户提供的 JSONL 记录
+    #[command(subcommand)]
+    Harness(harness::Commands),
     /// 管理经过复核的笔记
     #[command(subcommand)]
     Experience(Notes),
     /// 管理实验记录与结果档案
     #[command(subcommand)]
     ExperimentRecord(Records),
+    /// 保存记录草稿、关联文献并复核归档
+    #[command(subcommand)]
+    Experiment(studies::Commands),
     /// 管理模型。密钥只从标准输入接收
     #[command(subcommand)]
     Llm(Models),
     /// 查看和切换四角色复核
     #[command(subcommand)]
     MultiAgent(Switch),
-    /// 查看、预检或执行内置的本地工具
+    /// 查找本机工具，查看、预检或执行内置工具
     #[command(subcommand)]
     Tool(Tools),
+    /// 导入和管理用户提供的 Python 与 R 工具
+    #[command(subcommand)]
+    External(external::Commands),
+    /// 查看或调用独立模式、OpenCode 和 Claude Code 的适配器
+    Adapter(supermedicine::adapters::Options),
     /// 预览、复核和管理工作说明与静态模板，不执行脚本
     #[command(subcommand, alias = "self-evolution")]
     SelfEvolve(Artifacts),
@@ -138,10 +159,13 @@ enum Command {
     Figure {
         #[arg(default_value = "figure.workflow")]
         action: String,
+        /// 只读导入一个本地图表、CSV/TSV 数据表或已保存的图表规格
+        #[arg(long)]
+        file: Option<PathBuf>,
     },
     /// 管理应用日志
     #[command(subcommand)]
-    Log(Logs),
+    Log(logs::Commands),
     /// 安装或更新当前原生程序
     Install {
         target: PathBuf,
@@ -164,8 +188,36 @@ enum Agents {
 }
 #[derive(Subcommand)]
 enum Permissions {
+    /// 查看路径策略及其适用范围
     Status,
+    /// 列出明确授权的外部目录
     Roots,
+    /// 设置 sandbox、conservative 或 full，完全访问必须明确确认
+    Mode {
+        mode: String,
+        #[arg(long)]
+        confirm_full: bool,
+        /// 保留非交互调用形式，本命令始终需要显式确认
+        #[arg(long)]
+        no_interactive: bool,
+    },
+    /// 授权本机绝对目录，在保守模式下生效
+    Authorize {
+        path: String,
+        /// 仅生成五分钟内有效的网页确认码
+        #[arg(long)]
+        prepare: bool,
+    },
+    /// 撤销目录授权和未使用的确认码
+    Revoke { path: String },
+    /// 检查策略和路径安全性，不执行请求的操作；相对路径以数据目录为准
+    Check {
+        path: String,
+        #[arg(long, default_value = "read")]
+        operation: String,
+    },
+    /// 依照当前策略核对普通文件的字节数，不读取内容
+    Inspect { path: String },
 }
 #[derive(Subcommand)]
 enum Settings {
@@ -194,9 +246,11 @@ enum Artifacts {
 }
 #[derive(Subcommand)]
 enum Tools {
-    Scan,
+    /// 默认列出 Rust 工具。指定目录后只读发现 Python 与 R 工具
+    Scan(tools::Scan),
     Init,
-    List,
+    /// 默认列出已启用的 Rust 工具。可按语言查看已导入的脚本
+    List(tools::List),
     Add {
         #[arg(required = true)]
         selections: Vec<String>,
@@ -227,9 +281,17 @@ enum Workspaces {
         #[arg(long)]
         confirm: String,
     },
-    /// 从指定旧项目只读导入文献，拒绝覆盖已有工作区
+    /// 从旧项目导入文献、私有笔记和对话摘要，保留原目录
     Migrate {
         project: PathBuf,
+    },
+    /// 单独导入旧版通用笔记，所有工作区均可查看
+    MigrateGeneral {
+        #[arg(value_name = "confirmed.jsonl")]
+        file: PathBuf,
+        /// 确认这些笔记可由所有工作区查看
+        #[arg(long, required = true)]
+        confirm: bool,
     },
 }
 #[derive(Subcommand)]
@@ -258,6 +320,9 @@ enum Papers {
         query: String,
         #[arg(long, default_value_t = 10)]
         limit: usize,
+        /// 同时返回本次检索的词项覆盖与段落命中统计
+        #[arg(long)]
+        diagnostics: bool,
     },
     Page {
         id: String,
@@ -326,10 +391,25 @@ enum Records {
 }
 #[derive(Subcommand)]
 enum Notes {
-    #[command(alias = "export")]
     List {
         #[arg(long)]
         include_general: bool,
+    },
+    /// 导出已保存的笔记。默认输出当前工作区的 JSON
+    Export {
+        #[arg(long, value_enum, default_value = "json")]
+        format: NoteFormat,
+        /// 仅导出此篇笔记
+        #[arg(long)]
+        id: Option<String>,
+        /// 仅当单篇笔记的修订号未变化时才导出
+        #[arg(long, requires = "id")]
+        revision: Option<u64>,
+        #[arg(long)]
+        include_general: bool,
+        /// 保存到新文件，不覆盖已有文件
+        #[arg(long, visible_alias = "file", short)]
+        output: Option<PathBuf>,
     },
     #[command(alias = "view")]
     Show {
@@ -390,22 +470,6 @@ enum Models {
         confirm: String,
     },
 }
-#[derive(Subcommand)]
-enum Logs {
-    List,
-    Location,
-    /// 读取最近记录并持续显示新增日志。按 Ctrl+C 退出。
-    Follow,
-    #[command(alias = "show")]
-    View,
-    Write {
-        message: String,
-    },
-    Limit {
-        bytes: Option<i64>,
-    },
-}
-
 fn input(max: usize) -> Result<String> {
     let mut raw = String::new();
     io::stdin()
@@ -425,6 +489,20 @@ fn print_data(data: impl Serialize) -> Result<()> {
     let mut out = io::stdout().lock();
     serde_json::to_writer_pretty(&mut out, &data).map_err(|_| Error::Internal)?;
     writeln!(out).map_err(|_| Error::Internal)
+}
+fn save_export(file: &std::path::Path, data: &[u8]) -> Result<()> {
+    let parent = file
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)
+        .map_err(|_| Error::Invalid("无法创建导出文件，请检查目录和写入权限。"))?;
+    tmp.write_all(data)
+        .and_then(|()| tmp.as_file().sync_all())
+        .map_err(|_| Error::Internal)?;
+    tmp.persist_noclobber(file)
+        .map_err(|_| Error::Invalid("导出失败，请选择一个未使用的文件名。"))?;
+    Ok(())
 }
 
 fn status_summary(status: &Value, terminal: bool, verbose: bool) -> Option<String> {
@@ -510,14 +588,6 @@ fn select(library: &Library, ws: Option<&str>) -> Result<(Library, String)> {
 fn required(ws: Option<&str>) -> Result<&str> {
     ws.ok_or(Error::Invalid("请用 --workspace 指定工作区。"))
 }
-fn root(path: Option<PathBuf>) -> Result<PathBuf> {
-    path.or_else(|| {
-        directories::ProjectDirs::from("org", "SuperMedicine", "SuperMedicine")
-            .map(|p| p.data_local_dir().join("native"))
-    })
-    .filter(|p| !p.as_os_str().is_empty())
-    .ok_or(Error::Invalid("请设置 --data-dir。"))
-}
 
 fn argument_error(kind: clap::error::ErrorKind) -> String {
     use clap::error::ErrorKind;
@@ -556,6 +626,14 @@ pub fn run() -> Result<()> {
                 .map_err(|_| Error::Internal);
         }
         Command::Test => return print_data(supermedicine::app::self_test()?),
+        Command::Harness(cmd) if cmd.offline() => {
+            return harness::summarize(cmd, cli.workspace.as_deref());
+        }
+        Command::Adapter(options) => return print_data(supermedicine::adapters::run(options)),
+        Command::External(external::Commands::Inspect { folder }) => {
+            return print_data(supermedicine::external::inspect(&folder)?);
+        }
+        Command::Tool(Tools::Scan(options)) => return print_data(options.scan()?),
         Command::ExperimentRecord(Records::Templates) => {
             return print_data(supermedicine::records::catalog());
         }
@@ -572,15 +650,15 @@ pub fn run() -> Result<()> {
             dry_run,
         } => return print_data(install::uninstall(&target, confirm, dry_run)?),
         Command::Analyze => return print_data(parse::<Analysis>()?.run()?),
-        Command::Figure { action } => {
-            return print_outcome(figure::execute(&action, parse::<Value>()?)?);
+        Command::Figure { action, file } => {
+            return print_outcome(figure::run(&action, file.as_deref())?);
         }
         Command::Standard { action } => {
             return print_outcome(citation::execute(&action, parse::<Value>()?)?);
         }
         other => other,
     };
-    let data_root = root(cli.data_dir)?;
+    let data_root = App::data_directory(cli.data_dir)?;
     let app = App::open(&data_root)?;
     let rt = tokio::runtime::Runtime::new().map_err(|_| Error::Internal)?;
     let ws = cli.workspace.as_deref();
@@ -602,10 +680,8 @@ pub fn run() -> Result<()> {
         }
         Command::Settings(Settings::Show) => print_data(app.settings()?),
         Command::Settings(Settings::LogLimit { bytes }) => log_limit(library, bytes),
-        Command::Sandbox => {
-            print_data(json!({"permission":supermedicine::app::permission_status(),
-            "templates":"确认模板后会更新本地记录，不会执行代码。"}))
-        }
+        Command::Sandbox => print_data(json!({"permission":app.settings()?["permission"],
+            "templates":"确认模板后会更新本地记录，不会执行代码。"})),
         Command::Desktop => {
             let outcome = desktop::run(app, &rt);
             rt.shutdown_timeout(std::time::Duration::from_secs(3));
@@ -642,8 +718,13 @@ pub fn run() -> Result<()> {
             Workspaces::Migrate { project } => {
                 print_data(library.import_legacy(&project, required(ws)?)?)
             }
+            Workspaces::MigrateGeneral { file, confirm } => {
+                let imported = library.import_legacy_general(&file, confirm)?;
+                print_data(json!({"imported":imported,"scope":"general"}))
+            }
         },
         Command::Paper(cmd) => rt.block_on(papers(&app, ws, cmd)),
+        Command::Collection(cmd) => collections::execute(library, ws, cmd),
         Command::Run {
             task,
             json,
@@ -666,6 +747,7 @@ pub fn run() -> Result<()> {
                     .map_err(|_| Error::Internal)
             }
         }
+        Command::Harness(cmd) => harness::checkpoint(cmd, &app, ws),
         Command::History { runs, monitor } => {
             let w = library.workspace(required(ws)?)?;
             if monitor {
@@ -689,10 +771,17 @@ pub fn run() -> Result<()> {
             print_data(json!({"enabled":library.multi_agent()?}))
         }
         Command::Llm(cmd) => models(&app, cmd),
-        Command::Permission(Permissions::Roots) => print_data(json!([])),
-        Command::Permission(Permissions::Status) => {
-            print_data(supermedicine::app::permission_status())
-        }
+        Command::Permission(cmd) => print_data(match cmd {
+            Permissions::Roots => app.permission_status()?["authorized_external_roots"].take(),
+            Permissions::Status => app.permission_status()?,
+            Permissions::Mode {
+                mode, confirm_full, ..
+            } => app.permission_mode(&mode, confirm_full)?,
+            Permissions::Authorize { path, prepare } => app.permission_authorize(&path, prepare)?,
+            Permissions::Revoke { path } => app.permission_revoke(&path)?,
+            Permissions::Check { path, operation } => app.permission_check(&path, &operation)?,
+            Permissions::Inspect { path } => app.permission_inspect(&path)?,
+        }),
         Command::SelfEvolve(cmd) => {
             let scoped;
             let library = if let Some(id) = ws {
@@ -717,15 +806,15 @@ pub fn run() -> Result<()> {
             };
             print_data(record)
         }
-        Command::Tool(Tools::Scan) => print_data(tools::scan(None)?),
+        Command::External(command) => rt.block_on(external::execute(&app, required(ws)?, command)),
         Command::Tool(cmd) => {
             let (lib, ws) = select(library, ws)?;
             let result = match cmd {
-                Tools::Init => tools::initialize(&lib, &ws)?,
-                Tools::List => tools::list(&lib, &ws, None)?,
-                Tools::Add { selections } => tools::enable(&lib, &ws, &selections)?,
-                Tools::Show { id } => tools::show(&lib, &ws, "rust", &id)?,
-                Tools::Prepare { id } | Tools::Run { id, dry_run: true } => tools::prepare(
+                Tools::Init => native::initialize(&lib, &ws)?,
+                Tools::List(options) => options.list(&lib, &ws)?,
+                Tools::Add { selections } => native::enable(&lib, &ws, &selections)?,
+                Tools::Show { id } => native::show(&lib, &ws, "rust", &id)?,
+                Tools::Prepare { id } | Tools::Run { id, dry_run: true } => native::prepare(
                     &lib,
                     &ws,
                     "rust",
@@ -733,11 +822,15 @@ pub fn run() -> Result<()> {
                     json!({"dry_run":true,"parameters":parse::<Value>()?}),
                 )?,
                 Tools::Run { id, dry_run: false } => {
-                    tools::run(&lib, &ws, "rust", &id, parse::<Value>()?)?
+                    native::run(&lib, &ws, "rust", &id, parse::<Value>()?)?
                 }
-                Tools::Scan => unreachable!(),
+                Tools::Scan(_) => unreachable!(),
             };
             print_outcome(result)
+        }
+        Command::Experiment(command) => {
+            let (lib, ws) = select(library, ws)?;
+            studies::execute(&lib, &ws, command)
         }
         Command::ExperimentRecord(cmd) => {
             let (lib, ws) = select(library, ws)?;
@@ -766,6 +859,39 @@ pub fn run() -> Result<()> {
             let (lib, ws) = select(library, ws)?;
             match cmd {
                 Notes::List { include_general } => print_data(lib.notes(&ws, include_general)?),
+                Notes::Export {
+                    format,
+                    id,
+                    revision,
+                    include_general,
+                    output,
+                } => {
+                    let notes = NoteExport {
+                        format,
+                        id,
+                        revision,
+                        include_general,
+                    }
+                    .select(&lib, &ws)?;
+                    let bytes = match format {
+                        NoteFormat::Json => {
+                            let mut bytes =
+                                serde_json::to_vec_pretty(&notes).map_err(|_| Error::Internal)?;
+                            bytes.push(b'\n');
+                            bytes
+                        }
+                        NoteFormat::Markdown => NoteExport::markdown(&notes).into_bytes(),
+                    };
+                    if let Some(file) = output {
+                        save_export(&file, &bytes)?;
+                        done()
+                    } else {
+                        io::stdout()
+                            .lock()
+                            .write_all(&bytes)
+                            .map_err(|_| Error::Internal)
+                    }
+                }
                 Notes::Show { id } => print_data(lib.note(&ws, &id)?),
                 Notes::Add => print_data(lib.save_note(&ws, None, parse::<NoteEdit>()?)?),
                 Notes::Edit { id } => {
@@ -793,26 +919,11 @@ pub fn run() -> Result<()> {
                 Notes::Suggest { summary } => print_data(journal::suggest(&summary)?),
             }
         }
-        Command::Log(cmd) => match cmd {
-            Logs::List => print_data(if library.logs()?.is_empty() {
-                vec![]
-            } else {
-                vec!["research.log"]
-            }),
-            Logs::Location => {
-                print_data(json!({"database":data_root.join("library.sqlite3"),"table":"journal"}))
-            }
-            Logs::Follow => rt.block_on(follow(library)),
-            Logs::View => print_data(library.logs()?),
-            Logs::Write { message } => {
-                library.write_log(&message)?;
-                done()
-            }
-            Logs::Limit { bytes } => log_limit(library, bytes),
-        },
+        Command::Log(cmd) => logs::run(cmd, library, &rt),
         Command::Install { .. }
         | Command::License { .. }
         | Command::Test
+        | Command::Adapter(_)
         | Command::Uninstall { .. }
         | Command::Analyze
         | Command::Standard { .. }
@@ -825,26 +936,6 @@ fn log_limit(library: &Library, bytes: Option<i64>) -> Result<()> {
         library.set_log_limit(n)?;
     }
     print_data(library.log_limit()?)
-}
-async fn follow(library: &Library) -> Result<()> {
-    let mut cursor = None;
-    let mut signal = std::pin::pin!(tokio::signal::ctrl_c());
-    loop {
-        let lines = library.log_entries(cursor)?;
-        {
-            let mut out = io::stdout().lock();
-            for (id, line) in lines {
-                writeln!(out, "{line}").map_err(|_| Error::Internal)?;
-                cursor = Some(id);
-            }
-            out.flush().map_err(|_| Error::Internal)?;
-        }
-        if let Ok(result) =
-            tokio::time::timeout(std::time::Duration::from_millis(450), signal.as_mut()).await
-        {
-            return result.map_err(|_| Error::Invalid("无法监听中断信号。"));
-        }
-    }
 }
 fn models(app: &App, cmd: Models) -> Result<()> {
     let models = &app.research;
@@ -925,19 +1016,21 @@ async fn papers(app: &App, ws: Option<&str>, cmd: Papers) -> Result<()> {
         Papers::Page { id, page } => print_data(lib.page(&ws, &id, page)?),
         Papers::Export { id, file } => {
             let data = lib.original(&ws, &id)?;
-            let parent = file
-                .parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .unwrap_or_else(|| std::path::Path::new("."));
-            let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(|_| Error::Internal)?;
-            tmp.write_all(&data)
-                .and_then(|()| tmp.as_file().sync_all())
-                .map_err(|_| Error::Internal)?;
-            tmp.persist_noclobber(&file)
-                .map_err(|_| Error::Invalid("导出失败，请选择一个未使用的文件名。"))?;
+            save_export(&file, &data)?;
             done()
         }
-        Papers::Search { query, limit } => print_data(lib.search(&ws, &query, limit)?),
+        Papers::Search {
+            query,
+            limit,
+            diagnostics,
+        } => {
+            let report = lib.search_report(&ws, &query, limit)?;
+            if diagnostics {
+                print_data(report)
+            } else {
+                print_data(report.hits)
+            }
+        }
         Papers::ImportOnline {
             source,
             external_id,
@@ -961,6 +1054,40 @@ async fn papers(app: &App, ws: Option<&str>, cmd: Papers) -> Result<()> {
         Papers::Online { .. } => unreachable!(),
     }
 }
+#[test]
+fn note_exports_require_a_valid_selection_and_never_overwrite_files() {
+    assert!(Cli::try_parse_from(["sm", "experience", "export", "--revision", "3"]).is_err());
+    assert!(matches!(
+        Cli::try_parse_from([
+            "sm",
+            "experience",
+            "export",
+            "--format",
+            "md",
+            "--id",
+            "one",
+            "--revision",
+            "3",
+            "-o",
+            "笔记.md"
+        ])
+        .unwrap()
+        .command,
+        Some(Command::Experience(Notes::Export {
+            format: NoteFormat::Markdown,
+            revision: Some(3),
+            include_general: false,
+            ..
+        }))
+    ));
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("笔记.md");
+    save_export(&file, "已保存".as_bytes()).unwrap();
+    assert!(save_export(&file, b"replacement").is_err());
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "已保存");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
 #[test]
 fn terminal_answers_preserve_citation_numbers_without_printing_excerpts() {
     use supermedicine::research::Evidence;
