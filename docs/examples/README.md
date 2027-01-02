@@ -244,7 +244,7 @@ $body | supermedicine -w demo external run python python-data-analysis --approva
 | F3、`/chats 关键词` | 在列表和正文之间切换，按名称、草稿或近期问答搜索 |
 | Alt+←、Alt+→、`/switch 2` | 按编号切换对话 |
 | `/rename 日期复核`、`/pin` | 改名或切换置顶 |
-| `/history`、`/find 关键词`、Ctrl+R | 查看或搜索最近八轮。输入框为空时，Ctrl+R 调回最近的匹配问题 |
+| `/history`、`/find 关键词`、Ctrl+R | 查看或搜索最近八轮。输入框为空时，Ctrl+R 调回最近的匹配问题。要执行斜杠命令，先清空调回的内容再手动输入 |
 | `/save 标题` | 保存最近八轮到工作区。核对轮次范围后手动输入 `YES` |
 | `/archives 关键词`、`/archive 2` | 搜索存档，按列表编号打开。省略关键词可查看全部 |
 | 存档详情中按 Ctrl+R | 输入问答编号，按 F4（Windows）或 Enter（Linux、macOS）将问题复制到新对话。原草稿保留，编辑后再发送 |

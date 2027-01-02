@@ -5,6 +5,7 @@ pub mod chat_archives;
 mod collections;
 mod import;
 mod legacy;
+pub(crate) mod note_sources;
 mod reading;
 mod retrieval;
 mod storage;
@@ -22,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
 
-pub use bookmarks::{Bookmark, BookmarkInput, Bookmarks};
+pub use bookmarks::{Bookmark, BookmarkInput, Bookmarks, ReaderExcerpt};
 pub use collections::CollectionInput;
 pub use import::MAX_FILE_BYTES;
 pub(crate) use import::MAX_PAGES;

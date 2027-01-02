@@ -1,4 +1,4 @@
-use super::{Mapping, Method, Table, View, add, all, attr, data::LIMIT};
+use super::{Method, Table, View, add, all, attr, data::LIMIT};
 use serde_json::{Value, json};
 use std::rc::Rc;
 use wasm_bindgen::{JsCast, closure::Closure};
@@ -16,6 +16,7 @@ impl View {
         self.text("mapping", "");
         self.values().set_value(text);
         self.update();
+        crate::lifecycle::schedule();
     }
     pub(super) fn import(self: &Rc<Self>) {
         let input = self.input("source");
@@ -25,15 +26,23 @@ impl View {
         input.set_value("");
         let id = self.import_id.get() + 1;
         self.import_id.set(id);
+        self.importing.set(false);
+        crate::lifecycle::schedule();
         let token = self.revision.get();
         if file.size() > LIMIT as f64 {
             self.error("文件超过 1.5 MB，请精简数据后再导入。", true);
             return;
         }
+        self.importing.set(true);
         let view = Rc::clone(self);
         spawn_local(async move {
             let bytes = JsFuture::from(file.array_buffer()).await;
-            if view.import_id.get() != id || view.revision.get() != token {
+            if view.import_id.get() != id {
+                return;
+            }
+            view.importing.set(false);
+            crate::lifecycle::schedule();
+            if view.revision.get() != token {
                 return;
             }
             let Some(text) = bytes
@@ -53,7 +62,11 @@ impl View {
                 view.error(&error, true);
                 return;
             }
-            if view.confirm("用所选文件替换当前数据和计算结果？") {
+            if !view.values().value().trim().is_empty()
+                && view.root.get_bounding_client_rect().width() == 0.
+            {
+                view.error("已保留原数据。请重新选择文件并确认替换。", false);
+            } else if view.confirm("用所选文件替换当前数据和计算结果？") {
                 view.replace(text.trim_start_matches('\u{feff}'), &name, sep);
             }
         });
@@ -69,9 +82,11 @@ impl View {
         self.el("preview").set_hidden(true);
         self.el("mapping").set_hidden(true);
         let view = Rc::clone(self);
-        let token = self.revision.get();
+        // Editing labels invalidates a result, but must not cancel a pending table read.
+        let token = self.preview_id.get() + 1;
+        self.preview_id.set(token);
         let done = Closure::once_into_js(move || {
-            if view.revision.get() == token
+            if view.preview_id.get() == token
                 && let Err(error) = view.refresh()
             {
                 view.error(&error, false);
@@ -83,6 +98,7 @@ impl View {
         }
     }
     pub(super) fn refresh(&self) -> Result<(), String> {
+        self.preview_id.set(self.preview_id.get() + 1);
         self.table.take();
         for id in ["header-help", "preview", "mapping"] {
             self.el(id).set_hidden(true);
@@ -91,6 +107,9 @@ impl View {
         if text.is_empty() {
             self.mapping.take();
             self.text("mapping", "");
+            self.text("sample-preview", "");
+            self.text("dimensions", "");
+            self.text("preview-note", "");
             return Ok(());
         }
         let header = self.input("header").checked();
@@ -120,26 +139,30 @@ impl View {
         if by_col && table.width > 256 {
             return Err("按列选择最多支持 256 列，请精简表格。".into());
         }
-        let key = by_col.then(|| Mapping {
-            action: method.action,
-            width: table.width,
-            names: table.names.clone(),
-        });
-        // Editing data cells preserves the user's choices. Renaming columns or
-        // loading a different file always starts a new mapping.
-        if *self.mapping.borrow() != key {
-            self.text("mapping", "");
-            if by_col {
-                self.build_mapping(method, &table);
-            }
-            self.mapping.replace(key);
+        // Preserve each method's choices only while the columns still match.
+        let mut mapping = self.mapping.borrow_mut();
+        if mapping.width != table.width || mapping.names != table.names {
+            mapping.width = table.width;
+            mapping.names.clone_from(&table.names);
+            mapping.selections.clear();
+            mapping.action = None;
         }
+        if by_col && mapping.action != Some(method.action) {
+            self.text("mapping", "");
+            self.build_mapping(
+                method,
+                &table,
+                mapping.selections.get(method.action).map(Vec::as_slice),
+            );
+            mapping.action = Some(method.action);
+        }
+        drop(mapping);
         self.el("mapping").set_hidden(!by_col);
         self.preview(&table);
         self.table.replace(Some(table));
         Ok(())
     }
-    fn build_mapping(&self, method: Method, table: &Table) {
+    fn build_mapping(&self, method: Method, table: &Table, saved: Option<&[usize]>) {
         let panel = self.el("mapping");
         let fields = add(&panel, "div", "");
         fields.set_class_name("roles");
@@ -154,7 +177,10 @@ impl View {
                     &i.to_string(),
                 );
             }
-            if let Some(i) = method.suggest(table, n) {
+            if let Some(i) = saved
+                .and_then(|s| s.get(n).copied())
+                .or_else(|| method.suggest(table, n))
+            {
                 select.set_value(&i.to_string());
             }
         }
@@ -169,7 +195,10 @@ impl View {
                 let check = add(&label, "input", "").unchecked_into::<HtmlInputElement>();
                 check.set_type("checkbox");
                 check.set_value(&i.to_string());
-                check.set_checked(table.names.is_none() && i >= method.roles.len());
+                check.set_checked(saved.map_or_else(
+                    || table.names.is_none() && i >= method.roles.len(),
+                    |selected| selected[method.roles.len()..].contains(&i),
+                ));
                 add(&label, "span", &table.name(i));
             }
             self.reserve_columns();
@@ -189,7 +218,7 @@ impl View {
             }
         }
     }
-    fn selected(&self) -> Option<Vec<usize>> {
+    pub(super) fn selected(&self) -> Option<Vec<usize>> {
         let panel = self.el("mapping");
         if panel.hidden() {
             return None;

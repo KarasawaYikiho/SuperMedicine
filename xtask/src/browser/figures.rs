@@ -16,12 +16,175 @@ const RUN: &str = "stats:#inspect-run";
 const RESULT: &str = "stats:#inspect-result";
 const SAVE: &str = "stats:#inspect-export";
 
+fn close(page: &mut Page) -> Result<()> {
+    page.key("Escape", 0)?;
+    page.until("#statistics-dialog", "e && !e.open")
+}
+
+fn drafts(page: &mut Page) -> Result<()> {
+    page.fill("#global-ws-select", "")?;
+    page.click("#open-statistics")?;
+    page.click("stats:#inspect-figure > summary")?;
+    page.until(
+        "body",
+        "window.dispatchEvent(new Event('beforeunload',{cancelable:true}))",
+    )?;
+    page.fill("stats:#inspect-width", "5")?;
+    close(page)?;
+    page.fill("#global-ws-select", "demo")?;
+    // Only the detached, unassigned draft is dirty.
+    page.reject_reload()?;
+    page.click("#open-statistics")?;
+    page.value("stats:#inspect-width", "")?;
+    page.value("stats:#values", "")?;
+    close(page)?;
+    page.fill("#global-ws-select", "")?;
+    page.click("#open-statistics")?;
+    page.value("stats:#inspect-width", "5")?;
+    page.fill("stats:#inspect-width", "")?;
+    page.until(
+        "body",
+        "window.dispatchEvent(new Event('beforeunload',{cancelable:true}))",
+    )?;
+    page.fill("stats:#inspect-dpi", "600")?;
+    page.reject_reload()?;
+    page.value("stats:#inspect-dpi", "600")?;
+    page.fill("stats:#method", "line")?;
+    // Force both input events into one task, independent of the CDP round-trip time.
+    page.until(
+        "stats:#values",
+        r#"(()=>{
+        const title = e.getRootNode().querySelector('#title');
+        e.value = '0,1,2\n2,4,6';
+        e.dispatchEvent(new Event('input',{bubbles:true}));
+        title.value = 'Unassigned';
+        title.dispatchEvent(new Event('input',{bubbles:true}));
+        return true;
+    })()"#,
+    )?;
+    page.until("stats:#preview", "e && !e.hidden")?;
+    page.until("stats:#mapping", "e && !e.hidden")?;
+    page.click("stats:#mapping input[value='2']")?;
+    page.fill("stats:#method", "stats.ttest")?;
+    page.fill("stats:#layout", "columns")?;
+    page.fill("stats:#mapping select", "2")?;
+    page.fill("stats:#method", "line")?;
+    page.until("stats:#mapping input[value='2']", "e && !e.checked")?;
+    page.fill("stats:#method", "stats.ttest")?;
+    page.value("stats:#layout", "columns")?;
+    page.value("stats:#mapping select", "2")?;
+    close(page)?;
+    page.fill("#global-ws-select", "demo")?;
+    page.click("#open-statistics")?;
+    page.value("stats:#title", "")?;
+    page.value("stats:#method", "stats.descriptive")?;
+    close(page)?;
+    println!(
+        "[INFO]BROWSER_SCENARIO_PASSED: unassigned statistics, reload, preview and method selections"
+    );
+    Ok(())
+}
+
+fn late_figure(page: &mut Page) -> Result<()> {
+    let before = page.figure_requests;
+    let status = page.retain_node("stats:#result-status")?;
+    page.hold_figure_response()?;
+    page.text("stats:#result-status", "正在计算")?;
+    close(page)?;
+    super::scenario::create(page, "figure-b", "绘图乙")?;
+    page.click("#open-statistics")?;
+    page.value("stats:#values", "")?;
+    page.value("stats:#title", "")?;
+    page.fill("stats:#values", "10,20,30")?;
+    page.release_intercept()?;
+    page.await_retained_text(status, "计算完成")?;
+    if page.figure_requests != before + 1 {
+        return Err("Chart submission must issue exactly one figure request".into());
+    }
+    page.value("stats:#values", "10,20,30")?;
+    page.until("stats:#download", "e.disabled")?;
+    page.until("stats:#output", "!e.querySelector('img')")?;
+    close(page)?;
+    page.fill("#global-ws-select", "demo")?;
+    page.click("#open-statistics")?;
+    page.value("stats:#title", "Trial")?;
+    page.text("stats:#source-name", "trial.csv")?;
+    page.text("stats:#result-status", "计算完成")
+}
+
+fn late_inspection(page: &mut Page) -> Result<()> {
+    let before = page.figure_requests;
+    let status = page.retain_node(RESULT)?;
+    page.inspect_then_switch("figure-b")?;
+    page.value("#global-ws-select", "figure-b")?;
+    page.click("#open-statistics")?;
+    page.await_retained_text(status, "工作区已切换")?;
+    if page.figure_requests != before {
+        return Err("A detached file was submitted in a different workspace".into());
+    }
+    page.until(INPUT, "e.files.length===0")?;
+    page.until(RESULT, "!e.textContent")?;
+    close(page)?;
+    page.fill("#global-ws-select", "demo")?;
+    page.click("#open-statistics")?;
+    page.text(RESULT, "工作区已切换")?;
+    page.until(RUN, "!e.disabled")?;
+    page.click(RUN)?;
+    page.text(RESULT, "文件检查 · 未通过")?;
+    if page.figure_requests != before + 1 {
+        return Err("Explicit retry must issue exactly one file inspection".into());
+    }
+    Ok(())
+}
+
+fn precision(page: &mut Page, downloads: &Path) -> Result<()> {
+    let measurement = "90.33333333333333";
+    page.fill("stats:#values", measurement)?;
+    page.click("stats:#sample button.primary")?;
+    page.text("stats:#result-status", "计算完成")?;
+    for format in ["json", "csv"] {
+        page.fill("stats:#export-format", format)?;
+        page.click("stats:#download")?;
+        let name = format!("stats.descriptive.{format}");
+        let report = String::from_utf8(download(downloads, &name)?)?;
+        // Check the wire spelling directly. Decoding through a second JSON
+        // parser can hide the same round-trip error in the assertions.
+        if report.matches(measurement).count() != 4 {
+            return Err(format!("{name}: mean, median, minimum or maximum changed").into());
+        }
+    }
+    Ok(())
+}
+
 fn plot(page: &mut Page, dir: &Path, downloads: &Path) -> Result<()> {
     let csv = dir.join("trial.csv");
-    let raw =
-        "\u{feff}x,\"Group, A\",excluded\r\n0,2,skip-row-a\r\n1,6,skip-row-b\r\n3,9,skip-row-c\r\n";
+    // The last two x values are adjacent binary64 numbers. They must remain
+    // distinct for the saved line specification to pass the real redraw.
+    let raw = concat!(
+        "\u{feff}x,\"Group, A\",excluded\r\n0,2,skip-row-a\r\n",
+        "90.33333333333331,6,skip-row-b\r\n90.33333333333333,9,skip-row-c\r\n"
+    );
     fs::write(&csv, raw)?;
     page.fill("stats:#values", "")?;
+    page.click("stats:#clear")?;
+    page.until("stats:#sample-preview", "e && !e.childNodes.length")?;
+    for field in [
+        "dimensions",
+        "preview-note",
+        "source-name",
+        "error",
+        "result-status",
+        "mapping",
+    ] {
+        page.until(&format!("stats:#{field}"), "e && !e.textContent")?;
+    }
+    page.until(
+        "stats:#output",
+        "e?.querySelector('.placeholder') && !e.querySelector('table,img,svg')",
+    )?;
+    page.until("stats:#download", "e.disabled")?;
+    page.until("stats:#export-format", "e.disabled")?;
+    page.until("stats:#save-spec", "e.hidden")?;
     page.fill("stats:#method", "line")?;
     page.upload("stats:#source", &csv)?;
     page.text("stats:#source-name", "trial.csv")?;
@@ -50,8 +213,11 @@ fn plot(page: &mut Page, dir: &Path, downloads: &Path) -> Result<()> {
     ] {
         page.fill(selector, value)?;
     }
-    page.click("stats:#sample button.primary")?;
-    page.text("stats:#result-status", "计算完成")?;
+    page.fill("stats:#method", "scatter")?;
+    page.fill("stats:#method", "line")?;
+    page.until("stats:#mapping input[value='1']", "e.checked")?;
+    page.until("stats:#mapping input[value='2']", "!e.checked")?;
+    late_figure(page)?;
     page.until(
         "stats:#output img.preview",
         "e?.complete && e.naturalWidth>0 && e.alt==='Trial <A> & B'",
@@ -62,11 +228,15 @@ fn plot(page: &mut Page, dir: &Path, downloads: &Path) -> Result<()> {
     }
     page.click("stats:#save-spec")?;
     let bytes = download(downloads, "figure-spec.json")?;
+    let saved = std::str::from_utf8(&bytes)?;
     let spec: Value = serde_json::from_slice(&bytes)?;
     if spec["kind"] != "line"
         || spec["panel_label"] != "(A)"
         || spec["description"] != "Trial <A> & B"
-        || spec["x"] != json!([0.0, 1.0, 3.0])
+        || spec["x"].as_array().map(Vec::len) != Some(3)
+        || spec["x"][0] != 0.0
+        || !saved.contains("90.33333333333331")
+        || !saved.contains("90.33333333333333")
         || spec["series"] != json!([{"name":"Group, A","values":[2.0,6.0,9.0]}])
         || spec.to_string().contains("skip-row")
         || fs::read(&csv)? != raw.as_bytes()
@@ -249,16 +419,39 @@ fn cli(app: &Path, dir: &Path, pixel: &Path) -> Result<()> {
 
 pub(super) fn check(page: &mut Page, app: &Path, dir: &Path, downloads: &Path) -> Result<()> {
     cli(app, dir, &downloads.join("pixel.png"))?;
+    drafts(page)?;
     page.click("[data-tab=chat]")?;
     page.fill("#chat-input", "Figure review draft")?;
     page.click("#open-statistics")?;
+    precision(page, downloads)?;
     plot(page, dir, downloads)?;
     relabel(page, app, dir, downloads)?;
     inspect(page, dir, downloads)?;
     page.key("Escape", 0)?;
     page.until("#statistics-dialog", "e && !e.open")?;
     page.value("#chat-input", "Figure review draft")?;
+    page.click("[data-tab=chat]")?;
     page.fill("#chat-input", "")?;
+    page.fill("#global-ws-select", "figure-b")?;
+    page.click("#open-statistics")?;
+    page.value("stats:#values", "10,20,30")?;
+    page.until(INPUT, "e.files.length===0")?;
+    close(page)?;
+    page.fill("#global-ws-select", "demo")?;
+    page.click("#open-statistics")?;
+    page.until(INPUT, "e.files.length===1 && e.files[0].name==='pixel.png'")?;
+    page.text(RESULT, "文件检查 · 未通过")?;
+    late_inspection(page)?;
+    close(page)?;
+    super::scenario::open_workspace_list(page)?;
+    let old = "[data-action=delete-project][data-id=figure-b]";
+    page.click(old)?;
+    page.click(".app-dialog .btn-danger")?;
+    page.count(old, 0)?;
+    super::scenario::create(page, "figure-b", "同名新绘图")?;
+    page.click("#open-statistics")?;
+    page.value("stats:#values", "")?;
+    close(page)?;
     println!(
         "[INFO]BROWSER_SCENARIO_PASSED: chart import, reversible specification, relabel, SVG and PNG checks, CLI and UI bounds"
     );

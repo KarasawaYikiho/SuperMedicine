@@ -80,6 +80,103 @@ fn recall_uses_the_current_history_filter_and_never_a_hidden_question() {
 }
 
 #[test]
+fn editing_a_recalled_question_cannot_execute_a_command_after_switching() {
+    let (_root, app, rt, mut s) = setup();
+    let first = s.ws.clone().unwrap();
+    let other = app.library.create_workspace("two", None).unwrap();
+    seed(&mut s, "问/theme light", "needle");
+    seed(&mut s, "新问题", "other");
+    command(&mut s, &app, &rt, "/find NEEDLE");
+    key(&mut s, &app, &rt, Key::Char('r'), Mod::CONTROL);
+    assert_eq!(s.text(), "问/theme light");
+    key(&mut s, &app, &rt, Key::Home, Mod::NONE);
+    key(&mut s, &app, &rt, Key::Delete, Mod::NONE);
+    key(&mut s, &app, &rt, Key::Char('n'), Mod::CONTROL);
+    command(&mut s, &app, &rt, "/history");
+    key(&mut s, &app, &rt, Key::Left, Mod::ALT);
+    s.switch_workspace(other);
+    s.focus(Focus::Editor);
+    command(&mut s, &app, &rt, "/history");
+    s.switch_workspace(first);
+    s.focus(Focus::Editor);
+    assert_eq!(s.text(), "/theme light");
+    let previous = s.theme.label();
+    #[cfg(windows)]
+    let send = crate::terminal::windows_input::Input::default()
+        .normalize(Event::Key(KeyEvent::new(Key::F(4), Mod::NONE)), &mut s)
+        .unwrap();
+    #[cfg(not(windows))]
+    let send = Event::Key(KeyEvent::new(Key::Enter, Mod::NONE));
+    let result = s.event(send, &app, &rt);
+    assert_eq!(s.theme.label(), previous);
+    assert!(result.unwrap_err().to_string().contains("未执行命令"));
+    assert_eq!(s.text(), "/theme light");
+    assert!(s.task.is_none() && s.pending.is_none() && s.removal.is_none());
+    while !s.text().is_empty() {
+        s.edit(Key::Backspace);
+    }
+    command(&mut s, &app, &rt, "/theme light");
+    assert_eq!(s.theme.label(), "浅色");
+}
+
+#[test]
+fn dashboard_retires_a_deleted_active_workspace_before_it_can_be_parked() {
+    let (_root, app, rt, mut s) = setup();
+    let old = s.ws.clone().unwrap();
+    seed(&mut s, "private question", "private answer");
+    s.insert("first draft");
+    key(&mut s, &app, &rt, Key::Char('n'), Mod::CONTROL);
+    s.insert("second draft");
+    app.library.delete_workspace("one", "one").unwrap();
+    let replacement = app.library.create_workspace("one", None).unwrap();
+    s.select(0, &app);
+    assert!(s.ws.is_none() && s.drafts[4].is_empty());
+    assert!(s.body.contains("工作区已变更"));
+    s.switch_workspace(replacement);
+    s.select(4, &app);
+    s.focus(Focus::Editor);
+    assert!(s.text().is_empty() && s.chat().is_none());
+    assert!(!s.parked.contains_key(&old.instance_id));
+    assert!(!s.chats.contains_key(&old.instance_id));
+}
+
+#[test]
+fn refreshing_workspaces_reclaims_only_deleted_generations_and_their_drafts() {
+    let (_root, app, _rt, mut s) = setup();
+    s.insert("first draft");
+    for i in 1..WORKSPACES {
+        s.switch_workspace(
+            app.library
+                .create_workspace(&format!("ws{i}"), None)
+                .unwrap(),
+        );
+        s.focus(Focus::Editor);
+        s.insert(&format!("draft {i}"));
+    }
+    let old = app.library.workspace("ws1").unwrap();
+    app.library.delete_workspace("ws1", "ws1").unwrap();
+    let replacement = app.library.create_workspace("ws1", None).unwrap();
+    assert_ne!(replacement.instance_id, old.instance_id);
+    s.select(1, &app);
+    s.switch_workspace(replacement);
+    s.select(4, &app);
+    s.focus(Focus::Editor);
+    assert!(s.text().is_empty());
+    s.insert("new draft");
+    assert_eq!(s.text(), "new draft");
+    assert!(!s.parked.contains_key(&old.instance_id));
+    assert!(!s.chats.contains_key(&old.instance_id));
+    for i in 2..WORKSPACES {
+        s.switch_workspace(app.library.workspace(&format!("ws{i}")).unwrap());
+        s.focus(Focus::Editor);
+        assert_eq!(s.text(), format!("draft {i}"));
+    }
+    s.switch_workspace(app.library.workspace("one").unwrap());
+    s.focus(Focus::Editor);
+    assert_eq!(s.text(), "first draft");
+}
+
+#[test]
 fn stable_numbers_search_and_history_survive_new_pin_and_switch() {
     let (_root, app, rt, mut s) = setup();
     command(&mut s, &app, &rt, "/new");

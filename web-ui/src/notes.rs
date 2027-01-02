@@ -3,8 +3,15 @@
 use crate::{api, dialog::Dialog, dom::*, projects};
 use serde::Deserialize;
 use serde_json::json;
-use std::cell::{Cell, RefCell};
-use wasm_bindgen::JsCast;
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+use wasm_bindgen::{JsCast, JsValue};
+
+#[path = "../../shared/reader_excerpt.rs"]
+mod reader_excerpt;
+pub use reader_excerpt::ReaderExcerpt;
 
 #[derive(Clone, Deserialize, PartialEq, Eq)]
 struct Note {
@@ -15,6 +22,8 @@ struct Note {
     tags: Vec<String>,
     revision: u64,
     updated_at: String,
+    #[serde(default)]
+    has_source: bool,
 }
 impl Note {
     fn scope_name(&self) -> &'static str {
@@ -32,76 +41,37 @@ impl Note {
                 .any(|s| s.to_lowercase().contains(query))
     }
 }
-#[derive(Default, PartialEq, Eq)]
-pub struct Draft {
-    session: u64,
-    old: Option<Note>,
-    scope: String,
-    title: String,
-    summary: String,
-    tags: String,
-    open: bool,
-}
-impl Draft {
-    fn acknowledge(&mut self, submitted: &Draft, saved: Note) {
-        if self == submitted {
-            *self = Self::default();
-        } else if self.open
-            && self.session == submitted.session
-            && self.old == submitted.old
-            && self.scope == submitted.scope
-        {
-            // Preserve input typed after submission as the next revision.
-            self.old = Some(saved);
-        }
-    }
-    pub fn changed(&self) -> bool {
-        match &self.old {
-            Some(n) => {
-                self.title != n.title || self.summary != n.summary || self.tags != n.tags.join(", ")
-            }
-            None => [&self.title, &self.summary, &self.tags]
-                .iter()
-                .any(|field| !field.trim().is_empty()),
-        }
-    }
-    fn editing(mut n: Note) -> Self {
-        // Textareas expose LF even when a CLI-imported note used CRLF.
-        n.summary = n.summary.replace("\r\n", "\n").replace('\r', "\n");
-        Self {
-            session: 0,
-            title: n.title.clone(),
-            scope: n.scope.clone(),
-            summary: n.summary.clone(),
-            tags: n.tags.join(", "),
-            open: true,
-            old: Some(n),
-        }
-    }
-    fn validate(&self) -> Result<(), &'static str> {
-        if self.title.trim().is_empty() || self.summary.trim().is_empty() {
-            return Err("请填写笔记标题和内容。");
-        }
-        if self.title.trim().chars().count() > 256 || self.summary.trim().chars().count() > 16000 {
-            return Err("标题限 256 字，内容限 16000 字。");
-        }
-        if self.old.as_ref().is_some_and(|n| n.scope != self.scope) {
-            return Err("编辑时不能更改笔记范围。");
-        }
-        Ok(())
-    }
-}
+mod draft;
+pub use draft::Draft;
+use draft::tags;
+
 thread_local! {
     static NEXT_SESSION:Cell<u64>=const {Cell::new(0)};
     static SESSION:Cell<u64>=const {Cell::new(0)};
+    static EDIT:Cell<u64>=const {Cell::new(0)};
+    static SAVING: Cell<Option<u64>> = const {Cell::new(None)};
     static OLD: RefCell<Option<Note>> = const {RefCell::new(None)};
+    static SOURCE: RefCell<Option<Rc<ReaderExcerpt>>> = const {RefCell::new(None)};
     static ITEMS: RefCell<Vec<Note>> = const {RefCell::new(Vec::new())};
     static LOAD: Cell<u64> = const {Cell::new(0)};
+    static OPEN_SOURCE: Cell<u64> = const {Cell::new(0)};
 }
+
+pub(super) fn cancel_open() {
+    OPEN_SOURCE.set(OPEN_SOURCE.get().wrapping_add(1));
+}
+
+fn edited() {
+    cancel_open();
+    EDIT.set(EDIT.get().wrapping_add(1));
+}
+
 pub fn capture() -> Draft {
     Draft {
         session: SESSION.get(),
+        edit: EDIT.get(),
         old: OLD.with_borrow(Clone::clone),
+        source: SOURCE.with_borrow(Clone::clone),
         scope: value("exp-scope"),
         title: value("exp-title"),
         summary: value("exp-summary"),
@@ -110,6 +80,7 @@ pub fn capture() -> Draft {
     }
 }
 pub fn restore(draft: Draft) {
+    EDIT.set(draft.edit);
     if draft.session == 0 {
         NEXT_SESSION.set(NEXT_SESSION.get() + 1);
         SESSION.set(NEXT_SESSION.get());
@@ -117,6 +88,36 @@ pub fn restore(draft: Draft) {
         SESSION.set(draft.session);
     }
     let editing = draft.old.is_some();
+    let clipping = draft.source.is_some();
+    let citation = draft
+        .source
+        .as_ref()
+        .map(|s| s.citation())
+        .unwrap_or_default();
+    text("exp-citation", &citation);
+    text(
+        "exp-excerpt",
+        draft.source.as_ref().map_or("", |s| &s.excerpt),
+    );
+    el("exp-excerpt").set_scroll_top(0);
+    hide("exp-source", !clipping);
+    text(
+        "exp-summary-label",
+        if clipping {
+            "批注（选填）"
+        } else {
+            "内容"
+        },
+    );
+    attr(
+        &el("exp-summary"),
+        "placeholder",
+        if clipping {
+            "写下想法，保存时会一并保留原文…"
+        } else {
+            "输入笔记内容…"
+        },
+    );
     set("exp-title", &draft.title);
     set("exp-summary", &draft.summary);
     set("exp-tags", &draft.tags);
@@ -128,17 +129,65 @@ pub fn restore(draft: Draft) {
             "workspace"
         },
     );
-    disable("exp-scope", editing);
+    disable(
+        "exp-scope",
+        editing || clipping || SAVING.get() == Some(SESSION.get()),
+    );
     text(
         "exp-heading",
-        if editing {
+        if clipping {
+            "摘录笔记"
+        } else if editing {
             "编辑笔记"
         } else {
             "添加笔记"
         },
     );
     OLD.set(draft.old);
+    SOURCE.set(draft.source);
     panel("experience-form", draft.open);
+}
+
+/// Transfer the reviewed text synchronously. No request can replace the editor
+/// or change the selected workspace between the guard and the transfer.
+pub fn from_reader(source: ReaderExcerpt) {
+    if projects::current().is_none_or(|p| p.instance_id != source.instance_id) {
+        return warn("工作区已更换，请重新打开论文。");
+    }
+    let current = capture();
+    if !current.can_receive_excerpt() || el("btn-save-experience").has_attribute("disabled") {
+        task(async move {
+            let dialog = Dialog::new("已有笔记正在编辑");
+            dialog
+                .body
+                .set_text_content(Some("请先保存或取消当前笔记，再摘录原文。"));
+            if dialog.show("查看笔记", false).await
+                && projects::current().is_some_and(|p| p.instance_id == source.instance_id)
+                && current == capture()
+            {
+                crate::reader::close();
+                crate::nav::go("experiences", "");
+                let _ = el("exp-summary").focus();
+            }
+            Ok(())
+        });
+        return;
+    }
+    let title = format!(
+        "{} · 第 {} 页",
+        source.title.chars().take(230).collect::<String>(),
+        source.page
+    );
+    restore(Draft {
+        title,
+        scope: "workspace".into(),
+        source: Some(Rc::new(source)),
+        open: true,
+        ..Default::default()
+    });
+    crate::reader::close();
+    crate::nav::go("experiences", "");
+    let _ = el("exp-summary").focus();
 }
 pub fn clear() {
     LOAD.set(LOAD.get() + 1);
@@ -147,26 +196,8 @@ pub fn clear() {
     render();
 }
 
-fn tags(raw: &str) -> Result<Vec<String>, &'static str> {
-    let mut tags = Vec::new();
-    for s in raw
-        .split([',', '，', '、', '\n'])
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-    {
-        if s.chars().count() > 64 {
-            return Err("每个标签限 64 字。");
-        }
-        if !tags.iter().any(|tag| tag == s) {
-            tags.push(s.to_owned());
-        }
-        if tags.len() > 32 {
-            return Err("最多可添加 32 个标签。");
-        }
-    }
-    Ok(tags)
-}
 fn render() {
+    cancel_open();
     let body = reset("experience-tbody");
     let query = value("exp-filter").trim().to_lowercase();
     let selected = projects::current().is_some();
@@ -191,9 +222,13 @@ fn render() {
             let actions = tr.last_element_child().expect("actions");
             for (op, label) in [
                 ("view-experience", "查看"),
+                ("source-experience", "原文"),
                 ("edit-experience", "编辑"),
                 ("delete-experience", "删除"),
             ] {
+                if op == "source-experience" && !note.has_source {
+                    continue;
+                }
                 let btn = button(&actions, op, label);
                 attr(&btn, "data-id", &note.id);
                 if op == "delete-experience" {
@@ -233,9 +268,10 @@ pub async fn refresh() -> Ui {
 }
 
 async fn edit(note: Option<Note>) -> Ui {
+    cancel_open();
     let p = projects::active()?;
     let current = capture();
-    if current.old.as_ref().map(|n| &n.id) == note.as_ref().map(|n| &n.id) {
+    if current.same_revision(note.as_ref()) {
         panel("experience-form", true);
     } else {
         if current.changed() && !crate::confirm("切换笔记", "放弃尚未保存的修改？").await
@@ -268,7 +304,18 @@ async fn save() -> Ui {
     let p = projects::active()?;
     let draft = capture();
     draft.validate()?;
-    let mut body = json!({"scope":draft.scope,"title":draft.title.trim(),"summary":draft.summary.trim(),"confirm":true});
+    let mut body = json!({
+        "scope": draft.scope,
+        "title": draft.title.trim(),
+        "summary": draft.summary.trim(),
+        "confirm": true,
+    });
+    if let Some(source) = draft.source.as_deref() {
+        if p.instance_id != source.instance_id {
+            return Err("工作区已更换，无法在此保存原文摘录。".into());
+        }
+        body["source"] = json!(source);
+    }
     if draft
         .old
         .as_ref()
@@ -290,29 +337,81 @@ async fn save() -> Ui {
     if !p.is_current() || draft != capture() {
         return Ok(());
     }
-    let reply = api::request_scoped(method, &p.path(&path), Some(&body), &p.instance_id).await?;
+    // A pending create already belongs to one scope. Keep editing enabled
+    // without allowing the same draft to become a second, shared create.
+    SAVING.set(Some(draft.session));
+    disable("exp-scope", true);
+    let result = api::request_scoped(method, &p.path(&path), Some(&body), &p.instance_id).await;
+    SAVING.set(None);
+    if SESSION.get() == draft.session {
+        disable("exp-scope", draft.old.is_some() || draft.source.is_some());
+    }
+    let reply = match result {
+        Ok(reply) => reply,
+        Err(err) => return recover_conflict(&p, &draft, err).await,
+    };
     let saved: Note =
         serde_json::from_value(reply).map_err(|_| "请刷新笔记列表，核对保存结果。")?;
+    if !draft.accepts(&saved) {
+        return Err("未能核对保存结果，草稿已保留。请刷新笔记列表后核对。".into());
+    }
     if !p.is_current() {
         projects::update_parked_note(&p.instance_id, |latest| latest.acknowledge(&draft, saved));
         return Ok(());
     }
     let mut latest = capture();
     latest.acknowledge(&draft, saved);
-    if !latest.open {
+    if !latest.open
+        || (draft.source.is_some() && latest.session == draft.session && latest.source.is_none())
+    {
         restore(latest);
     } else if latest.old.is_some() {
         OLD.set(latest.old);
         disable("exp-scope", true);
         text("exp-heading", "编辑笔记");
     }
-    notify("笔记已保存。");
-    refresh().await
+    p.after_write("笔记已保存", None, refresh()).await
 }
+
+async fn recover_conflict(p: &projects::Project, submitted: &Draft, error: JsValue) -> Ui {
+    if !p.is_current() {
+        return Ok(());
+    }
+    let (title, message) = if submitted.old.is_some() && api::Problem::NoteConflict.matches(&error)
+    {
+        (
+            "原笔记已修改或删除",
+            "可将这次编辑转为新的工作区草稿，核对后另存。原笔记保持不变。",
+        )
+    } else if submitted.source.is_some() && api::Problem::ExcerptConflict.matches(&error) {
+        (
+            "原文已变化",
+            "可将题名、摘录和批注转为普通工作区草稿。请核对原文后再保存。",
+        )
+    } else {
+        return Err(error);
+    };
+    let current = capture();
+    if !current.open || current.session != submitted.session || crate::nav::page() != "experiences"
+    {
+        return Ok(());
+    }
+    let dialog = Dialog::new(title);
+    dialog.body.set_text_content(Some(message));
+    if dialog.show("转为新草稿", false).await && p.is_current() && current == capture() {
+        restore(current.private_copy());
+        let _ = el("exp-title").focus();
+        notify("已转为工作区草稿，尚未保存。");
+        refresh().await?;
+    }
+    Ok(())
+}
+
 async fn suggest() -> Ui {
     let p = projects::active()?;
     let old = capture();
-    if old.summary.trim().is_empty() {
+    let content = old.content();
+    if content.trim().is_empty() {
         let _ = el("exp-summary").focus();
         return Err("请先填写内容。".into());
     }
@@ -320,7 +419,7 @@ async fn suggest() -> Ui {
         .request(
             "POST",
             "experiences/suggest",
-            Some(&json!({"summary":old.summary})),
+            Some(&json!({"summary":content})),
         )
         .await?;
     let mut labels = tags(&old.tags)?;
@@ -350,15 +449,56 @@ async fn suggest() -> Ui {
     dialog.line("根据笔记内容推荐", &add.join("、"));
     if dialog.show("添加标签", false).await && p.is_current() && capture() == old {
         set("exp-tags", &labels.join(", "));
+        edited();
     }
     Ok(())
 }
+async fn open_source(p: &projects::Project, note: &Note) -> Ui {
+    let request = OPEN_SOURCE.get();
+    let path = format!(
+        "experiences/{}/source?revision={}",
+        encode(&note.id),
+        note.revision
+    );
+    let result = p.request("GET", &path, None).await;
+    // A click on another row, an edit, navigation or a fresh list supersedes
+    // this request, even when the user returns to the same workspace.
+    if !p.is_current()
+        || request != OPEN_SOURCE.get()
+        || crate::nav::page() != "experiences"
+        || !query("dialog[open]").is_empty()
+    {
+        return Ok(());
+    }
+    match result {
+        Ok(reply) => {
+            let source = serde_json::from_value(reply).map_err(|_| "无法读取摘录位置。")?;
+            crate::reader::open_source(source)
+        }
+        Err(error)
+            if api::Problem::NoteConflict.matches(&error)
+                || api::Problem::ExcerptConflict.matches(&error) =>
+        {
+            refresh().await?;
+            if p.is_current() && crate::nav::page() == "experiences" {
+                warn("笔记或原文已变化，请核对最新笔记。");
+            }
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
+}
+
 async fn interact(action: String, id: String) -> Ui {
+    cancel_open();
     let p = projects::active()?;
     let Some(note) = ITEMS.with_borrow(|rows| rows.iter().find(|n| n.id == id).cloned()) else {
         return Ok(());
     };
     match action.as_str() {
+        "source-experience" if note.has_source && note.scope == "workspace" => {
+            return open_source(&p, &note).await;
+        }
         "edit-experience" => return edit(Some(note)).await,
         "view-experience" => {
             let dialog = Dialog::new(&note.title);
@@ -406,8 +546,7 @@ async fn interact(action: String, id: String) -> Ui {
             if editing && draft == capture() {
                 restore(Draft::default());
             }
-            notify("笔记已删除。");
-            refresh().await?;
+            p.after_write("笔记已删除", None, refresh()).await?;
         }
         _ => {}
     }
@@ -474,6 +613,12 @@ async fn export_selection(note: Option<&Note>) -> Ui {
     download_json(&format!("{name}.json"), rows)
 }
 pub fn mount() -> Ui {
+    // Typing and then undoing an edit still owns the current editor. An
+    // older receipt may update its base revision, but must not close it.
+    for id in ["exp-title", "exp-summary", "exp-tags"] {
+        on(id, "input", |_| edited())?;
+    }
+    on("exp-scope", "change", |_| edited())?;
     on("experience-form", "keydown", |event| {
         let Some(key) = event.dyn_ref::<web_sys::KeyboardEvent>() else {
             return;
@@ -506,69 +651,4 @@ pub fn mount() -> Ui {
             task(interact(data(&btn, "action"), data(&btn, "id")));
         }
     })
-}
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn tags_are_unique_bounded_and_accept_chinese_separators() {
-        assert_eq!(
-            tags(" 数据、数据，文献,图表\n 写作 ").unwrap(),
-            ["数据", "文献", "图表", "写作"]
-        );
-        assert!(tags(&"甲".repeat(65)).is_err());
-        assert!(tags(&(0..33).map(|i| i.to_string()).collect::<Vec<_>>().join(",")).is_err());
-    }
-    #[test]
-    fn revision_and_scope_stay_with_the_original() {
-        let n = Note {
-            id: "n".into(),
-            scope: "workspace".into(),
-            title: "t".into(),
-            summary: "ABC\r\nnext".into(),
-            tags: vec!["检索".into()],
-            revision: 42,
-            updated_at: "".into(),
-        };
-        assert!(n.matches("abc") && n.matches("检索"));
-        let mut draft = Draft::editing(n);
-        assert_eq!(draft.summary, "ABC\nnext");
-        assert!(!draft.changed());
-        draft.scope = "general".into();
-        assert!(draft.validate().is_err());
-        draft.summary.push('x');
-        assert!(draft.changed());
-    }
-
-    #[test]
-    fn a_late_ack_rebases_only_the_original_editor() {
-        let draft = |session, summary: &str| Draft {
-            session,
-            scope: "workspace".into(),
-            title: "N".into(),
-            summary: summary.into(),
-            open: true,
-            ..Default::default()
-        };
-        let saved = Note {
-            id: "n".into(),
-            scope: "workspace".into(),
-            title: "N".into(),
-            summary: "one".into(),
-            tags: vec![],
-            revision: 1,
-            updated_at: String::new(),
-        };
-        let submitted = draft(7, "one");
-        let mut unchanged = draft(7, "one");
-        unchanged.acknowledge(&submitted, saved.clone());
-        assert!(!unchanged.open && !unchanged.changed());
-        let mut continued = draft(7, "one\ntwo");
-        continued.acknowledge(&submitted, saved.clone());
-        assert_eq!(continued.summary, "one\ntwo");
-        assert_eq!(continued.old.unwrap().revision, 1);
-        let mut replacement = draft(8, "one");
-        replacement.acknowledge(&submitted, saved);
-        assert!(replacement.old.is_none() && replacement.open);
-    }
 }

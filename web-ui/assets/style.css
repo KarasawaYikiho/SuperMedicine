@@ -271,6 +271,17 @@ select { text-overflow: ellipsis; }
 .form-group-grow, .evidence-search input, .form-row > .form-group { flex: 1 1 240px; }
 .form-actions { margin-top: 18px; }
 .form-container, .info-card, #tool-scan-results { margin-bottom: 16px; }
+#exp-source { overflow-wrap: anywhere; }
+#exp-citation { color: var(--muted); font-size: 13px; }
+#exp-excerpt {
+    max-height: min(12em, 28dvh);
+    overflow: auto;
+    white-space: pre-wrap;
+    border-left: 3px solid var(--accent);
+    margin: 6px 0 0;
+    padding: 8px 12px;
+    background: var(--soft);
+}
 #llm-form { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); column-gap: 16px; }
 #llm-form h3, #llm-key-locked, #llm-repair, #llm-form .form-actions { grid-column: 1/-1; }
 #llm-installed { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 8px; }

@@ -105,6 +105,8 @@ pub(super) fn check(page: &mut Page) -> Result<()> {
         page.text("#reader-text mark", term)?;
         page.select_text("#reader-text mark")?;
         page.text("#reader-save-bookmark", "保存选文")?;
+        page.until("#reader-note", "e.getClientRects().length")?;
+        page.until(".reader-foot", "e.scrollWidth <= e.clientWidth")?;
         page.click("#reader-save-bookmark")?;
         page.count(".reader-bookmark-row", i + 1)?;
     }
@@ -162,5 +164,87 @@ pub(super) fn check(page: &mut Page) -> Result<()> {
     page.key("Enter", 0)?;
     page.text("#reader-text", "quartzprobe")?;
     println!("[INFO]BROWSER_SCENARIO_PASSED: reader rotation, bookmark focus and search resume");
+    Ok(())
+}
+
+pub(super) fn excerpt(page: &mut Page) -> Result<()> {
+    page.fill("#exp-ws-select", "demo")?;
+    page.click("[data-tab=papers]")?;
+    page.fill("#paper-filter", "report")?;
+    page.text(".reader-link", "report")?;
+    page.click(".reader-link")?;
+    page.text("#reader-text", "quartzprobe")?;
+    page.until("#reader-note", "e.hidden")?;
+    page.click("#reader-search")?;
+    page.fill("#reader-query", "Verified")?;
+    page.text("#reader-text mark", "Verified")?;
+    page.until("#reader-note", "e.hidden")?;
+    page.select_text("#reader-text mark")?;
+    page.click("#reader-save-bookmark")?;
+    page.click(".reader-bookmark-jump")?;
+    page.text("#reader-text mark", "Verified")?;
+    page.until("#reader-note", "!e.hidden")?;
+    page.focus("#reader-save-bookmark")?;
+    page.key("Tab", 0)?;
+    page.until("#reader-note", "e === document.activeElement")?;
+    page.key("Enter", 0)?;
+    page.until("#exp-summary", "e === document.activeElement")?;
+    page.text("#exp-citation", "第 1 页")?;
+    page.text("#exp-excerpt", "Verified")?;
+    page.until("#exp-scope", "e.disabled && e.value === 'workspace'")?;
+    page.fill("#exp-title", "书签摘录")?;
+    page.fill("#exp-summary", "尚未保存")?;
+    page.fill("#exp-ws-select", "second")?;
+    page.until("#exp-source", "e.hidden && !e.textContent.trim()")?;
+    page.value("#exp-summary", "")?;
+    page.fill("#exp-ws-select", "demo")?;
+    page.text("#exp-excerpt", "Verified")?;
+    page.value("#exp-summary", "尚未保存")?;
+    page.text("#experience-tbody", "第一份记录")?;
+    page.count("#experience-tbody [data-action=view-experience]", 1)?;
+
+    // A second transfer cannot silently replace the parked excerpt.
+    page.click("[data-tab=papers]")?;
+    page.fill("#paper-filter", "report")?;
+    page.text(".reader-link", "report")?;
+    page.click(".reader-link")?;
+    page.text("#reader-text", "quartzprobe")?;
+    page.select_text("#reader-text")?;
+    page.click("#reader-note")?;
+    page.text(".app-dialog", "已有笔记")?;
+    page.click(".app-dialog .btn-primary")?;
+    page.text("#exp-excerpt", "Verified")?;
+    page.value("#exp-summary", "尚未保存")?;
+    page.click("#btn-cancel-experience")?;
+    page.click(".app-dialog .btn-danger")?;
+    page.until("#exp-source", "e.hidden")?;
+    page.click("[data-tab=papers]")?;
+    page.click(".reader-link")?;
+    page.text("#reader-text", "quartzprobe")?;
+    page.select_text("#reader-text")?;
+    page.click("#reader-note")?;
+    page.text(
+        "#exp-excerpt",
+        "quartzprobe. Verified report issued in May.",
+    )?;
+    page.fill("#exp-title", "原文和批注")?;
+    page.fill("#exp-summary", "我的批注")?;
+    page.fill("#exp-tags", "阅读")?;
+    page.click("#btn-save-experience")?;
+    page.text("#experience-tbody", "原文和批注")?;
+    page.fill("#exp-filter", "我的批注")?;
+    page.count("#experience-tbody [data-action=view-experience]", 1)?;
+    page.click("[data-action=view-experience]")?;
+    page.text(
+        ".app-dialog",
+        "第 1 页\n\nquartzprobe. Verified report issued in May.\n\n批注\n我的批注",
+    )?;
+    page.text(".app-dialog", "阅读")?;
+    page.key("Escape", 0)?;
+    page.fill("#exp-ws-select", "second")?;
+    page.text("#experience-tbody", "暂无笔记")?;
+    println!(
+        "[INFO]BROWSER_SCENARIO_PASSED: reviewed private notes from a bookmark or selection, draft protection and keyboard access"
+    );
     Ok(())
 }

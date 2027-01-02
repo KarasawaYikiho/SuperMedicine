@@ -2,7 +2,7 @@
 //! instance-bound transaction as the library, including shared-note writes.
 mod export;
 pub mod logs;
-use crate::library::{Library, LibraryError as Error};
+use crate::library::{Library, LibraryError as Error, ReaderExcerpt, note_sources};
 pub use export::{NoteExport, NoteFormat};
 use regex::Regex;
 use rusqlite::{OptionalExtension, Row, Transaction, params};
@@ -24,6 +24,7 @@ pub enum Scope {
 #[serde(default, deny_unknown_fields)]
 pub struct NoteEdit {
     pub scope: Scope,
+    pub source: Option<ReaderExcerpt>,
     pub title: Option<String>,
     pub summary: Option<String>,
     pub tags: Option<Vec<String>>,
@@ -40,6 +41,9 @@ pub struct Note {
     pub tags: Vec<String>,
     pub revision: u64,
     pub updated_at: String,
+    /// Local UI affordance only. Never add coordinates or flags to exports.
+    #[serde(skip)]
+    pub(crate) has_source: bool,
 }
 
 fn read_note(row: &Row<'_>) -> rusqlite::Result<Note> {
@@ -56,13 +60,16 @@ fn read_note(row: &Row<'_>) -> rusqlite::Result<Note> {
         tags: serde_json::from_str(&tags).map_err(|_| rusqlite::Error::InvalidQuery)?,
         revision: row.get(5)?,
         updated_at: row.get(6)?,
+        has_source: row.get(7)?,
     })
 }
 
-const NOTES: &str = "SELECT id,owner IS NULL,title,summary,tags,revision,updated_at FROM notes";
 fn note(tx: &Transaction<'_>, ws: &str, id: &str) -> Result<Note> {
     tx.query_row(
-        &format!("{NOTES} WHERE id=?1 AND (owner=?2 OR owner IS NULL)"),
+        &format!(
+            "{} WHERE n.id=?1 AND (n.owner=?2 OR n.owner IS NULL)",
+            note_sources::projection(tx)?
+        ),
         params![id, ws],
         read_note,
     )
@@ -105,7 +112,8 @@ impl Library {
     pub fn notes(&self, ws: &str, general: bool) -> Result<Vec<Note>> {
         self.transaction(Some(ws), false, |tx| {
             let mut stmt = tx.prepare(&format!(
-                "{NOTES} WHERE owner=?1 OR (?2 AND owner IS NULL) ORDER BY updated_at DESC,id"
+                "{} WHERE n.owner=?1 OR (?2 AND n.owner IS NULL) ORDER BY n.updated_at DESC,n.id",
+                note_sources::projection(tx)?
             ))?;
             let rows = stmt.query_map(params![ws, general], read_note)?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -114,28 +122,82 @@ impl Library {
     pub fn note(&self, ws: &str, id: &str) -> Result<Note> {
         self.transaction(Some(ws), false, |tx| note(tx, ws, id))
     }
-    pub fn save_note(&self, ws: &str, id: Option<&str>, edit: NoteEdit) -> Result<Note> {
-        self.transaction(Some(ws),true,|tx|{
-            let old=id.map(|i|note(tx,ws,i)).transpose()?;
-            if let Some(n)=&old {
-                if n.scope!=edit.scope || Some(n.revision)!=edit.revision { return Err(Error::StaleNote); }
-            } else if !edit.confirm { return Err(Error::ConfirmationMismatch); }
-            let title=field(edit.title.as_deref().or_else(||old.as_ref().map(|n|n.title.as_str())).unwrap_or_default(),256)?;
-            let summary=field(edit.summary.as_deref().or_else(||old.as_ref().map(|n|n.summary.as_str())).unwrap_or_default(),16000)?;
-            let mut tags=edit.tags.or_else(||old.as_ref().map(|n|n.tags.clone())).unwrap_or_default();
-            if tags.len()>32 {return Err(Error::InvalidNote)}
-            for t in &mut tags {*t=field(t,64)?.to_owned();}
-            tags.sort();tags.dedup();
-            let serialized=serde_json::to_string(&tags).map_err(|_|Error::InvalidNote)?;
-            let key=if let Some(n)=&old {
-                tx.execute("UPDATE notes SET title=?2,summary=?3,tags=?4,revision=revision+1,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?1",params![n.id,title,summary,serialized])?;
-                n.id.clone()
-            }else{
-                let id=Uuid::new_v4().to_string();
-                tx.execute("INSERT INTO notes(id,owner,title,summary,tags) VALUES(?1,?2,?3,?4,?5)",params![id,(edit.scope==Scope::Workspace).then_some(ws),title,summary,serialized])?;
+    /// Resolve the exact location of a private note at the reviewed revision.
+    pub fn note_source(&self, ws: &str, id: &str, revision: u64) -> Result<ReaderExcerpt> {
+        self.transaction(Some(ws), false, |tx| {
+            let current = note(tx, ws, id)?;
+            if current.scope != Scope::Workspace || !current.has_source {
+                return Err(Error::PaperNotFound);
+            }
+            if current.revision != revision {
+                return Err(Error::StaleNote);
+            }
+            note_sources::resolve(tx, ws, id, &current.summary)
+        })
+    }
+    pub fn save_note(&self, ws: &str, id: Option<&str>, mut edit: NoteEdit) -> Result<Note> {
+        self.transaction(Some(ws), true, |tx| {
+            let old = id.map(|id| note(tx, ws, id)).transpose()?;
+            if let Some(current) = &old {
+                if current.scope != edit.scope || Some(current.revision) != edit.revision {
+                    return Err(Error::StaleNote);
+                }
+            } else if !edit.confirm {
+                return Err(Error::ConfirmationMismatch);
+            }
+            if let Some(source) = &edit.source {
+                if id.is_some() || edit.scope != Scope::Workspace || edit.revision.is_some() {
+                    return Err(Error::InvalidNote);
+                }
+                let comment = edit.summary.as_deref().unwrap_or_default().trim();
+                edit.summary = Some(source.summary(comment));
+            }
+            let title = edit
+                .title
+                .as_deref()
+                .or_else(|| old.as_ref().map(|n| n.title.as_str()));
+            let summary = edit
+                .summary
+                .as_deref()
+                .or_else(|| old.as_ref().map(|n| n.summary.as_str()));
+            let title = field(title.unwrap_or_default(), 256)?;
+            let summary = field(summary.unwrap_or_default(), 16000)?;
+            let mut tags = edit
+                .tags
+                .or_else(|| old.as_ref().map(|n| n.tags.clone()))
+                .unwrap_or_default();
+            if tags.len() > 32 {
+                return Err(Error::InvalidNote);
+            }
+            for tag in &mut tags {
+                *tag = field(tag, 64)?.to_owned();
+            }
+            tags.sort();
+            tags.dedup();
+            let serialized = serde_json::to_string(&tags).map_err(|_| Error::InvalidNote)?;
+            let key = if let Some(current) = &old {
+                if current.has_source && summary != current.summary {
+                    note_sources::edited(tx, ws, &current.id, &current.summary, summary)?;
+                }
+                tx.execute(
+                    "UPDATE notes SET title=?2,summary=?3,tags=?4,revision=revision+1,
+                     updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?1",
+                    params![current.id, title, summary, serialized],
+                )?;
+                current.id.clone()
+            } else {
+                let id = Uuid::new_v4().to_string();
+                let owner = (edit.scope == Scope::Workspace).then_some(ws);
+                tx.execute(
+                    "INSERT INTO notes(id,owner,title,summary,tags) VALUES(?1,?2,?3,?4,?5)",
+                    params![id, owner, title, summary, serialized],
+                )?;
+                if let Some(source) = &edit.source {
+                    source.attach(tx, ws, &id)?;
+                }
                 id
             };
-            note(tx,ws,&key)
+            note(tx, ws, &key)
         })
     }
     pub fn delete_note(
@@ -177,8 +239,11 @@ impl Library {
         })
     }
     pub fn history(&self, ws: &str) -> Result<Vec<Value>> {
-        self.transaction(Some(ws),false,|tx|{
-            let mut stmt=tx.prepare("SELECT run_id,summary,created_at FROM activity WHERE workspace=? ORDER BY id DESC LIMIT 500")?;
+        self.transaction(Some(ws), false, |tx| {
+            let mut stmt = tx.prepare(
+                "SELECT run_id,summary,created_at FROM activity
+                 WHERE workspace=? ORDER BY id DESC LIMIT 500",
+            )?;
             let rows = stmt.query_map([ws], |r| {
                 let run: String = r.get(0)?;
                 let summary: String = r.get(1)?;
@@ -186,10 +251,20 @@ impl Library {
                 // A legacy event has no reviewed run, cursor, or evidence. Some
                 // clients display only the summary, so mark it there as well.
                 if let Some(id) = run.strip_prefix("legacy-dialog:") {
-                    Ok(json!({"kind":"legacy_dialog","legacy_id":id,"event":"旧版对话摘要",
-                        "summary":format!("【旧版未核验】{summary}"),"created_at":created_at}))
+                    Ok(json!({
+                        "kind": "legacy_dialog",
+                        "legacy_id": id,
+                        "event": "旧版对话摘要",
+                        "summary": format!("【旧版未核验】{summary}"),
+                        "created_at": created_at,
+                    }))
                 } else {
-                    Ok(json!({"run_id":run,"event":"证据问答","summary":summary,"created_at":created_at}))
+                    Ok(json!({
+                        "run_id": run,
+                        "event": "证据问答",
+                        "summary": summary,
+                        "created_at": created_at,
+                    }))
                 }
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -243,7 +318,11 @@ fn preference(tx: &Transaction<'_>, key: &str, default: i64) -> Result<i64> {
         .unwrap_or(default))
 }
 fn put(tx: &Transaction<'_>, key: &str, value: i64) -> Result<()> {
-    tx.execute("INSERT INTO preferences(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",params![key,value])?;
+    tx.execute(
+        "INSERT INTO preferences(key,value) VALUES(?,?)
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        params![key, value],
+    )?;
     Ok(())
 }
 fn redact(raw: &str) -> String {

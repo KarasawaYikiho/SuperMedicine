@@ -86,6 +86,26 @@ impl Project {
     ) -> api::Reply {
         api::for_instance(method, &self.path(route), body, &self.instance_id).await
     }
+
+    /// A read failure after a confirmed write should never prompt another
+    /// submission. Suppress notices in a new workspace or login session.
+    pub(super) async fn after_write(
+        &self,
+        committed: &str,
+        notice: Option<&str>,
+        refresh: impl Future<Output = Ui>,
+    ) -> Ui {
+        let revision = crate::access::revision();
+        let result = refresh.await;
+        if !self.is_current() || revision != crate::access::revision() {
+            return Ok(());
+        }
+        if result.is_err() {
+            return Err(format!("{committed}，列表未更新，请刷新列表。").into());
+        }
+        notify(&format!("{}。", notice.unwrap_or(committed)));
+        Ok(())
+    }
 }
 pub fn active() -> Result<Project, JsValue> {
     current().ok_or_else(|| "请先选择工作区。".into())

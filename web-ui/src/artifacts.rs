@@ -192,25 +192,13 @@ async fn generate() -> Ui {
         current.restore();
     }
     let notice = if result["status"] == "success" {
-        "该模板已复核。"
+        "该模板已复核"
     } else {
-        "已加入待复核列表。"
+        "已加入待复核列表"
     };
-    refresh_after_write(&project, "模板已保存", notice).await
-}
-
-// Only the read failed. Retrying the write could act on an older revision.
-async fn refresh_after_write(project: &Project, committed: &str, notice: &str) -> Ui {
-    let revision = crate::access::revision();
-    let refreshed = refresh().await;
-    if !project.is_current() || revision != crate::access::revision() {
-        return Ok(());
-    }
-    if refreshed.is_err() {
-        return Err(format!("{committed}，列表未更新，请刷新列表。").into());
-    }
-    notify(notice);
-    Ok(())
+    project
+        .after_write("模板已保存", Some(notice), refresh())
+        .await
 }
 fn files(record: &Value) -> Result<&Vec<Value>, &'static str> {
     let list = record["result"]["artifacts"]
@@ -263,7 +251,7 @@ async fn interact(action: String, id: String, name: String) -> Ui {
                 &project.instance_id,
             )
             .await?;
-            refresh_after_write(&project, "模板已删除", "模板已删除。").await
+            project.after_write("模板已删除", None, refresh()).await
         }
         "download-artifact" if approved => {
             let file = files(&item)?
@@ -314,7 +302,9 @@ async fn interact(action: String, id: String, name: String) -> Ui {
                 {
                     return Err("复核结果有变，请刷新列表。".into());
                 }
-                refresh_after_write(&project, "复核已完成", "复核完成，可下载模板。").await?;
+                project
+                    .after_write("复核已完成", Some("复核完成，可下载模板"), refresh())
+                    .await?;
             }
             Ok(())
         }

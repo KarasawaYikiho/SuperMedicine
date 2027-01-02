@@ -293,6 +293,7 @@ fn reader(page: &mut Page, app: &Path, dir: &Path, downloads: &Path) -> Result<(
     page.click(".reader-bookmark-jump")?;
     page.value("#reader-page", "2")?;
     page.text("#reader-page-status", "没有可读文字")?;
+    page.until("#reader-note", "e.hidden")?;
     page.fill("#reader-question", "留在原论文的草稿")?;
     page.click("#reader-close")
 }
@@ -804,6 +805,7 @@ pub(super) fn check(
         "[INFO]BROWSER_SCENARIO_PASSED: isolated reader chat, manual compaction, clear and activity report"
     );
     notes(page, downloads)?;
+    super::reader_layout::excerpt(page)?;
     println!(
         "[INFO]BROWSER_SCENARIO_PASSED: note revision, draft isolation, sharing and private export"
     );

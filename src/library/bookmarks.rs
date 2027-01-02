@@ -4,6 +4,10 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+#[path = "../../shared/reader_excerpt.rs"]
+mod reader_excerpt;
+pub use reader_excerpt::ReaderExcerpt;
+
 pub(super) const LIMIT: usize = 128;
 const MAX_CHARS: usize = 4000;
 
@@ -66,13 +70,40 @@ pub struct Bookmarks {
     pub items: Vec<Bookmark>,
 }
 
-fn fragment(body: &str, from: usize, to: usize) -> Option<&str> {
+pub(super) fn fragment(body: &str, from: usize, to: usize) -> Option<&str> {
     let part = body.get(from..to)?;
     if part.is_empty() {
         return (from == 0).then_some(part);
     }
     (part.len() <= MAX_CHARS * 4 && part.trim() == part && part.chars().count() <= MAX_CHARS)
         .then_some(part)
+}
+
+impl ReaderExcerpt {
+    /// Check the selected occurrence against the archive in the note's write
+    /// transaction. Never search for a replacement if the position is stale.
+    pub(super) fn verify(&self, db: &Connection, ws: &str) -> Result<String> {
+        if super::get_workspace(db, ws)?.instance_id != self.instance_id {
+            return Err(E::StaleWorkspace);
+        }
+        let paper = import::get_paper(db, ws, &self.paper_id)?;
+        if paper.imported_at != self.imported_at
+            || paper.updated_at != self.updated_at
+            || paper.title != self.title
+        {
+            return Err(E::StalePaper);
+        }
+        let end = self
+            .start_byte
+            .checked_add(self.excerpt.len())
+            .ok_or(E::InvalidSelection)?;
+        let (body, digest) =
+            Archives::default().read_page_with_digest(db, ws, &self.paper_id, self.page)?;
+        if self.excerpt.is_empty() || fragment(&body, self.start_byte, end) != Some(&self.excerpt) {
+            return Err(E::InvalidSelection);
+        }
+        Ok(digest)
+    }
 }
 
 impl Library {

@@ -115,7 +115,8 @@ struct ChatSession {
     title: String,
     named: bool,
     pinned: bool,
-    archive_draft: bool,
+    // History and archive text remains a question through edits and switches.
+    recalled_draft: bool,
     draft: String,
     caret: usize,
     context: Option<Context>,
@@ -304,12 +305,12 @@ impl Screen {
         text
     }
 
-    pub(super) fn archive_draft(&self) -> bool {
-        self.chat().is_some_and(|chat| chat.archive_draft)
+    pub(super) fn recalled_draft(&self) -> bool {
+        self.chat().is_some_and(|chat| chat.recalled_draft)
     }
 
-    pub(super) fn begin_chat_input(&mut self) -> Result<()> {
-        self.chat_book()?.current_mut().archive_draft = false;
+    pub(super) fn begin_chat_input(&mut self, recalled: bool) -> Result<()> {
+        self.chat_book()?.current_mut().recalled_draft = recalled;
         Ok(())
     }
 
@@ -336,7 +337,7 @@ impl Screen {
             .map(|turn| turn.question.clone())
             .filter(|q| !q.is_empty())
         {
-            self.insert(&question);
+            self.insert_text(&question, true);
         } else {
             self.notice = "暂无可调回的问题。".into();
         }
@@ -451,7 +452,7 @@ impl Screen {
         if let Some(answer) = turn {
             let answer_bytes = answer.text.len() + answer.references().len();
             let question = self.drafts[self.page].trim().to_owned();
-            chat.archive_draft = false;
+            chat.recalled_draft = false;
             chat.name_from_first(&question);
             chat.recent.push_front(Turn {
                 number,

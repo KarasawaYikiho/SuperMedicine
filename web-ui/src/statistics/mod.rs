@@ -10,11 +10,13 @@ mod results;
 mod table;
 #[cfg(test)]
 mod tests;
+mod workspace;
 
 use data::{Method, Table};
 use results::Download;
 use std::{
     cell::{Cell, OnceCell, RefCell},
+    collections::HashMap,
     rc::Rc,
 };
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
@@ -23,25 +25,32 @@ use web_sys::{
     Document, DomParser, Element, Event, HtmlDialogElement, HtmlElement, HtmlInputElement,
     HtmlSelectElement, HtmlTextAreaElement, ShadowRootInit, ShadowRootMode, SupportedType,
 };
+use workspace::Workbench;
 
 thread_local! {
-    static WORKBENCH: OnceCell<Rc<View>> = const { OnceCell::new() };
+    static WORKBENCH: OnceCell<Workbench> = const { OnceCell::new() };
 }
 
-#[derive(PartialEq)]
+#[derive(Default)]
 struct Mapping {
-    action: &'static str,
+    action: Option<&'static str>,
     width: usize,
     names: Option<Vec<String>>,
+    selections: HashMap<&'static str, Vec<usize>>,
+    layouts: HashMap<&'static str, String>,
 }
+
+type Handler = Closure<dyn FnMut(Event)>;
 
 struct View {
     root: Element,
-    dialog: Option<HtmlDialogElement>,
+    handlers: RefCell<Vec<Handler>>,
     revision: Cell<u64>,
+    preview_id: Cell<u64>,
     import_id: Cell<u64>,
+    importing: Cell<bool>,
     imported: RefCell<String>,
-    mapping: RefCell<Option<Mapping>>,
+    mapping: RefCell<Mapping>,
     table: RefCell<Option<Table>>,
     download: RefCell<Option<Download>>,
     inspected: RefCell<Option<serde_json::Value>>,
@@ -167,56 +176,56 @@ pub fn mount() -> Result<(), JsValue> {
     {
         help.set_text_content(Some("点击“开始计算”会将分析数据发送至服务器。请确认数据可以上传，并核对分析条件。结果需手动导出。"));
     }
-    let view = Rc::new(View {
-        root,
-        dialog,
-        revision: Cell::new(0),
-        import_id: Cell::new(0),
-        imported: RefCell::default(),
-        mapping: RefCell::default(),
-        table: RefCell::default(),
-        download: RefCell::default(),
-        inspected: RefCell::default(),
-        inspection_id: Cell::new(0),
-    });
-    view.bind_controls()?;
-    view.update();
+    let workbench = Workbench::new(root, dialog)?;
     WORKBENCH.with(|slot| {
-        let _ = slot.set(view);
+        let _ = slot.set(workbench);
     });
     Ok(())
 }
 
-pub fn show() -> Result<(), JsValue> {
-    WORKBENCH.with(|slot| {
-        let view = slot.get().ok_or("统计工作台尚未就绪。")?;
-        if let Some(dialog) = &view.dialog
-            && !dialog.open()
-        {
-            dialog.show_modal()?;
-        }
-        Ok(())
-    })
-}
-pub fn has_input() -> bool {
-    WORKBENCH.with(|slot| {
-        slot.get().is_some_and(|view| {
-            !view.values().value().trim().is_empty()
-                || [
-                    "title",
-                    "x-label",
-                    "y-label",
-                    "panel-label",
-                    "figure-caption",
-                    "inspect-source",
-                ]
-                .iter()
-                .any(|id| !view.input(id).value().trim().is_empty())
-        })
-    })
-}
+pub use workspace::{has_input, retire, show, workspace_changed};
 
 impl View {
+    fn new(root: Element) -> Result<Rc<Self>, JsValue> {
+        let view = Rc::new(Self {
+            root,
+            handlers: RefCell::default(),
+            revision: Cell::new(0),
+            preview_id: Cell::new(0),
+            import_id: Cell::new(0),
+            importing: Cell::new(false),
+            imported: RefCell::default(),
+            mapping: RefCell::default(),
+            table: RefCell::default(),
+            download: RefCell::default(),
+            inspected: RefCell::default(),
+            inspection_id: Cell::new(0),
+        });
+        view.bind_controls()?;
+        view.update();
+        Ok(view)
+    }
+    fn has_input(&self) -> bool {
+        self.importing.get()
+            || !self.values().value().trim().is_empty()
+            || [
+                "title",
+                "x-label",
+                "y-label",
+                "panel-label",
+                "figure-caption",
+                "inspect-source",
+                "inspect-width",
+                "inspect-height",
+                "inspect-dpi",
+                "inspect-label",
+            ]
+            .iter()
+            .any(|id| {
+                let field = self.input(id);
+                field.value() != field.default_value() || field.matches(":invalid").unwrap_or(false)
+            })
+    }
     fn el(&self, id: &str) -> HtmlElement {
         self.root
             .query_selector(&format!("#{id}"))
@@ -245,6 +254,18 @@ impl View {
             let _ = self.el("error").focus();
         }
     }
+    async fn post(
+        &self,
+        path: &str,
+        body: &serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        // The shared client reads the current workspace header when sending.
+        // A file may have finished loading after its owner was detached.
+        if !self.root.is_connected() {
+            return Err("工作区已切换，请在原工作区重新提交。".into());
+        }
+        crate::api::post(path, body).await
+    }
     fn confirm(&self, message: &str) -> bool {
         self.values().value().trim().is_empty()
             || web_sys::window().is_some_and(|w| w.confirm_with_message(message).unwrap_or(false))
@@ -255,21 +276,48 @@ impl View {
         kind: &str,
         f: impl Fn(&Rc<View>, Event) + 'static,
     ) -> Result<(), JsValue> {
-        let view = Rc::clone(self);
-        bind(&self.el(id), kind, move |event| f(&view, event))
+        let weak = Rc::downgrade(self);
+        let handler = Handler::new(move |event| {
+            if let Some(view) = weak.upgrade() {
+                f(&view, event);
+            }
+        });
+        self.el(id)
+            .add_event_listener_with_callback(kind, handler.as_ref().unchecked_ref())?;
+        self.handlers.borrow_mut().push(handler);
+        Ok(())
     }
     fn bind_controls(self: &Rc<Self>) -> Result<(), JsValue> {
         self.bind_figures()?;
         self.on("method", "change", |v, _| {
-            v.select("layout").set_value("auto");
+            v.select("layout").set_value(
+                v.mapping
+                    .borrow()
+                    .layouts
+                    .get(v.method().action)
+                    .map_or("auto", String::as_str),
+            );
             v.update();
         })?;
-        for id in ["layout", "header", "delimiter"] {
+        self.on("layout", "change", |v, _| {
+            v.mapping
+                .borrow_mut()
+                .layouts
+                .insert(v.method().action, v.select("layout").value());
+            v.update();
+        })?;
+        for id in ["header", "delimiter"] {
             self.on(id, "change", |v, _| v.update())?;
         }
         self.on("mapping", "change", |v, _| {
             v.invalidate();
             v.reserve_columns();
+            if let Some(selected) = v.selected() {
+                v.mapping
+                    .borrow_mut()
+                    .selections
+                    .insert(v.method().action, selected);
+            }
             if let Some(t) = v.table.borrow().as_ref() {
                 v.preview(t)
             }
@@ -368,7 +416,7 @@ impl View {
             } else {
                 "/api/v1/analysis"
             };
-            let response = crate::api::post(path, &body).await;
+            let response = view.post(path, &body).await;
             if token != view.revision.get() {
                 return;
             }

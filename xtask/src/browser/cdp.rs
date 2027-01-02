@@ -1,6 +1,6 @@
 //! A synchronous DevTools client for our disposable Chrome target only.
-//! Rust drives the test. Runtime expressions are limited to DOM inspection
-//! and form input. Stream assertions inspect Chrome's actual network responses.
+//! Rust drives the test. Runtime expressions inspect the DOM, drive forms and
+//! load a local image to check interception. Streams use real network responses.
 use super::{LOCAL, POLL, Process, WAIT, isolated};
 use crate::Result;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -17,15 +17,21 @@ use tungstenite::{Message, WebSocket, client};
 
 // A navigation refresh and a form submission can use the same URL. Only the
 // response to the selected method and CDP request ID can satisfy this check.
-struct ExpectedDenial {
+struct ExpectedError {
     method: &'static str,
-    path: &'static str,
+    path: String,
+    status: u16,
     network_id: Option<String>,
 }
 
 struct NoteSave {
     url: String,
     network_id: Option<String>,
+}
+
+enum FetchProbe {
+    Loading(String),
+    Paused(String),
 }
 
 impl NoteSave {
@@ -59,14 +65,17 @@ pub(super) struct Page {
     finished: Vec<String>,
     expect_chat_error: bool,
     expect_provider_conflict: bool,
-    expect_access_denied: Option<ExpectedDenial>,
+    expected_error: Option<ExpectedError>,
     workspace_creates: usize,
     pub(super) chat_requests: usize,
     origin: String,
     cancel_reload: Option<bool>,
     held_request: Option<String>,
+    expected_get: Option<String>,
+    fetch_probe: Option<FetchProbe>,
     note_save: Option<NoteSave>,
     reject_preflight: Option<String>,
+    pub(super) figure_requests: usize,
     pub(super) external_preflights: usize,
     pub(super) native_runs: usize,
     pub(super) template_writes: usize,
@@ -171,14 +180,17 @@ impl Page {
             finished: Vec::new(),
             expect_chat_error: false,
             expect_provider_conflict: false,
-            expect_access_denied: None,
+            expected_error: None,
             workspace_creates: 0,
             chat_requests: 0,
             origin: origin.to_owned(),
             cancel_reload: None,
             held_request: None,
+            expected_get: None,
+            fetch_probe: None,
             note_save: None,
             reject_preflight: None,
+            figure_requests: 0,
             external_preflights: 0,
             native_runs: 0,
             template_writes: 0,
@@ -215,29 +227,48 @@ impl Page {
         Ok(())
     }
 
-    pub(super) fn expect_access_denied(&mut self) {
-        self.expect_access_denied = Some(ExpectedDenial {
-            method: "GET",
-            path: "/api/v1/access",
+    fn expect_error(&mut self, method: &'static str, path: &str, status: u16) {
+        assert!(self.expected_error.is_none(), "Unobserved API error");
+        self.expected_error = Some(ExpectedError {
+            method,
+            path: path.to_owned(),
+            status,
             network_id: None,
         });
+    }
+
+    pub(super) fn expect_access_denied(&mut self) {
+        self.expect_error("GET", "/api/v1/access", 401);
+    }
+
+    pub(super) fn save_removed_note(&mut self, workspace: &str, id: &str) -> Result<()> {
+        let path = format!("/api/v1/workspaces/{workspace}/experiences/{id}");
+        self.expect_error("PATCH", &path, 404);
+        self.click("#btn-save-experience")?;
+        self.text(".app-dialog", "原笔记已修改或删除")?;
+        if self.expected_error.is_some() {
+            return Err("Missing revision-bound update of the removed note".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn save_removed_excerpt(&mut self, workspace: &str) -> Result<()> {
+        let path = format!("/api/v1/workspaces/{workspace}/experiences");
+        self.expect_error("POST", &path, 404);
+        self.click("#btn-save-experience")?;
+        self.text(".app-dialog", "原文已变化")?;
+        if self.expected_error.is_some() {
+            return Err("Missing private note rejection after paper removal".into());
+        }
+        Ok(())
     }
 
     /// Drop authorization on a single fixture write. The real server must
     /// reject it, and signing in again must not replay the form submission.
     pub(super) fn expire_workspace_create(&mut self) -> Result<()> {
         let path = "/api/v1/workspaces";
-        self.expect_access_denied = Some(ExpectedDenial {
-            method: "POST",
-            path,
-            network_id: None,
-        });
-        self.call(
-            "Fetch.enable",
-            json!({"patterns": [{
-                "urlPattern":format!("{}{path}", self.origin), "requestStage":"Request"
-            }]}),
-        )?;
+        self.expect_error("POST", path, 401);
+        self.enable_fetch(&format!("{}{path}", self.origin), "Request")?;
         self.click("#btn-save-workspace")?;
         self.wait_for_intercept("Missing protected workspace creation")?;
         let id = self
@@ -257,7 +288,7 @@ impl Page {
     }
 
     pub(super) fn check_workspace_creates(&self, expected: usize) -> Result<()> {
-        if self.expect_access_denied.is_some() || self.workspace_creates != expected {
+        if self.expected_error.is_some() || self.workspace_creates != expected {
             return Err("Unexpected authentication result or repeated workspace submission".into());
         }
         Ok(())
@@ -267,19 +298,12 @@ impl Page {
     /// while the first is still unresolved, as on a slow connection.
     pub(super) fn expire_busy_chat(&mut self) -> Result<()> {
         let path = "/api/v1/status";
-        self.call(
-            "Fetch.enable",
-            json!({"patterns":[{"urlPattern":format!("{}{path}", self.origin),"requestStage":"Request"}]}),
-        )?;
+        self.enable_fetch(&format!("{}{path}", self.origin), "Request")?;
         self.click("#send-btn")?;
         self.wait_for_intercept("Missing model lookup")?;
         let _pending = self.held_request.take().ok_or("Expected a paused lookup")?;
         self.until("#chat-input", "e?.readOnly")?;
-        self.expect_access_denied = Some(ExpectedDenial {
-            method: "GET",
-            path,
-            network_id: None,
-        });
+        self.expect_error("GET", path, 401);
         self.click("#status-bar")?;
         self.click("#web-auth-save")?;
         self.wait_for_intercept("Missing status refresh")?;
@@ -297,6 +321,39 @@ impl Page {
         self.until("#chat-input", "e && !e.readOnly")?;
         self.call("Fetch.disable", json!({}))?;
         Ok(())
+    }
+
+    // Chrome can acknowledge Fetch.enable before the renderer starts pausing
+    // requests. Prove readiness with a detached image in this same tab. Only
+    // the read-only probe can repeat, never the action under test.
+    fn enable_fetch(&mut self, url: &str, stage: &str) -> Result<()> {
+        let prefix = format!("{}/favicon.ico?sm-fetch-{}-", self.origin, self.serial);
+        self.call("Fetch.enable", json!({"patterns":[
+            {"urlPattern":url, "requestStage":stage},
+            {"urlPattern":format!("{prefix}*"), "resourceType":"Image", "requestStage":"Request"}
+        ]}))?;
+        let until = Instant::now() + WAIT;
+        while Instant::now() < until {
+            match &self.fetch_probe {
+                None => {
+                    let url = format!("{prefix}{}", self.serial);
+                    self.fetch_probe = Some(FetchProbe::Loading(url.clone()));
+                    self.eval(&format!("void (new Image().src = {})", json!(url)))?;
+                }
+                Some(FetchProbe::Loading(_)) => {
+                    self.eval("document.readyState")?;
+                    if matches!(self.fetch_probe, Some(FetchProbe::Loading(_))) {
+                        thread::sleep(POLL);
+                    }
+                }
+                Some(FetchProbe::Paused(id)) => {
+                    self.call("Fetch.continueRequest", json!({"requestId":id}))?;
+                    self.fetch_probe = None;
+                    return Ok(());
+                }
+            }
+        }
+        Err("Chrome did not arm request interception in the fixture tab".into())
     }
 
     fn call(&mut self, method: &str, params: Value) -> Result<Value> {
@@ -340,6 +397,30 @@ impl Page {
         }
         let params = &event["params"];
         let request = params["requestId"].as_str().unwrap_or_default();
+        if let Some(FetchProbe::Loading(url)) = &self.fetch_probe
+            && event["sessionId"] == self.session
+        {
+            match event["method"].as_str() {
+                Some("Fetch.requestPaused") if params["request"]["url"] == *url => {
+                    if params["request"]["method"] != "GET"
+                        || params["resourceType"] != "Image"
+                        || params.get("responseStatusCode").is_some()
+                        || params.get("responseErrorReason").is_some()
+                        || request.is_empty()
+                    {
+                        return Err("Unexpected request interception probe".into());
+                    }
+                    self.fetch_probe = Some(FetchProbe::Paused(request.to_owned()));
+                    return Ok(());
+                }
+                Some("Network.responseReceived") if params["response"]["url"] == *url => {
+                    // This GET completed without pausing. Try a new URL.
+                    self.fetch_probe = None;
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
         match event["method"].as_str().unwrap_or_default() {
             "Page.javascriptDialogOpening" => {
                 if params["type"] != "beforeunload" || self.cancel_reload != Some(false) {
@@ -358,13 +439,15 @@ impl Page {
                     self.held_request = Some(request.to_owned());
                     return Ok(());
                 }
-                if params["request"]["method"] == "GET"
-                    && params["request"]["url"]
-                        == format!("{}/api/v1/self-evolution?workspace_id=second", self.origin)
-                    && params["responseStatusCode"] == 200
-                    && !request.is_empty()
-                    && self.held_request.is_none()
-                {
+                if let Some(url) = self.expected_get.take() {
+                    if params["request"]["method"] != "GET"
+                        || params["request"]["url"] != url
+                        || params["responseStatusCode"] != 200
+                        || request.is_empty()
+                        || self.held_request.is_some()
+                    {
+                        return Err("Unexpected intercepted list or note source response".into());
+                    }
                     self.held_request = Some(request.to_owned());
                     return Ok(());
                 }
@@ -384,18 +467,15 @@ impl Page {
                         .reject_preflight
                         .as_ref()
                         .is_some_and(|url| params["request"]["url"] == url.as_str())
-                        || self.expect_access_denied.as_ref().is_some_and(|expected| {
-                            params["request"]["method"] == expected.method
+                        || self.expected_error.as_ref().is_some_and(|expected| {
+                            expected.status == 401
+                                && params["request"]["method"] == expected.method
                                 && params["request"]["url"]
                                     == format!("{}{}", self.origin, expected.path)
                         }));
-                let note_or_paper = params["request"]["method"] == "GET"
+                let paper = params["request"]["method"] == "GET"
                     && params["request"]["url"].as_str().is_some_and(|url| {
-                        url.ends_with("/experiences?include_general=true")
-                            || url.starts_with(&format!(
-                                "{}/api/v1/workspaces/demo/papers/",
-                                self.origin
-                            ))
+                        url.starts_with(&format!("{}/api/v1/workspaces/demo/papers/", self.origin))
                     });
                 let chat_status = self.origin.starts_with("https://127.0.0.1:")
                     && params.get("responseStatusCode").is_none()
@@ -403,7 +483,7 @@ impl Page {
                     && params["request"]["url"] == format!("{}/api/v1/status", self.origin);
                 if self.held_request.is_some()
                     || request.is_empty()
-                    || (!chat_status && !note_or_paper && params["request"]["method"] != "POST")
+                    || (!chat_status && !paper && params["request"]["method"] != "POST")
                     || (!chat_status && !request_stage && params["responseStatusCode"] != 200)
                 {
                     return Err("Unexpected intercepted request".into());
@@ -424,12 +504,12 @@ impl Page {
             "Inspector.targetCrashed" => return Err("Chrome test renderer crashed".into()),
             "Network.requestWillBeSent" => {
                 let url = params["request"]["url"].as_str().unwrap_or_default();
-                if let Some(expected) = &mut self.expect_access_denied
+                if let Some(expected) = &mut self.expected_error
                     && params["request"]["method"] == expected.method
-                    && url.strip_prefix(&self.origin) == Some(expected.path)
+                    && url.strip_prefix(&self.origin) == Some(expected.path.as_str())
                 {
                     if request.is_empty() || expected.network_id.is_some() {
-                        return Err("Expected exactly one protected request".into());
+                        return Err("Expected one request for the selected API error".into());
                     }
                     expected.network_id = Some(request.to_owned());
                 }
@@ -478,6 +558,11 @@ impl Page {
                 if path.contains("/tools/rust/") && path.ends_with("/run") {
                     self.native_runs += 1;
                 }
+                if path.strip_prefix(&self.origin) == Some("/api/v1/figure")
+                    && params["request"]["method"] == "POST"
+                {
+                    self.figure_requests += 1;
+                }
                 if (path.ends_with("/external-tools") || path.contains("/external-tools/"))
                     && params["request"]["method"] != "GET"
                 {
@@ -500,14 +585,13 @@ impl Page {
                 if let Some(path) = url.strip_prefix(&self.origin)
                     && path.starts_with("/api/")
                 {
-                    if self.expect_access_denied.as_ref().is_some_and(|expected| {
+                    if let Some(expected) = self.expected_error.take_if(|expected| {
                         expected.path == path && expected.network_id.as_deref() == Some(request)
                     }) {
-                        self.expect_access_denied = None;
-                        if response["status"].as_f64() != Some(401.) {
+                        if response["status"].as_f64() != Some(f64::from(expected.status)) {
                             return Err(format!(
-                                "Expected HTTP 401 for {path}, received {}",
-                                response["status"]
+                                "Expected HTTP {} for {path}, received {}",
+                                expected.status, response["status"]
                             )
                             .into());
                         }
@@ -811,18 +895,44 @@ impl Page {
         self.eval(&expr)?;
         Ok(())
     }
+    pub(super) fn retain_node(&mut self, selector: &str) -> Result<String> {
+        self.call(
+            "Runtime.evaluate",
+            json!({"expression":Self::locator(selector)}),
+        )?["result"]["objectId"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| format!("Missing node: {selector}").into())
+    }
+    /// A workspace change detaches the old form. Follow its original element,
+    /// not the new form's identically named status field.
+    pub(super) fn await_retained_text(&mut self, id: String, text: &str) -> Result<()> {
+        let end = Instant::now() + WAIT;
+        let result = loop {
+            let response = match self.call("DOM.getOuterHTML", json!({"objectId":id})) {
+                Ok(response) => response,
+                Err(error) => break Err(error),
+            };
+            if response["outerHTML"]
+                .as_str()
+                .is_some_and(|html| html.contains(text))
+            {
+                break Ok(());
+            }
+            if Instant::now() >= end {
+                break Err(format!("Detached status did not contain {text}").into());
+            }
+            thread::sleep(POLL);
+        };
+        self.call("Runtime.releaseObject", json!({"objectId":id}))?;
+        result
+    }
     pub(super) fn upload(&mut self, selector: &str, file: &Path) -> Result<()> {
         // DOM.querySelector on the document cannot traverse the statistics
         // dialog's shadow root. Bind the real file input, never a synthetic File.
         if selector.starts_with("stats:") {
             self.until(selector, "e?.type==='file' && !e.disabled")?;
-            let node = self.call(
-                "Runtime.evaluate",
-                json!({"expression":Self::locator(selector)}),
-            )?;
-            let id = node["result"]["objectId"]
-                .as_str()
-                .ok_or("Missing statistics file input")?;
+            let id = self.retain_node(selector)?;
             let result = self.call(
                 "DOM.setFileInputFiles",
                 json!({"objectId":id,"files":[file]}),
@@ -935,10 +1045,7 @@ impl Page {
     /// stage. The disposable service must never forward a test to a provider.
     pub(super) fn check_search_ime(&mut self) -> Result<()> {
         let url = format!("{}/api/v1/papers/search*", self.origin);
-        self.call(
-            "Fetch.enable",
-            json!({"patterns":[{"urlPattern":url,"requestStage":"Request"}]}),
-        )?;
+        self.enable_fetch(&url, "Request")?;
         self.ime_enter()?;
         self.until("#paper-search-results", "e && !e.textContent")?;
         self.until("#btn-run-paper-search", "e && !e.disabled")?;
@@ -963,10 +1070,7 @@ impl Page {
             "{}/api/v1/workspaces/{workspace}/papers/upload*",
             self.origin
         );
-        self.call(
-            "Fetch.enable",
-            json!({"patterns":[{"urlPattern":path,"requestStage":"Request"}]}),
-        )?;
+        self.enable_fetch(&path, "Request")?;
         self.click("#btn-save-paper")?;
         self.until("#btn-save-paper", "e?.disabled")?;
         self.text("#btn-cancel-paper", "停止导入")?;
@@ -991,10 +1095,7 @@ impl Page {
     /// timestamp, without replacing the fixture file or changing the library.
     pub(super) fn stale_archive_paper(&mut self) -> Result<()> {
         let path = format!("{}/api/v1/workspaces/demo/papers/*", self.origin);
-        self.call(
-            "Fetch.enable",
-            json!({"patterns":[{"urlPattern":path,"requestStage":"Response"}]}),
-        )?;
+        self.enable_fetch(&path, "Response")?;
         self.click(".app-dialog .btn-primary")?;
         self.wait_for_intercept("No paper recheck before creating an archive draft")?;
         let id = self.held_request.take().ok_or("Missing paper request")?;
@@ -1027,12 +1128,10 @@ impl Page {
             url: path.clone(),
             network_id: None,
         });
-        self.call(
-            "Fetch.enable",
-            json!({"patterns":[{"urlPattern":path,"requestStage":"Request"}]}),
-        )?;
+        self.enable_fetch(&path, "Request")?;
+        self.until("#exp-summary", "e === document.activeElement")?;
         self.key("Enter", 2)?;
-        self.wait_for_intercept("Ctrl+Enter did not start the note submission")?;
+        self.wait_for_intercept("No note POST was intercepted after Ctrl+Enter")?;
         self.until("#btn-save-experience", "e?.disabled")?;
         // Pause the *same* request again after the server has committed it.
         // A disabled button alone only tells us that a handler was entered.
@@ -1051,42 +1150,65 @@ impl Page {
     }
     pub(super) fn hold_template_write(&mut self) -> Result<()> {
         let path = format!("{}/api/v1/self-evolution/generate", self.origin);
-        self.call(
-            "Fetch.enable",
-            json!({"patterns":[{"urlPattern":path,"requestStage":"Response"}]}),
-        )?;
+        self.enable_fetch(&path, "Response")?;
         self.click("#btn-save-artifact")?;
         self.wait_for_intercept("Template write did not reach the response stage")
     }
 
     pub(super) fn fail_template_refresh(&mut self) -> Result<()> {
-        let path = format!("{}/api/v1/self-evolution?workspace_id=second", self.origin);
-        self.call(
-            "Fetch.enable",
-            json!({"patterns":[{"urlPattern":path,"requestStage":"Response"}]}),
-        )?;
-        self.click("#btn-save-artifact")?;
-        self.wait_for_intercept("No template list refresh after a committed write")?;
-        let id = self.held_request.take().ok_or("Missing template list")?;
+        self.fail_refresh(
+            "/api/v1/self-evolution?workspace_id=second",
+            "#btn-save-artifact",
+            "模板已保存，列表未更新",
+        )
+    }
+
+    pub(super) fn fail_note_refresh(&mut self, workspace: &str) -> Result<()> {
+        self.fail_refresh(
+            &format!("/api/v1/workspaces/{workspace}/experiences?include_general=true"),
+            "#btn-save-experience",
+            "笔记已保存，列表未更新",
+        )
+    }
+
+    fn pause_get(&mut self, route: &str) -> Result<()> {
+        let path = format!("{}{route}", self.origin);
+        self.expected_get = Some(path.clone());
+        self.enable_fetch(&path, "Response")
+    }
+
+    pub(super) fn hold_note_source(
+        &mut self,
+        workspace: &str,
+        id: &str,
+        revision: u64,
+    ) -> Result<()> {
+        self.pause_get(&format!(
+            "/api/v1/workspaces/{workspace}/experiences/{id}/source?revision={revision}"
+        ))?;
+        self.click("[data-action=source-experience]")?;
+        self.wait_for_intercept("No revision-bound source lookup")
+    }
+
+    fn fail_refresh(&mut self, route: &str, save: &str, message: &str) -> Result<()> {
+        self.pause_get(route)?;
+        self.click(save)?;
+        self.wait_for_intercept("No list refresh after a committed write")?;
+        let id = self.held_request.take().ok_or("Missing list response")?;
         self.call(
             "Fetch.failRequest",
             json!({"requestId":id,"errorReason":"Failed"}),
         )?;
         self.call("Fetch.disable", json!({}))?;
-        self.text("#toast-container", "模板已保存，列表未更新")
+        self.text("#toast-container", message)
     }
 
     /// Arrange for the note list to arrive after the pointer has settled
     /// over Save. The original screen coordinate must still hit that button.
     pub(super) fn resume_note_and_save(&mut self, ws: &str, text: &str, title: &str) -> Result<()> {
-        let path = format!(
-            "{}/api/v1/workspaces/{ws}/experiences?include_general=true",
-            self.origin
-        );
-        self.call(
-            "Fetch.enable",
-            json!({"patterns":[{"urlPattern":path,"requestStage":"Response"}]}),
-        )?;
+        self.pause_get(&format!(
+            "/api/v1/workspaces/{ws}/experiences?include_general=true"
+        ))?;
         self.fill("#exp-ws-select", ws)?;
         self.value("#exp-summary", text)?;
         self.until("#exp-scope", "e?.disabled")?;
@@ -1107,6 +1229,32 @@ impl Page {
         }
         self.dispatch_click(&point)
     }
+    pub(super) fn hold_figure_response(&mut self) -> Result<()> {
+        let url = format!("{}/api/v1/figure", self.origin);
+        self.enable_fetch(&url, "Response")?;
+        self.click("stats:#sample button.primary")?;
+        self.wait_for_intercept("No chart response to hold")
+    }
+    /// Run both event handlers in one task, before a File read can resolve.
+    pub(super) fn inspect_then_switch(&mut self, workspace: &str) -> Result<()> {
+        self.until(
+            "stats:#inspect-run",
+            "e && !e.disabled && e.getClientRects().length",
+        )?;
+        let run = Self::locator("stats:#inspect-run");
+        let status = Self::locator("stats:#inspect-result");
+        let workspace = json!(workspace);
+        let started = self.eval(&format!(
+            "{run}.click(); {run}.disabled && {status}.textContent.includes('正在检查') &&
+            (document.querySelector('#statistics-dialog').close(),
+             document.querySelector('#global-ws-select').value={workspace},
+             document.querySelector('#global-ws-select').dispatchEvent(new Event('change',{{bubbles:true}})))"
+        ))?;
+        if started != true {
+            return Err("Inspection did not start before switching workspace".into());
+        }
+        Ok(())
+    }
     pub(super) fn hold_external_preflight(&mut self, ws: &str, stage: &str) -> Result<()> {
         let path = format!(
             "{}/api/v1/workspaces/{ws}/external-tools/python/chart/prepare",
@@ -1115,10 +1263,7 @@ impl Page {
         if stage == "Request" {
             self.reject_preflight = Some(path.clone());
         }
-        self.call(
-            "Fetch.enable",
-            json!({"patterns":[{"urlPattern":path,"requestStage":stage}]}),
-        )?;
+        self.enable_fetch(&path, stage)?;
         self.click(".app-dialog .btn-primary")?;
         self.wait_for_intercept("External preflight was not observed")
     }

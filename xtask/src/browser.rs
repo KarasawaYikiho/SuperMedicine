@@ -275,11 +275,11 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
     let outcome = if diagnostics_only {
         outcome
     } else if scenario == Some("notes") {
-        outcome.and_then(|()| lifecycle::editor(&mut page))
+        outcome.and_then(|()| lifecycle::editor(&mut page, &app, dir))
     } else {
         outcome
             .and_then(|()| permissions::check(&mut page, &app, dir))
-            .and_then(|()| lifecycle::editor(&mut page))
+            .and_then(|()| lifecycle::editor(&mut page, &app, dir))
             .and_then(|()| external_tools::check(&mut page, &app, dir))
             .and_then(|()| logs::check(&mut page, &app, dir))
             .and_then(|()| scenario::check(&mut page, &app, dir, &downloads, &model))

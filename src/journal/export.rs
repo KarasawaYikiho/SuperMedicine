@@ -105,6 +105,7 @@ mod tests {
             summary: "表 1\n~~~~\n<script>raw</script>\n\t原文".into(),
             tags: vec!["<i>tag</i>".into()],
             revision: 3,
+            has_source: false,
             updated_at: "2027-01-01".into(),
         };
         let text = NoteExport::markdown(&[note]);

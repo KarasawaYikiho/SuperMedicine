@@ -6,7 +6,7 @@ mod matches;
 mod preview;
 mod view;
 
-use crate::{api, chat, dom::*};
+use crate::{api, chat, dom::*, notes::ReaderExcerpt};
 use serde::Deserialize;
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 use wasm_bindgen::{JsCast, JsValue};
@@ -66,6 +66,7 @@ impl Position {
 struct Paper {
     id: String,
     imported_at: String,
+    updated_at: String,
     pages: u32,
     #[serde(default)]
     title: String,
@@ -94,8 +95,44 @@ struct Target {
     from_search: bool,
 }
 
+/// Ordinary search results can locate a phrase by text. A saved excerpt
+/// must keep its precise coordinates, including on a failed request's retry.
+enum Destination {
+    Paper(Option<u32>, String),
+    Source(ReaderExcerpt),
+}
+
+impl Destination {
+    fn matches(&self, key: &Key, paper: &Paper) -> bool {
+        match self {
+            Self::Paper(..) => true,
+            Self::Source(source) => {
+                source.instance_id == key.instance
+                    && source.paper_id == key.id
+                    && source.paper_id == paper.id
+                    && source.imported_at == paper.imported_at
+                    && source.updated_at == paper.updated_at
+                    && source.title == paper.title
+                    && (1..=paper.pages).contains(&source.page)
+                    && !source.excerpt.is_empty()
+                    && source
+                        .start_byte
+                        .checked_add(source.excerpt.len())
+                        .is_some()
+            }
+        }
+    }
+
+    fn position(self) -> (Option<u32>, String, Option<usize>) {
+        match self {
+            Self::Paper(page, text) => (page, text, None),
+            Self::Source(source) => (Some(source.page), source.excerpt, Some(source.start_byte)),
+        }
+    }
+}
+
 enum Retry {
-    Open(Option<u32>, String),
+    Open(Destination),
     Read(Target),
 }
 
@@ -118,6 +155,8 @@ impl Job {
 
 struct Reader {
     key: Key,
+    title: String,
+    updated_at: String,
     position: Position,
     pages: u32,
     displayed: u32,
@@ -251,9 +290,23 @@ pub fn forget(instance: &str, id: Option<&str>) {
 }
 
 pub fn open(id: &str, page: Option<u32>, excerpt: &str) -> Ui {
+    open_at(id, Destination::Paper(page, excerpt.to_owned()))
+}
+
+pub(super) fn open_source(source: ReaderExcerpt) -> Ui {
+    let id = source.paper_id.clone();
+    open_at(&id, Destination::Source(source))
+}
+
+fn open_at(id: &str, destination: Destination) -> Ui {
     let (workspace, instance) = crate::workspace().ok_or("请先选择工作区。")?;
     if id.trim().is_empty() {
         return Err("请先选择论文。".into());
+    }
+    if let Destination::Source(source) = &destination
+        && (source.instance_id != instance || source.paper_id != id)
+    {
+        return Err("摘录不属于当前工作区或论文，请刷新笔记。".into());
     }
     close();
     let key = Key {
@@ -270,6 +323,8 @@ pub fn open(id: &str, page: Option<u32>, excerpt: &str) -> Ui {
     dialog().show_modal()?;
     ACTIVE.set(Some(Reader {
         key: key.clone(),
+        title: String::new(),
+        updated_at: String::new(),
         position: Position::default(),
         pages: 0,
         displayed: 0,
@@ -283,7 +338,6 @@ pub fn open(id: &str, page: Option<u32>, excerpt: &str) -> Ui {
         bookmarks: bookmarks::Panel::default(),
     }));
     view::ready();
-    let excerpt = excerpt.to_owned();
     task(async move {
         if signal.aborted() || !key.current() {
             return Ok(());
@@ -299,15 +353,24 @@ pub fn open(id: &str, page: Option<u32>, excerpt: &str) -> Ui {
                 .ok_or_else(|| "论文标识不一致，请刷新论文库。".into())
         });
         match result {
-            Ok(paper) => verified(key, paper, page, excerpt),
-            Err(error) => failed(error, Retry::Open(page, excerpt)),
+            Ok(paper) if destination.matches(&key, &paper) => verified(key, paper, destination),
+            Ok(_) => {
+                active(|r| r.request = None);
+                text(
+                    "reader-page-status",
+                    "论文已变化，请关闭阅读器并从最新笔记打开原文。",
+                );
+                view::ready();
+            }
+            Err(error) => failed(error, Retry::Open(destination)),
         }
         Ok(())
     });
     Ok(())
 }
 
-fn verified(key: Key, mut paper: Paper, requested: Option<u32>, excerpt: String) {
+fn verified(key: Key, mut paper: Paper, destination: Destination) {
+    let (requested, excerpt, start_byte) = destination.position();
     if paper.title.trim().is_empty() {
         paper.title = "未命名论文".into();
     }
@@ -326,6 +389,8 @@ fn verified(key: Key, mut paper: Paper, requested: Option<u32>, excerpt: String)
     active(|r| {
         r.request = None;
         r.position = pos;
+        r.title = paper.title.clone();
+        r.updated_at = paper.updated_at.clone();
         r.pages = paper.pages;
         r.format = paper.format.trim_start_matches('.').to_uppercase();
     });
@@ -345,6 +410,7 @@ fn verified(key: Key, mut paper: Paper, requested: Option<u32>, excerpt: String)
         read(Target {
             page,
             excerpt,
+            start_byte,
             top,
             ..Default::default()
         });
@@ -363,8 +429,8 @@ fn failed(error: JsValue, retry: Retry) {
 
 fn retry() {
     match active(|r| (r.key.id.clone(), r.retry.take())) {
-        Some((id, Some(Retry::Open(page, excerpt)))) => {
-            if let Err(e) = open(&id, page, &excerpt) {
+        Some((id, Some(Retry::Open(destination)))) => {
+            if let Err(e) = open_at(&id, destination) {
                 warn(&api::reason(&e));
             }
         }
@@ -397,6 +463,7 @@ fn read(target: Target) {
         r.displayed = page;
         r.content = None;
         r.selection.clear();
+        r.bookmarks.highlight = None;
         r.retry = None;
         (
             r.key.clone(),
@@ -466,9 +533,10 @@ fn loaded(target: Target, content: Rc<str>) {
     if let Some(start) = target.start_byte {
         let range = bookmarks::locate(&content, start, &target.excerpt);
         if !target.excerpt.is_empty() && range.is_none() {
-            text("reader-page-status", "书签与当前原文不符，请刷新后重试。");
+            text("reader-page-status", "摘录与当前原文不符，请刷新后重试。");
         }
-        view::render(range);
+        view::render(range.clone());
+        active(|r| r.bookmarks.highlight = range);
     } else if !target.excerpt.is_empty() && el("reader-find").hidden() {
         let range = content
             .find(&target.excerpt)
@@ -487,6 +555,53 @@ fn loaded(target: Target, content: Rc<str>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_note_reopens_the_reviewed_import_and_keeps_the_second_occurrence() {
+        let key = Key {
+            workspace: "lab".into(),
+            instance: "current".into(),
+            id: "report".into(),
+        };
+        let mut paper: Paper = serde_json::from_value(serde_json::json!({
+            "id":"report","imported_at":"first","updated_at":"second","title":"示例","pages":3
+        }))
+        .unwrap();
+        let source = ReaderExcerpt {
+            instance_id: "current".into(),
+            paper_id: "report".into(),
+            imported_at: "first".into(),
+            updated_at: "second".into(),
+            title: "示例".into(),
+            page: 3,
+            start_byte: "🧭同一句\n".len(),
+            excerpt: "同一句".into(),
+        };
+        let destination = Destination::Source(source);
+        assert!(destination.matches(&key, &paper));
+        let mut other = key.clone();
+        other.instance = "replacement".into();
+        assert!(!destination.matches(&other, &paper));
+        paper.pages = 2;
+        assert!(!destination.matches(&key, &paper));
+        paper.pages = 3;
+        paper.imported_at = "reimported".into();
+        assert!(!destination.matches(&key, &paper));
+        paper.imported_at = "first".into();
+        paper.title = "已更名".into();
+        assert!(!destination.matches(&key, &paper));
+        paper.title = "示例".into();
+        paper.updated_at = "third".into();
+        assert!(!destination.matches(&key, &paper));
+
+        let (page, text, offset) = destination.position();
+        assert_eq!(page, Some(3));
+        let body = "🧭同一句\n同一句";
+        let offset = offset.unwrap();
+        let range = bookmarks::locate(body, offset, &text).unwrap();
+        assert_eq!(range.start, body.rfind(&text).unwrap());
+        assert_eq!(bookmarks::locate("同一句", offset, &text), None);
+    }
 
     fn saved() -> Option<Position> {
         Some(Position {

@@ -20,6 +20,8 @@ pub enum Problem {
     ContextExpired,
     ModelChanged,
     Busy,
+    NoteConflict,
+    ExcerptConflict,
 }
 impl Problem {
     fn parse(data: &Value) -> Option<Self> {
@@ -27,6 +29,10 @@ impl Problem {
             "context_expired" => Some(Self::ContextExpired),
             "model_changed" => Some(Self::ModelChanged),
             "busy" => Some(Self::Busy),
+            "note_changed" | "note_not_found" => Some(Self::NoteConflict),
+            "paper_changed" | "paper_not_found" | "page_not_found" | "invalid_selection" => {
+                Some(Self::ExcerptConflict)
+            }
             _ => None,
         }
     }
@@ -35,6 +41,8 @@ impl Problem {
             Self::ContextExpired => "SuperMedicineContextExpired",
             Self::ModelChanged => "SuperMedicineModelChanged",
             Self::Busy => "SuperMedicineBusy",
+            Self::NoteConflict => "SuperMedicineNoteConflict",
+            Self::ExcerptConflict => "SuperMedicineExcerptConflict",
         }
     }
     pub fn matches(self, error: &JsValue) -> bool {
@@ -61,6 +69,8 @@ pub fn reason(error: &JsValue) -> String {
         Problem::ContextExpired,
         Problem::ModelChanged,
         Problem::Busy,
+        Problem::NoteConflict,
+        Problem::ExcerptConflict,
     ]
     .into_iter()
     .any(|p| p.matches(error))
@@ -423,6 +433,13 @@ mod tests {
             ("context_expired", Some(Problem::ContextExpired)),
             ("model_changed", Some(Problem::ModelChanged)),
             ("busy", Some(Problem::Busy)),
+            ("note_changed", Some(Problem::NoteConflict)),
+            ("note_not_found", Some(Problem::NoteConflict)),
+            ("paper_changed", Some(Problem::ExcerptConflict)),
+            ("paper_not_found", Some(Problem::ExcerptConflict)),
+            ("page_not_found", Some(Problem::ExcerptConflict)),
+            ("invalid_selection", Some(Problem::ExcerptConflict)),
+            ("workspace_changed", None),
             ("invalid_input", None),
         ] {
             let frame = serde_json::json!({"type":"error","error":{"message":"context_expired","code":code}});

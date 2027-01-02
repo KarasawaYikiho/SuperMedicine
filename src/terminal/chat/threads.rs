@@ -224,7 +224,7 @@ impl Screen {
         let book = self.chat_book()?;
         let index = book.create()?;
         let next = &mut book.recent[index];
-        next.archive_draft = true;
+        next.recalled_draft = true;
         next.caret = question.len();
         next.draft = question;
         let id = next.id;

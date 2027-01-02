@@ -29,6 +29,7 @@ fn retire(instance: &str) {
     papers::retire(instance);
     reader::forget(instance, None);
     chat::retire(instance);
+    statistics::retire(instance);
     records::retire(instance);
     tools::retire(instance);
 }
@@ -40,6 +41,7 @@ fn workspace_changed() {
     activity::clear();
     artifacts::clear();
     tools::reset();
+    statistics::workspace_changed();
     chat::select_workspace();
     if let Err(error) = records::reset() {
         warn(&api::reason(&error));

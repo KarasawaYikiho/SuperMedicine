@@ -38,7 +38,7 @@ use serde_json::Value;
 #[cfg(test)]
 use serde_json::json;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io::{self, IsTerminal},
     sync::mpsc,
     time::Duration,
@@ -348,6 +348,9 @@ impl Screen {
     }
 
     fn insert(&mut self, text: &str) {
+        self.insert_text(text, false);
+    }
+    fn insert_text(&mut self, text: &str, recalled: bool) {
         if text.len() > 16000 {
             self.notice = "单次最多输入 4000 字，原内容已保留。".into();
             return;
@@ -374,7 +377,7 @@ impl Screen {
         if chat
             && self.ws.is_some()
             && self.text().is_empty()
-            && let Err(error) = self.begin_chat_input()
+            && let Err(error) = self.begin_chat_input(recalled)
         {
             self.notice = error.to_string();
             return;
@@ -532,6 +535,15 @@ impl Screen {
             _ => None,
         }
     }
+    fn workspace_list(&mut self, app: &App) -> Result<Vec<Workspace>> {
+        // Only a complete, successful listing can retire drafts from another
+        // client. A recreated workspace may have the same ID but a new instance.
+        let all = app.library.workspaces()?;
+        let live: HashSet<_> = all.iter().map(|w| w.instance_id.as_str()).collect();
+        self.parked.retain(|id, _| live.contains(id.as_str()));
+        self.chats.retain(|id, _| live.contains(id.as_str()));
+        Ok(all)
+    }
     fn summary(&mut self, app: &App) -> Result<String> {
         if self.page == THEME {
             return Ok(self.theme.describe());
@@ -550,7 +562,7 @@ impl Screen {
         let mut lines = Vec::new();
         match self.page {
             0 => {
-                let all = lib.workspaces()?;
+                let all = self.workspace_list(app)?;
                 lines.push(format!(
                     "{} 个工作区    {} 篇文献",
                     all.len(),
@@ -581,14 +593,17 @@ impl Screen {
                                 "按 4 检索原文，按 5 提问。"
                             }
                             Some(_) => "按 4 检索原文，按 8 查看模型配置。",
-                            None => "工作区已变更。按 2 重新选择。",
+                            None => {
+                                self.retire_workspace();
+                                "工作区已变更。按 2 重新选择。"
+                            }
                         }
                     }
                 };
                 lines.push(next.to_owned());
             }
             1 => {
-                let workspaces = lib.workspaces()?;
+                let workspaces = self.workspace_list(app)?;
                 if let Some(current) = &self.ws {
                     if !workspaces
                         .iter()
@@ -951,10 +966,10 @@ impl Screen {
         if self.page == 4
             && self.focus == Focus::Editor
             && value.starts_with('/')
-            && self.archive_draft()
+            && self.recalled_draft()
         {
             return Err(Error::Invalid(
-                "存档问题以 / 开头，未执行命令。请在开头补充提问文字，或清空草稿后再输入命令。",
+                "调回的问题以 / 开头，未执行命令。请在开头补充提问文字，或清空草稿后再输入命令。",
             ));
         }
         if self.focus == Focus::Editor && self.page == 4 && value == "/help" {

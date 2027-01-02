@@ -168,7 +168,10 @@ pub(super) fn render(range: Option<Range<usize>>) {
     } else {
         node.set_text_content(Some(&content));
     }
-    active(|r| r.selection.clear());
+    active(|r| {
+        r.selection.clear();
+        r.bookmarks.highlight = None;
+    });
     text("reader-selection-info", SELECT);
     bookmarks::controls();
     disable("reader-quote", true);

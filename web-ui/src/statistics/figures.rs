@@ -190,7 +190,7 @@ impl View {
             .btoa(&data)
             .map_err(|_| "文件编码失败。")?;
         body["params"]["file"] = json!({"format":ext,"base64":encoded});
-        crate::api::post("/api/v1/figure", &body).await
+        self.post("/api/v1/figure", &body).await
     }
     fn show_inspection(&self, data: Value) {
         let result = &data["output"];

@@ -520,7 +520,7 @@ fn copied_commands_are_literal_until_the_draft_is_cleared_even_after_a_switch() 
         s.edit(Key::Backspace);
     }
     command(&mut s, &app, &rt, "/history");
-    assert!(!s.archive_draft() && s.task.is_none() && s.pending.is_none());
+    assert!(!s.recalled_draft() && s.task.is_none() && s.pending.is_none());
 }
 
 #[test]

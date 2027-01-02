@@ -62,6 +62,7 @@ pub(super) fn routes() -> Router<App> {
         .route("/workspaces/{ws}/search", get(search))
         .route("/papers/search", get(lookup))
         .route("/workspaces/{ws}/experiences", get(notes).post(create_note))
+        .route("/workspaces/{ws}/experiences/{id}/source", get(note_source))
         .route(
             "/workspaces/{ws}/experiences/{id}",
             get(note).patch(update_note).delete(delete_note),
@@ -390,13 +391,48 @@ async fn import_online(
 struct NoteList {
     include_general: bool,
 }
+
+#[derive(serde::Serialize)]
+struct NoteView {
+    #[serde(flatten)]
+    note: journal::Note,
+    has_source: bool,
+}
+
+fn note_view(note: journal::Note) -> NoteView {
+    NoteView {
+        has_source: note.has_source,
+        note,
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NoteSourceQuery {
+    revision: u64,
+}
+
+async fn note_source(
+    State(app): State<App>,
+    h: HeaderMap,
+    Path((ws, id)): Path<(String, String)>,
+    Query(query): Query<NoteSourceQuery>,
+) -> Reply {
+    let library = bound(&app, &h, &ws)?;
+    payload(
+        app.blocking(move || Ok(library.note_source(&ws, &id, query.revision)?))
+            .await?,
+    )
+}
+
 async fn notes(
     State(app): State<App>,
     h: HeaderMap,
     Path(ws): Path<String>,
     Query(query): Query<NoteList>,
 ) -> Reply {
-    payload(bound(&app, &h, &ws)?.notes(&ws, query.include_general)?)
+    let items = bound(&app, &h, &ws)?.notes(&ws, query.include_general)?;
+    payload(items.into_iter().map(note_view).collect::<Vec<_>>())
 }
 async fn export(
     State(app): State<App>,
@@ -429,14 +465,22 @@ async fn create_note(
     Path(ws): Path<String>,
     Json(body): Json<NoteEdit>,
 ) -> Reply {
-    payload(bound(&app, &h, &ws)?.save_note(&ws, None, body)?)
+    let library = bound(&app, &h, &ws)?;
+    // A reader excerpt also verifies the archived paper, potentially 64 MiB.
+    if body.source.is_none() {
+        return payload(note_view(library.save_note(&ws, None, body)?));
+    }
+    payload(note_view(
+        app.blocking(move || Ok(library.save_note(&ws, None, body)?))
+            .await?,
+    ))
 }
 async fn note(
     State(app): State<App>,
     h: HeaderMap,
     Path((ws, id)): Path<(String, String)>,
 ) -> Reply {
-    payload(bound(&app, &h, &ws)?.note(&ws, &id)?)
+    payload(note_view(bound(&app, &h, &ws)?.note(&ws, &id)?))
 }
 async fn update_note(
     State(app): State<App>,
@@ -444,7 +488,11 @@ async fn update_note(
     Path((ws, id)): Path<(String, String)>,
     Json(body): Json<NoteEdit>,
 ) -> Reply {
-    payload(bound(&app, &h, &ws)?.save_note(&ws, Some(&id), body)?)
+    payload(note_view(bound(&app, &h, &ws)?.save_note(
+        &ws,
+        Some(&id),
+        body,
+    )?))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -128,7 +128,7 @@ body:has(#paper-reader[open]) { overflow: hidden; }
 .reader-foot { min-height: 52px; border-top: 1px solid var(--border); justify-content: space-between; }
 .reader-foot button { flex: none; }
 #reader-selection-info { margin-right: auto; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-#reader-save-bookmark, #reader-show-bookmarks[aria-expanded="true"] { color: var(--accent); }
+#reader-note, #reader-save-bookmark, #reader-show-bookmarks[aria-expanded="true"] { color: var(--accent); }
 #reader-show-bookmarks[aria-expanded="true"] { background: var(--tint); }
 #reader-bookmarks { flex: none; max-height: clamp(86px, 32dvh, 280px); border-top: 1px solid var(--border); background: var(--surface); padding-inline: 14px; }
 #reader-bookmarks:not([hidden]) { display: flex; flex-direction: column; }
@@ -148,6 +148,7 @@ body:has(#paper-reader[open]) { overflow: hidden; }
     #reader-document .reader-foot { gap: 6px; padding-inline: 8px; }
     #reader-selection-info { font-size: 12px; }
     #reader-selection-info:not([data-selection]) { visibility: hidden; }
+    .reader-foot:has(#reader-note:not([hidden])) .text-button { padding-inline: 3px; }
 }
 #reader-quote:not(:disabled) { color: var(--accent); background: var(--tint); border-color: transparent; }
 #reader-grip { position: absolute; left: clamp(365px, var(--reader-split), 100% - 340px); top: 0; bottom: 0; width: 9px; transform: translateX(-50%); cursor: col-resize; touch-action: none; }

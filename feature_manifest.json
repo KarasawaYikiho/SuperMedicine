@@ -2499,7 +2499,7 @@
       "feature_id": "web:GET /api/v1/workspaces/{workspace_id}/experiences",
       "category": "web",
       "entrypoint": "GET /api/v1/workspaces/{workspace_id}/experiences",
-      "expected_result": "Lists workspace notes and includes general notes only on request.",
+      "expected_result": "List private notes and include general notes only on request. Indicate which notes have a source without listing locations or reading paper contents.",
       "rust": {
         "status": "implemented",
         "evidence": [
@@ -2573,7 +2573,7 @@
       "feature_id": "web:PATCH /api/v1/workspaces/{workspace_id}/experiences/{experience_id}",
       "category": "web",
       "entrypoint": "PATCH /api/v1/workspaces/{workspace_id}/experiences/{experience_id}",
-      "expected_result": "Updates the selected note in its scope.",
+      "expected_result": "Update only the reviewed revision and scope. Keep a verified source when changing a title, tags or comment, and detach it when the quoted passage changes.",
       "rust": {
         "status": "implemented",
         "evidence": [
@@ -2837,7 +2837,7 @@
       "feature_id": "web:POST /api/v1/workspaces/{workspace_id}/experiences",
       "category": "web",
       "entrypoint": "POST /api/v1/workspaces/{workspace_id}/experiences",
-      "expected_result": "Stores a workspace note and requires explicit confirmation for general notes.",
+      "expected_result": "Require explicit confirmation for new notes. Save a reader excerpt only as a private note after checking the workspace, import, metadata and exact UTF-8 selection.",
       "rust": {
         "status": "implemented",
         "evidence": [
@@ -4251,7 +4251,7 @@
       "feature_id": "native:statistics-workbench",
       "category": "native",
       "entrypoint": "Web / Desktop > 统计与绘图",
-      "expected_result": "Parses local tabular data, checks selected columns and numeric values, builds analysis or chart requests and exports results.",
+      "expected_result": "Keep data, mappings, figure settings and results separate for each workspace instance and the unassigned view. Preserve adjacent binary64 measurements through export and chart redraw.",
       "rust": {
         "status": "implemented",
         "evidence": [
@@ -4750,6 +4750,46 @@
         "evidence": [
           "bookmarks",
           "reader"
+        ]
+      }
+    },
+    {
+      "feature_id": "reader:excerpt-notes",
+      "category": "reader",
+      "entrypoint": "Web / Desktop > 论文阅读器 > 记笔记 | 研究笔记 > 原文",
+      "expected_result": "Prepare a private draft from a selection or a bookmarked passage. Keep the current editor intact, return to the selected occurrence and preserve the note if the paper is removed. Do not send the selection to a model.",
+      "rust": {
+        "status": "implemented",
+        "evidence": [
+          "notes",
+          "reader",
+          "browser"
+        ]
+      }
+    },
+    {
+      "feature_id": "web:GET /api/v1/workspaces/{workspace_id}/experiences/{experience_id}/source",
+      "category": "web",
+      "entrypoint": "GET /api/v1/workspaces/{workspace_id}/experiences/{experience_id}/source?revision={revision}",
+      "expected_result": "Resolve a linked private note at its reviewed revision. Verify the original, page and selected occurrence. Reject stale revisions and other workspaces. Omit the location from exports.",
+      "rust": {
+        "status": "implemented",
+        "evidence": [
+          "notes",
+          "reader"
+        ]
+      }
+    },
+    {
+      "feature_id": "native:note-conflict-recovery",
+      "category": "native",
+      "entrypoint": "Web / Desktop > 研究笔记 > 转为新草稿",
+      "expected_result": "Keep edits when a saved note or source changes. Convert to a private draft only on confirmation, preserve later edits through late receipts and distinguish a failed refresh from a failed write.",
+      "rust": {
+        "status": "implemented",
+        "evidence": [
+          "notes",
+          "browser"
         ]
       }
     },
@@ -5385,12 +5425,15 @@
       "notes": {
         "files": [
           "src/journal.rs",
+          "shared/reader_excerpt.rs",
+          "src/library/note_sources.rs",
           "src/web/library.rs",
           "web-ui/src/notes.rs",
+          "web-ui/src/notes/draft.rs",
           "src/journal/export.rs",
           "src/cli.rs"
         ],
-        "verify": "Edit a private note from two views. Reject stale changes, keep shared notes out of default exports and preserve plain text."
+        "verify": "Delete a note from another client, recover the draft and save once. Revisit the second of two identical passages and check exports for private location data. Remove the paper and verify that both the note and any unsaved comment survive."
       },
       "logs": {
         "files": [
@@ -5735,17 +5778,23 @@
       "stat_ui": {
         "files": [
           "web-ui/src/statistics/mod.rs",
+          "web-ui/src/statistics/workspace.rs",
+          "web-ui/src/statistics/figures.rs",
           "web-ui/src/statistics/input.rs",
           "web-ui/src/statistics/data.rs",
           "web-ui/src/statistics/results.rs"
         ],
-        "verify": "Import quoted data with repeated headers, map columns and export full-precision results without private input fields."
+        "verify": "Switch workspaces before chart and file callbacks complete. Restore the original panel, check column mappings, change dimensions and export adjacent decimal values without altering the data or leaking excluded columns."
       },
       "browser": {
         "files": [
           "xtask/src/main.rs",
           "xtask/src/browser.rs",
           "xtask/src/browser/scenario.rs",
+          "xtask/src/browser/cdp.rs",
+          "xtask/src/browser/lifecycle/notes.rs",
+          "xtask/src/browser/reader_layout.rs",
+          "xtask/src/browser/figures.rs",
           "xtask/src/browser/navigation.rs",
           "web-ui/src/nav.rs",
           "web-ui/src/reader/find.rs",

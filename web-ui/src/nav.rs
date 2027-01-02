@@ -112,6 +112,7 @@ fn clear_key() {
     crate::system::clear_credentials();
 }
 pub fn go(page: &str, start: &str) {
+    crate::notes::cancel_open();
     if crate::access::required() && matches!(page, "logs" | "diagnose") {
         return;
     }

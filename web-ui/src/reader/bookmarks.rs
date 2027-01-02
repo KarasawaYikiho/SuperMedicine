@@ -1,7 +1,7 @@
 //! Explicit bookmarks only. The reader never uploads a selection as part
 //! of showing the list, and a bookmark never enters the conversation.
 use super::{Job, Target, active, find, read, view};
-use crate::{api, dom::*};
+use crate::{api, dom::*, notes};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::ops::Range;
@@ -12,6 +12,7 @@ use web_sys::KeyboardEvent;
 pub(super) struct Panel {
     items: Vec<Item>,
     request: Option<Job>,
+    pub(super) highlight: Option<Range<usize>>,
 }
 #[derive(Deserialize)]
 struct Item {
@@ -47,19 +48,32 @@ pub(super) fn reset() {
     flag(&el("reader-selection-info"), "data-selection", false);
     disable("reader-show-bookmarks", true);
     disable("reader-save-bookmark", true);
+    hide("reader-note", true);
 }
 pub(super) fn controls() {
-    let Some((ready, busy, selection)) = active(|r| {
+    let Some((ready, busy, selection, bookmark)) = active(|r| {
         (
             r.content.is_some(),
             r.bookmarks.request.is_some(),
             !r.selection.is_empty(),
+            r.bookmarks.highlight.is_some() && !r.preview.showing,
         )
     }) else {
         return;
     };
     disable("reader-show-bookmarks", !super::has_pages());
     disable("reader-save-bookmark", !ready || busy);
+    let opened = bookmark && view::selection_range().is_none();
+    hide("reader-note", !ready || !(selection || opened));
+    attr(
+        &el("reader-note"),
+        "title",
+        if selection {
+            "用选文新建工作区笔记"
+        } else {
+            "用高亮摘录新建工作区笔记"
+        },
+    );
     flag(&el("reader-selection-info"), "data-selection", selection);
     text(
         "reader-save-bookmark",
@@ -279,6 +293,39 @@ fn save() {
     }
 }
 
+fn note() {
+    let Some((start, selected)) = anchor() else {
+        return warn("请选择 1 至 4,000 个字。");
+    };
+    let source = active(|r| {
+        let body = r.content.as_deref()?;
+        if r.preview.showing || selected != r.selection {
+            return None;
+        }
+        let range = if selected.is_empty() {
+            r.bookmarks.highlight.clone()?
+        } else {
+            locate(body, start, &selected)?
+        };
+        Some(notes::ReaderExcerpt {
+            instance_id: r.key.instance.clone(),
+            paper_id: r.key.id.clone(),
+            imported_at: r.position.imported.clone(),
+            updated_at: r.updated_at.clone(),
+            title: r.title.clone(),
+            page: r.position.page,
+            start_byte: range.start,
+            excerpt: body.get(range)?.to_owned(),
+        })
+    })
+    .flatten();
+    if let Some(source) = source {
+        notes::from_reader(source);
+    } else {
+        warn("选文已变化，请重新选择原文。");
+    }
+}
+
 pub(super) fn mount() -> Ui {
     if let Some(screen) = window().match_media(SHORT_SCREEN)? {
         listen(&screen, "change", |_| {
@@ -301,6 +348,8 @@ pub(super) fn mount() -> Ui {
         e.prevent_default()
     })?;
     click("reader-save-bookmark", save)?;
+    on("reader-note", "pointerdown", |e| e.prevent_default())?;
+    click("reader-note", note)?;
     on("reader-bookmark-list", "click", |e| {
         let Some(row) = target(&e, "[data-index]") else {
             return;

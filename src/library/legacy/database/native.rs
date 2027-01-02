@@ -242,6 +242,7 @@ fn verify(db: &Connection, store: &Store) -> rusqlite::Result<Option<Value>> {
             crate::library::storage::health(db)
         } else {
             crate::library::chat_archives::health(db)
+                .and_then(|()| crate::library::note_sources::health(db))
         };
         if healthy.is_err() {
             return Ok(None);

@@ -2,7 +2,8 @@
 //! server commit, so the workspace switch never depends on machine speed.
 use super::{POLL, Process, WAIT, cdp::Page, scenario};
 use crate::Result;
-use std::{thread, time::Instant};
+use std::{path::Path, thread, time::Instant};
+mod notes;
 
 fn cancel_quit(page: &mut Page) -> Result<()> {
     page.key("q", 2)?;
@@ -11,7 +12,7 @@ fn cancel_quit(page: &mut Page) -> Result<()> {
     page.count(".app-dialog", 0)
 }
 
-pub(super) fn editor(page: &mut Page) -> Result<()> {
+pub(super) fn editor(page: &mut Page, app: &Path, dir: &Path) -> Result<()> {
     page.key("k", 2)?;
     page.until("#finder", "e?.open")?;
     page.key("Escape", 0)?;
@@ -42,8 +43,10 @@ pub(super) fn editor(page: &mut Page) -> Result<()> {
     page.value("#exp-summary", "第一行\n第二行")?;
     page.focus("#exp-summary")?;
     page.hold_note_save("draft-a")?;
+    page.until("#exp-scope", "e.disabled && e.value === 'workspace'")?;
     page.fill("#exp-summary", "第一行\n第二行\n继续编辑")?;
     page.fill("#exp-ws-select", "draft-b")?;
+    page.until("#exp-scope", "!e.disabled")?;
     page.release_note()?;
     page.value("#exp-summary", "")?;
     page.text("#experience-tbody", "暂无笔记")?;
@@ -67,6 +70,8 @@ pub(super) fn editor(page: &mut Page) -> Result<()> {
     page.until(".app-dialog", "e && !e.textContent.includes('未保存')")?;
     page.key("Escape", 0)?;
     page.count(".app-dialog", 0)?;
+    notes::conflict(page, app, dir)?;
+    notes::excerpt(page, app, dir)?;
     scenario::open_workspace_list(page)?;
     for id in ["draft-a", "draft-b"] {
         let selector = format!("[data-action=delete-project][data-id={id}]");

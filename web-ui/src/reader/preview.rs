@@ -141,6 +141,7 @@ pub(super) fn show_text() {
     clear_image();
     mode(false);
     text("reader-selection-info", view::SELECT);
+    super::bookmarks::controls();
     el("reader-scroll").set_scroll_top(top);
 }
 

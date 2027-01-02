@@ -50,6 +50,10 @@ Invoke-RestMethod -Uri "$api/workspaces/demo/papers" -Headers $headers
 | `GET /workspaces/{ws}/chat-archives`、`POST /workspaces/{ws}/chat-archives` | 列出或保存对话存档 |
 | `POST /workspaces/{ws}/chat-archives/search` | 提交 `q` 和 `offset` 搜索标题、问题与回答 |
 | `GET /workspaces/{ws}/chat-archives/{id}`、`DELETE /workspaces/{ws}/chat-archives/{id}` | 获取详情或删除存档。删除时提交 `{"confirm":"存档ID"}` |
+| `GET /workspaces/{ws}/experiences`、`POST /workspaces/{ws}/experiences` | 列出或新建笔记。列表默认只含当前工作区，`include_general=true` 可加入通用笔记。新建需传 `confirm=true` |
+| `GET /workspaces/{ws}/experiences/{id}`、`PATCH /workspaces/{ws}/experiences/{id}`、`DELETE /workspaces/{ws}/experiences/{id}` | 读取、编辑或删除笔记。编辑和删除需传原 `scope`、`revision`，删除还需在 `confirm` 中重复笔记 ID |
+| `GET /workspaces/{ws}/experiences/{id}/source?revision={n}` | 读取当前修订的摘录位置。列表和单篇返回 `has_source`。无关联时返回 404，关联笔记的修订变化时返回 409 |
+| `POST /workspaces/{ws}/experiences/suggest` | 根据 `summary` 在本地建议标签 |
 | `POST /workspaces/{ws}/experiences/export` | `format` 可取 `json` 或 `md`。用 `id` 和 `revision` 选择单篇。包含通用笔记需传 `include_general=true` |
 | `GET /workspaces/{ws}/records`、`POST /workspaces/{ws}/records` | 搜索或新增记录，查询支持 `q` 和 `offset` |
 | `GET /experiments?workspace_id={ws}` | 列出会话和命名表单。指定 `session_file` 和可选 `revision` 读取快照 |
@@ -62,7 +66,9 @@ Invoke-RestMethod -Uri "$api/workspaces/demo/papers" -Headers $headers
 | `GET /logs`、`GET /logs/{name}` | 列出报告并读取脱敏日志。支持 `session_id`、`level`、`source`、`event`、`limit` 和 `after` |
 | `POST /logs` | 写入 `message`，可选 `level` 和 `session_id`。服务端生成事件、来源和时间 |
 
-笔记导出的 JSON 响应为数组，Markdown 响应包含 `content`、`count` 和 `format`。文件由客户端保存。单篇修订不匹配时返回 409。
+新建摘录笔记时，`scope` 为 `workspace`，`title` 是笔记标题，`summary` 是可选批注。`source` 对象包含 `instance_id`、`paper_id`、`imported_at`、`updated_at`、`title`、`page`、`start_byte` 和 `excerpt`。其中 `title` 是论文题名，页码从 1 开始，`start_byte` 是页内从 0 开始的 UTF-8 字节偏移。保存时按原位置核对 1 至 4,000 字的选文。返回原文接口提供相同结构。
+
+笔记导出的 JSON 响应为数组，Markdown 响应包含 `content`、`count` 和 `format`。文件由客户端保存。导出保留引文和批注，省略内部定位信息。单篇修订不匹配时返回 409。
 
 PDF 预览的响应头 `X-PDF-Preview` 取值为 `ok`、`bundled-font`（使用内置字体）或 `incomplete`（部分内容可能缺失）。从文献详情读取 `imported_at` 并按查询参数编码。工作区或导入版本变化时返回 409，同时有其他页在渲染时返回 429，超时返回 504。
 
@@ -153,4 +159,4 @@ PDF 预览的响应头 `X-PDF-Preview` 取值为 `ok`、`bundled-font`（使用�
 
 失败结果包含 `error.code` 和 `error.message`。遇到 409 时重新读取工作区、资源或模型版本，提示用户核对当前修改。403 表示来源或授权检查未通过。422 表示输入无效。429 表示本机任务槽已满或触发限流。
 
-`POST /shutdown` 需要启动时显式传入 `--allow-shutdown`。桌面窗口拥有自己的服务生命周期。网页可查看和预检已导入的脚本，本机 CLI 处理目录选择、导入与执行。
+`POST /shutdown` 需要启动时显式传入 `--allow-shutdown`。桌面窗口拥有自己的服务生命周期。网页可查看和预检已导入的脚本。本机 CLI 和终端工具清单都能核对并导入脚本，执行需在 CLI 单独授权。

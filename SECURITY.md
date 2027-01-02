@@ -1,6 +1,6 @@
 # Security policy
 
-This policy applies to **Beta0.6.19**.
+This policy applies to **Beta0.6.20**.
 
 ## Report a problem
 
