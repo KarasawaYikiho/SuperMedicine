@@ -3,7 +3,7 @@
 [简体中文](README.zh-CN.md) · [Installation and migration](docs/guides/INSTALL.md) · [Changes](CHANGELOG.md)
 
 <!-- BEGIN GENERATED: release-metadata -->
-Source version **Beta0.6.7** · [Downloads](https://github.com/KarasawaYikiho/SuperMedicine/releases)
+Source version **Beta0.6.8** · [Downloads](https://github.com/KarasawaYikiho/SuperMedicine/releases)
 <!-- END GENERATED: release-metadata -->
 
 <a id="product"></a>
@@ -29,8 +29,8 @@ For an older project, back it up and [migrate its papers, confirmed notes and co
 <a id="quickstart"></a>
 ## Read your first paper
 
-1. Create a workspace under **工作区**. In **论文库**, import a searchable PDF, a UTF-8 text file or Markdown.
-2. Open a paper. Press Ctrl+F to search this page or Ctrl+Shift+F to search the whole paper. Press Ctrl+D to bookmark the selection or the current page. Search, bookmarks, notes and evidence collections work offline.
+1. Create a workspace under **工作区**. In **论文库**, import a PDF, a UTF-8 text file or Markdown.
+2. Open a paper. Switch between **原版** for PDF figures and **文字** for quotes. Ctrl+F searches the page, Ctrl+Shift+F searches the paper and Ctrl+D bookmarks a selection or a page. Scans without a text layer support viewing and page bookmarks.
 3. Configure Ollama, LM Studio or another provider under **设置 → 模型服务**. For the default Ollama address, click **选择已安装模型** to pick an installed model. Keep the port and path prefix in the BaseURL of a reverse proxy.
 4. Select a passage, choose **引用选文** and ask which evidence supports the claim. Follow the page links before saving a note.
 

@@ -10,6 +10,53 @@ fn import(app: &App, ws: &str, text: &[u8]) -> String {
 }
 
 #[tokio::test]
+async fn page_read_and_preview_require_the_current_document_and_scope() {
+    let root = tempfile::tempdir().unwrap();
+    let app = App::isolated(root.path()).unwrap();
+    let workspace = app.library.create_workspace("one", None).unwrap();
+    let token = Some(workspace.instance_id.as_str());
+    let id = import(&app, "one", b"private words");
+    let stamp = app.library.paper("one", &id).unwrap().imported_at;
+    let mut url = reqwest::Url::parse("http://127.0.0.1/").unwrap();
+    url.query_pairs_mut().append_pair("imported_at", &stamp);
+    let query = url.query().unwrap();
+    let server = router(app.clone(), 8421);
+    let path = format!("/workspaces/one/papers/{id}/pages/1");
+    let get = async |suffix: &str, instance: Option<&str>| {
+        send(
+            &server,
+            "GET",
+            &format!("{path}{suffix}"),
+            Value::Null,
+            instance,
+        )
+        .await
+    };
+    assert_eq!(get("", token).await.1["text"], "private words");
+    assert_eq!(
+        get(&format!("?{query}"), token).await.1["text"],
+        "private words"
+    );
+    let preview = format!("/preview?{query}");
+    for (url, instance, expected) in [
+        ("?imported_at=old", token, 409),
+        ("/preview", token, 400),
+        ("/preview?imported_at=old", token, 409),
+        ("/preview?imported_at=x&file=ignored", token, 400),
+        (&preview, None, 403),
+        (&preview, token, 404),
+    ] {
+        let (status, data) = get(url, instance).await;
+        assert_eq!(status, expected, "{url} {data}");
+        assert!(!data.to_string().contains("private words"));
+    }
+    app.library.delete_workspace("one", "one").unwrap();
+    app.library.create_workspace("one", None).unwrap();
+    import(&app, "one", b"private words");
+    assert_eq!(get(&preview, token).await.0, 409);
+}
+
+#[tokio::test]
 async fn reader_bookmarks_bind_each_write_to_the_import_and_workspace_instance() {
     let root = tempfile::tempdir().unwrap();
     let app = App::isolated(root.path()).unwrap();

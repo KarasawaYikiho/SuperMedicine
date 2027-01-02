@@ -1,6 +1,9 @@
 //! Windowed entry point. Self-test deliberately runs before opening user data.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+#[path = "../pdf/entry.rs"]
+mod pdf_entry;
+
 use clap::Parser;
 use std::{io::Write, path::PathBuf, process::ExitCode, time::Duration};
 use supermedicine::{
@@ -33,6 +36,9 @@ fn run(options: Options) -> Result<()> {
 }
 
 fn main() -> ExitCode {
+    if let Some(status) = pdf_entry::dispatch() {
+        return status;
+    }
     let options = match Options::try_parse() {
         Ok(options) => options,
         Err(error) if !error.use_stderr() => {

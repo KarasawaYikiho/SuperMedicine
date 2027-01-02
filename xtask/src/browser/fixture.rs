@@ -328,24 +328,31 @@ pub(super) fn pdf() -> Vec<u8> {
         (7, ""),
         (9, "Third: Qprobe and qprobe."),
     ] {
-        objects.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << /Font << /F1 3 0 R >> >> /Contents {n} 0 R >>"));
-        let stream = format!("BT /F1 12 Tf 40 700 Td ({text}) Tj ET\n");
+        objects.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << /Font << /F1 3 0 R >> /XObject << /Scan 10 0 R >> >> /Contents {n} 0 R >>"));
+        let stream = if text.is_empty() {
+            "q 600 0 0 800 0 0 cm /Scan Do Q\n".to_owned()
+        } else {
+            format!("BT /F1 12 Tf 40 700 Td ({text}) Tj ET\n")
+        };
         objects.push(format!(
             "<< /Length {} >>\nstream\n{stream}endstream",
             stream.len()
         ));
     }
+    // A one-pixel RGB scan, including its exact byte length. Page two has
+    // visible content but contributes no text to search, quotes or chat.
+    objects.push("<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceRGB /Length 3 >>\nstream\n0zz\nendstream".into());
     for (idx, object) in objects.iter().enumerate() {
         positions.push(pdf.len());
         pdf.push_str(&format!("{} 0 obj\n{object}\nendobj\n", idx + 1));
     }
     let xref = pdf.len();
-    pdf.push_str("xref\n0 10\n0000000000 65535 f \n");
+    pdf.push_str("xref\n0 11\n0000000000 65535 f \n");
     for offset in positions {
         pdf.push_str(&format!("{offset:010} 00000 n \n"));
     }
     pdf.push_str(&format!(
-        "trailer\n<< /Root 1 0 R /Size 10 >>\nstartxref\n{xref}\n%%EOF\n"
+        "trailer\n<< /Root 1 0 R /Size 11 >>\nstartxref\n{xref}\n%%EOF\n"
     ));
     pdf.into_bytes()
 }

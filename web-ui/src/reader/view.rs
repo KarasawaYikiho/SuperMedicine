@@ -1,12 +1,13 @@
 use super::{
-    Paper, active, bookmarks, clear_quote, dialog, find, focus_page, remember_top, restore_quote,
+    Paper, active, bookmarks, clear_quote, dialog, find, focus_page, preview, remember_top,
+    restore_quote,
 };
 use crate::{api, chat, dom::*};
 use std::{cell::Cell, ops::Range};
 use wasm_bindgen::JsCast;
 use web_sys::{KeyboardEvent, PointerEvent, ScrollIntoViewOptions, ScrollLogicalPosition};
 
-const SELECT: &str = "选中原文后可引用提问";
+pub(super) const SELECT: &str = "选中原文后可引用提问";
 
 thread_local! {
     static MOUNTED: Cell<bool> = const { Cell::new(false) };
@@ -33,6 +34,7 @@ pub fn pane(name: &str) {
 }
 
 pub(super) fn reset() {
+    preview::reset();
     find::close(false);
     bookmarks::reset();
     for id in [
@@ -103,6 +105,7 @@ pub(super) fn loading(page: u32) {
     {
         let _ = el("reader-scroll").focus();
     }
+    preview::loading();
     text("reader-text", "");
     text("reader-selection-info", SELECT);
     el("reader-scroll").set_scroll_top(0);
@@ -168,6 +171,9 @@ pub(super) fn render(range: Option<Range<usize>>) {
 }
 
 pub(super) fn selection_range() -> Option<web_sys::Range> {
+    if el("reader-sheet").hidden() {
+        return None;
+    }
     let selection = document().get_selection().ok()??;
     let article = el("reader-text");
     if selection.is_collapsed()
@@ -181,7 +187,7 @@ pub(super) fn selection_range() -> Option<web_sys::Range> {
 }
 
 fn update_selection() {
-    if active(|r| r.content.is_some()) != Some(true) {
+    if active(|r| r.content.is_some() && !r.preview.showing) != Some(true) {
         return;
     }
     let mut value = selection_range()
@@ -286,6 +292,7 @@ pub fn mount() -> Ui {
         return Ok(());
     }
     find::mount()?;
+    preview::mount()?;
     bookmarks::mount()?;
     mount_grip()?;
     click("reader-close", super::close)?;

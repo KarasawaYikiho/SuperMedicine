@@ -22,6 +22,10 @@ const MATH_LICENSES: &[Notice] = &[(
     include_str!("../../notices/math-core-LICENSE.txt"),
     "4522db391501c9fde3553b377a9cec8bdd05eb80dd0bb3df51d9e44c3e4c8f2f",
 )];
+const ALLOC_LICENSES: &[Notice] = &[(
+    include_str!("../../notices/alloc-stdlib-LICENSE.txt"),
+    "c0c56f26d9c051cac4d200c34c84e7ae9aaa853e01a982a1df08b09931e518ae",
+)];
 const WASM_TERMS: &str = "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT";
 
 pub(super) fn include(
@@ -33,6 +37,7 @@ pub(super) fn include(
     let (expected_version, terms, notices) = match name {
         "wasmparser" | "wasm-encoder" => ("0.245.1", WASM_TERMS, WASM_LICENSES),
         "math-core" | "math-core-renderer-internal" => ("0.9.1", "MIT", MATH_LICENSES),
+        "alloc-stdlib" => ("0.2.4", "BSD-3-Clause", ALLOC_LICENSES),
         _ => return Ok(()),
     };
     if version != expected_version || license != terms {
@@ -58,6 +63,7 @@ mod tests {
             ("wasm-encoder", "0.245.1", WASM_TERMS, 3),
             ("math-core", "0.9.1", "MIT", 1),
             ("math-core-renderer-internal", "0.9.1", "MIT", 1),
+            ("alloc-stdlib", "0.2.4", "BSD-3-Clause", 1),
         ] {
             let mut files = BTreeSet::new();
             assert!(include(&mut files, name, "9.9.9", terms).is_err());

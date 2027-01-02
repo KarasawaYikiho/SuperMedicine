@@ -1,6 +1,6 @@
 # 安装、迁移和卸载
 
-SuperMedicine **Beta0.6.7**.
+SuperMedicine **Beta0.6.8**.
 
 [操作指南](WEB.md) · [First workspace](getting-started.md) · [排查启动问题](#troubleshooting)
 
@@ -89,5 +89,5 @@ cargo run --locked -- web
 | 桌面窗口无法打开 | 检查 WebView2，用 `supermedicine test` 检查本地服务，也可先使用 Web 入口。 |
 | 端口已占用 | 运行 `supermedicine web --port 0`，使用终端打印的地址。 |
 | 新版本工作区为空 | 对照两个入口的 `init` 输出，检查 `SM_DATA_DIR` 和启动参数。 |
-| PDF 提示需要 OCR | 在本机生成带文字层的副本，重新导入并核对页码。 |
+| PDF 提示需要 OCR | 用「原版」查看扫描页。需要检索或问答时，在本机生成带文字层的副本并重新导入。 |
 | 安装器拒绝更新 | 检查选中的目录和安装记录。旧 Python 安装请保留原目录，另选空目录并按迁移步骤处理。 |

@@ -16,6 +16,8 @@ The desktop window accepts a small set of messages from its own workbench docume
 
 ## Application services
 
+The reader fetches a versioned text page and, for PDF layout, a local PNG. A single-use Rust child receives the checked original over a pipe, compares the page objects seen by both parsers and renders one page. The parent limits concurrency to one preview, checks the workspace and import again before replying, and stops the child on cancellation or after ten seconds. The worker limits Rust heap allocations to 256 MiB and output to two million pixels. Only the text index supplies search, selected quotes and model evidence.
+
 The application resolves the current workspace and model, retrieves local evidence, checks permissions and records the outcome. The library owns documents, page text, per-workspace search, evidence collections, notes and revisioned forms. The research service owns provider selection, consent checks, model calls, checkpoints and retrieval review.
 
 The browser and the service compile the same Rust parser from `shared/endpoint.rs`. Each checks the normalized target against its own URL implementation. Provider edits keep the revision originally opened by the user. Updates, selection and deletion check that revision in the same transaction as the write. A damaged route can be replaced without displaying it or reusing a credential.

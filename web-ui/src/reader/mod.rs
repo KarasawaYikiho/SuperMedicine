@@ -3,6 +3,7 @@
 mod bookmarks;
 mod find;
 mod matches;
+mod preview;
 mod view;
 
 use crate::{api, chat, dom::*};
@@ -40,6 +41,7 @@ struct Position {
     imported: String,
     page: u32,
     top: i32,
+    layout: preview::Layout,
     quote: Option<(u32, String)>,
 }
 impl Position {
@@ -53,6 +55,7 @@ impl Position {
         if !(1..=pages).contains(&pos.page) {
             pos.page = 1;
             pos.top = 0;
+            pos.layout = preview::Layout::default();
         }
         pos.quote = pos.quote.filter(|(page, _)| (1..=pages).contains(page));
         pos
@@ -122,6 +125,7 @@ struct Reader {
     content: Option<Rc<str>>,
     selection: String,
     request: Option<Job>,
+    preview: preview::Preview,
     retry: Option<Retry>,
     finder: find::Finder,
     bookmarks: bookmarks::Panel,
@@ -200,7 +204,11 @@ pub fn restore_quote(page: u32, value: &str) {
 
 fn remember_top(r: &mut Reader) {
     if r.content.is_some() && el("reader-scroll").client_height() > 0 {
-        r.position.top = el("reader-scroll").scroll_top();
+        if r.preview.showing {
+            r.preview.remember(&mut r.position.layout);
+        } else {
+            r.position.top = el("reader-scroll").scroll_top();
+        }
     }
 }
 
@@ -213,6 +221,7 @@ pub fn close() {
         HISTORY.with_borrow_mut(|cache| cache.insert(reader.key, reader.position));
     }
     drop(reader.request);
+    drop(reader.preview);
     drop(reader.finder);
     chat::leave_paper();
     if dialog().open() {
@@ -255,6 +264,7 @@ pub fn open(id: &str, page: Option<u32>, excerpt: &str) -> Ui {
         content: None,
         selection: String::new(),
         request,
+        preview: preview::Preview::default(),
         retry: None,
         finder: find::Finder::default(),
         bookmarks: bookmarks::Panel::default(),
@@ -289,7 +299,10 @@ fn verified(key: Key, mut paper: Paper, requested: Option<u32>, excerpt: String)
         paper.title = "未命名论文".into();
     }
     let saved = HISTORY.with_borrow_mut(|cache| cache.remove(&key));
-    let pos = Position::verified(saved, paper.imported_at.clone(), paper.pages);
+    let mut pos = Position::verified(saved, paper.imported_at.clone(), paper.pages);
+    if requested.is_some() {
+        pos.layout.start_page();
+    }
     let page = requested.unwrap_or(pos.page);
     let page = if (1..=paper.pages).contains(&page) {
         page
@@ -365,13 +378,18 @@ fn read(target: Target) {
     }
     pane("read");
     find::before_read(target.from_search);
-    let Some((key, request)) = active(|r| {
+    let Some((key, stamp, request)) = active(|r| {
         remember_top(r);
+        r.preview = preview::Preview::default();
         r.displayed = page;
         r.content = None;
         r.selection.clear();
         r.retry = None;
-        (r.key.clone(), Job::begin(&mut r.request))
+        (
+            r.key.clone(),
+            r.position.imported.clone(),
+            Job::begin(&mut r.request),
+        )
     }) else {
         return;
     };
@@ -385,7 +403,7 @@ fn read(target: Target) {
         if signal.aborted() || !key.current() {
             return Ok(());
         }
-        let path = format!("{}/pages/{page}", key.path());
+        let path = format!("{}/pages/{page}?imported_at={}", key.path(), encode(&stamp));
         let result = api::controlled("GET", &path, None, Some(&signal)).await;
         if signal.aborted() || !key.current() {
             return Ok(());
@@ -409,6 +427,9 @@ fn loaded(target: Target, content: Rc<str>) {
     let Some(format) = active(|r| {
         r.request = None;
         r.content = Some(content.clone());
+        if r.position.page != page {
+            r.position.layout.start_page();
+        }
         r.position.page = page;
         r.position.top = target.top;
         r.format.clone()
@@ -446,6 +467,7 @@ fn loaded(target: Target, content: Rc<str>) {
             el("reader-scroll").set_scroll_top(target.top);
         }
     }
+    preview::page_ready(&target);
     view::ready();
 }
 
@@ -458,6 +480,7 @@ mod tests {
             imported: "v1".into(),
             page: 4,
             top: 60,
+            layout: preview::Layout::default(),
             quote: Some((3, "quoted".into())),
         })
     }

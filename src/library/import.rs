@@ -12,7 +12,7 @@ mod pdf;
 
 pub const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_TEXT_BYTES: usize = 16 * 1024 * 1024;
-const MAX_PAGES: usize = 2000;
+pub(crate) const MAX_PAGES: usize = 2000;
 const COLUMNS: &str =
     "id,title,format,imported_at,updated_at,pages,status,authors,doi,pmid,notes,tags";
 
@@ -603,5 +603,94 @@ impl Library {
     pub fn original(&self, ws: &str, id: &str) -> Result<Vec<u8>> {
         validate_id(id)?;
         self.transaction(Some(ws), false, |db| original(db, ws, id))
+    }
+
+    /// Do not enqueue a cancelled preview behind a long in-process writer.
+    /// Reuse the ordinary workspace check once the connection is available.
+    fn preview_read<T>(
+        &self,
+        ws: &str,
+        active: &impl Fn() -> bool,
+        action: impl FnOnce(&Connection) -> Result<Option<T>>,
+    ) -> Result<Option<T>> {
+        use std::sync::TryLockError;
+        if self.binding.is_none() {
+            return Err(LibraryError::StaleWorkspace);
+        }
+        while active() {
+            match self.connection.try_lock() {
+                Ok(mut connection) => {
+                    return self.transaction_on(&mut connection, Some(ws), false, |db| {
+                        if active() { action(db) } else { Ok(None) }
+                    });
+                }
+                Err(TryLockError::Poisoned(_)) => return Err(LibraryError::Storage),
+                Err(TryLockError::WouldBlock) => {
+                    std::thread::sleep(std::time::Duration::from_millis(5))
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    pub(crate) fn preview_paper(
+        &self,
+        ws: &str,
+        id: &str,
+        active: impl Fn() -> bool,
+    ) -> Result<Option<Paper>> {
+        self.preview_read(ws, &active, |db| get_paper(db, ws, id).map(Some))
+    }
+
+    /// Take a bound snapshot. Copy only a size-checked BLOB. Release the
+    /// transaction before hashing the original or opening any worker pipes.
+    pub(crate) fn preview_source(
+        &self,
+        ws: &str,
+        id: &str,
+        imported_at: &str,
+        page: u32,
+        active: impl Fn() -> bool,
+    ) -> Result<Option<(u32, Vec<u8>)>> {
+        use sha2::{Digest, Sha256};
+        let Some((pages, bytes)) = self.preview_read(ws, &active, |db| {
+            let paper = get_paper(db, ws, id)?;
+            if paper.imported_at != imported_at {
+                return Err(LibraryError::StalePaper);
+            }
+            if paper.format != ".pdf" || !(1..=paper.pages).contains(&page) {
+                return Err(LibraryError::PageNotFound);
+            }
+            if paper.pages as usize > MAX_PAGES {
+                return Err(LibraryError::Integrity);
+            }
+            if !active() {
+                return Ok(None);
+            }
+            let bytes: Vec<u8> = db
+                .query_row(
+                    "SELECT content FROM originals WHERE workspace=?1 AND paper=?2
+                     AND typeof(content)='blob' AND length(content) BETWEEN 1 AND ?3",
+                    params![ws, id, MAX_FILE_BYTES],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .ok_or(LibraryError::Integrity)?;
+            Ok(Some((paper.pages, bytes)))
+        })?
+        else {
+            return Ok(None);
+        };
+        let mut hash = Sha256::new();
+        for chunk in bytes.chunks(256 * 1024) {
+            if !active() {
+                return Ok(None);
+            }
+            hash.update(chunk);
+        }
+        if crate::checksum::hex(&hash.finalize()) != id {
+            return Err(LibraryError::Integrity);
+        }
+        Ok(Some((pages, bytes)))
     }
 }

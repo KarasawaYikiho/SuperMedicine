@@ -54,6 +54,7 @@ pub(super) fn open(full: bool) {
         return;
     }
     super::pane("read");
+    super::preview::show_text();
     let resume = el("reader-find").hidden() && !value("reader-query").trim().is_empty();
     hide("reader-find", false);
     super::bookmarks::fit_panels(false);

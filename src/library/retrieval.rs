@@ -382,7 +382,21 @@ impl Library {
             .is_ok()
     }
     pub fn page(&self, ws: &str, id: &str, page: u32) -> Result<String> {
+        self.page_at_import(ws, id, page, None)
+    }
+    pub(crate) fn page_at_import(
+        &self,
+        ws: &str,
+        id: &str,
+        page: u32,
+        imported_at: Option<&str>,
+    ) -> Result<String> {
         self.transaction(Some(ws), false, |db| {
+            if let Some(stamp) = imported_at
+                && stamp != get_paper(db, ws, id)?.imported_at
+            {
+                return Err(LibraryError::StalePaper);
+            }
             Archives::default().read_page(db, ws, id, page)
         })
     }

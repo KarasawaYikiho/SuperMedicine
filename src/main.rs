@@ -1,8 +1,13 @@
 mod cli;
+#[path = "pdf/entry.rs"]
+mod pdf_entry;
 
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
+    if let Some(status) = pdf_entry::dispatch() {
+        return status;
+    }
     match cli::run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

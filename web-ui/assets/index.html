@@ -863,16 +863,25 @@
         <div class="reader-layout">
             <section id="reader-document" aria-label="论文原文">
                 <div class="reader-controls">
-                    <strong>论文原文</strong>
+                    <strong id="reader-original-title">论文原文</strong>
+                    <div id="reader-views" role="group" aria-label="原文视图" hidden>
+                        <button id="reader-original" aria-pressed="false" aria-controls="reader-preview" title="查看 PDF 原版面">原版</button>
+                        <button id="reader-transcript" aria-pressed="true" aria-controls="reader-sheet" title="查看、查找和引用文字">文字</button>
+                    </div>
                     <form id="reader-pager" aria-label="翻页">
                         <button type="button" id="reader-prev" aria-label="上一页" class="icon-btn"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg></button>
                         <input id="reader-page" aria-label="转到页码，回车确认" inputmode="numeric" autocomplete="off" pattern="[0-9]+" maxlength="6" required>
                         <span id="reader-total"></span>
                         <button type="button" id="reader-next" aria-label="下一页" class="icon-btn"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></button>
                     </form>
-                    <div class="reader-type">
+                    <div id="reader-font" class="reader-type">
                         <button id="reader-smaller" class="icon-btn" aria-label="减小字号">A−</button>
                         <button id="reader-larger" class="icon-btn" aria-label="增大字号">A+</button>
+                    </div>
+                    <div id="reader-zoom" class="reader-type" role="group" aria-label="页面缩放" hidden>
+                        <button id="reader-zoom-out" class="icon-btn" aria-label="缩小页面">−</button>
+                        <button id="reader-zoom-fit" aria-label="适应宽度" title="适应宽度">100%</button>
+                        <button id="reader-zoom-in" class="icon-btn" aria-label="放大页面">+</button>
                     </div>
                     <button id="reader-search" class="icon-btn" title="查找原文 (Ctrl+F)" aria-label="查找原文" aria-expanded="false" aria-controls="reader-find"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg></button>
                 </div>
@@ -886,7 +895,12 @@
                 </form>
                 <p id="reader-find-error" role="alert" hidden></p>
                 <div id="reader-scroll" tabindex="0" aria-label="原文阅读区">
-                    <article class="reader-sheet">
+                    <section id="reader-preview" aria-label="PDF 原版面" hidden>
+                        <p id="reader-preview-status" role="status"></p>
+                        <button id="reader-preview-retry" class="btn btn-sm" hidden>重新加载原版</button>
+                        <img id="reader-image" alt="" draggable="false" hidden>
+                    </section>
+                    <article id="reader-sheet" class="reader-sheet">
                         <div id="reader-page-label"></div>
                         <h2 id="reader-paper-title"></h2>
                         <p id="reader-byline"></p>

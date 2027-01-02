@@ -18,12 +18,14 @@ const STALE: &str = "工作区已更换，请重新选择。";
 pub enum Problem {
     ContextExpired,
     ModelChanged,
+    Busy,
 }
 impl Problem {
     fn parse(data: &Value) -> Option<Self> {
         match data["error"]["code"].as_str()? {
             "context_expired" => Some(Self::ContextExpired),
             "model_changed" => Some(Self::ModelChanged),
+            "busy" => Some(Self::Busy),
             _ => None,
         }
     }
@@ -31,6 +33,7 @@ impl Problem {
         match self {
             Self::ContextExpired => "SuperMedicineContextExpired",
             Self::ModelChanged => "SuperMedicineModelChanged",
+            Self::Busy => "SuperMedicineBusy",
         }
     }
     pub fn matches(self, error: &JsValue) -> bool {
@@ -52,9 +55,13 @@ fn failure(problem: Option<Problem>, text: &str) -> JsValue {
 }
 
 pub fn reason(error: &JsValue) -> String {
-    if [Problem::ContextExpired, Problem::ModelChanged]
-        .into_iter()
-        .any(|p| p.matches(error))
+    if [
+        Problem::ContextExpired,
+        Problem::ModelChanged,
+        Problem::Busy,
+    ]
+    .into_iter()
+    .any(|p| p.matches(error))
     {
         return error.unchecked_ref::<js_sys::Error>().message().into();
     }
@@ -217,6 +224,38 @@ pub async fn file_bytes(path: &str, instance: &str) -> Result<Vec<u8>, JsValue> 
     Ok(Uint8Array::new(&data).to_vec())
 }
 
+pub enum PreviewQuality {
+    Complete,
+    BundledFont,
+    Incomplete,
+}
+
+pub async fn page_image(
+    path: &str,
+    instance: &str,
+    signal: &AbortSignal,
+) -> Result<(web_sys::Blob, PreviewQuality), JsValue> {
+    let response = fetch("GET", path, None, "", false, Some(signal), Some(instance)).await?;
+    let headers = response.headers();
+    if headers.get("content-type")?.as_deref() != Some("image/png") {
+        return Err(FORMAT.into());
+    }
+    let quality = match headers.get("x-pdf-preview")?.as_deref() {
+        Some("ok") => PreviewQuality::Complete,
+        Some("bundled-font") => PreviewQuality::BundledFont,
+        Some("incomplete") => PreviewQuality::Incomplete,
+        _ => return Err(FORMAT.into()),
+    };
+    let blob = JsFuture::from(response.blob()?)
+        .await
+        .map_err(|_| JsValue::from_str(CONNECTION))?
+        .dyn_into::<web_sys::Blob>()?;
+    if !(57.0..=9_437_184.0).contains(&blob.size()) {
+        return Err(FORMAT.into());
+    }
+    Ok((blob, quality))
+}
+
 pub async fn for_instance(method: &str, path: &str, body: Option<&Value>, instance: &str) -> Reply {
     if !crate::workspace().is_some_and(|(_, id)| id == instance) {
         return Err(STALE.into());
@@ -357,6 +396,7 @@ mod tests {
         for (code, problem) in [
             ("context_expired", Some(Problem::ContextExpired)),
             ("model_changed", Some(Problem::ModelChanged)),
+            ("busy", Some(Problem::Busy)),
             ("invalid_input", None),
         ] {
             let frame = serde_json::json!({"type":"error","error":{"message":"context_expired","code":code}});

@@ -123,7 +123,10 @@ fn reader(page: &mut Page, dir: &Path, downloads: &Path) -> Result<()> {
     }
     page.click(".reader-link")?;
     page.text("#reader-text", "First")?;
+    super::reader_layout::preview(page)?;
     page.click("#reader-search")?;
+    page.until("#reader-image", "e.hidden && !e.hasAttribute('src')")?;
+    page.until("#reader-text", "e.getClientRects().length > 0")?;
     page.fill("#reader-query", ".*")?;
     page.text("#reader-count", "无匹配")?;
     page.fill("#reader-query", "qprobe")?;
@@ -148,6 +151,7 @@ fn reader(page: &mut Page, dir: &Path, downloads: &Path) -> Result<()> {
     page.text(".reader-link", "report")?;
     page.click(".reader-link")?;
     page.text("#reader-text", "quartzprobe")?;
+    page.until("#reader-views", "e.hidden")?;
     page.value("#reader-query", "")?;
     page.click("#reader-show-bookmarks")?;
     page.text("#reader-bookmark-status", "还没有书签")?;

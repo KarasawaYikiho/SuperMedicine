@@ -1,6 +1,7 @@
 //! The application owns retrieval and binds the user's consent to a model and
 //! workspace snapshot. UI clients never supply evidence or storage locations.
 mod conversation;
+mod pdf_preview;
 mod permissions;
 mod reader;
 use crate::{
@@ -8,6 +9,9 @@ use crate::{
     research::{Answer, AskOptions, Evidence, Research, ResearchError},
 };
 pub use conversation::{Context, Conversation};
+pub use pdf_preview::PdfPreview;
+#[doc(hidden)]
+pub use pdf_preview::worker_entry as pdf_preview_worker;
 pub(crate) use reader::{PaperQuestion, ReaderTurn};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -42,6 +46,10 @@ pub enum Error {
     FileAccessDenied,
     #[error("当前有其他任务正在处理，请稍后重试。")]
     Busy,
+    #[error("此页无法生成原版面预览，仍可查看已提取的文字或下载原件。")]
+    PdfPreview,
+    #[error("生成原版面预览超时，请重试或下载原件。")]
+    PdfPreviewTimeout,
     #[error("服务未能完成请求，请重新打开工作台并检查数据目录。")]
     Internal,
 }
@@ -60,6 +68,8 @@ impl Error {
             Self::Forbidden => "forbidden",
             Self::FileAccessDenied => "permission_denied",
             Self::Busy => "busy",
+            Self::PdfPreview => "pdf_preview_unavailable",
+            Self::PdfPreviewTimeout => "timeout",
             Self::Internal => "internal_error",
         }
     }
@@ -121,6 +131,7 @@ pub struct App {
     pub research: Research,
     data_root: std::path::PathBuf,
     jobs: Arc<Semaphore>,
+    preview_jobs: Arc<Semaphore>,
     reader_history: reader::History,
     conversations: conversation::Store,
 }
@@ -157,6 +168,7 @@ impl App {
             research,
             data_root: permissions::data_root(root)?,
             jobs: Arc::new(Semaphore::new(4)),
+            preview_jobs: Arc::new(Semaphore::new(1)),
             reader_history: reader::History::default(),
             conversations: conversation::Store::default(),
         })

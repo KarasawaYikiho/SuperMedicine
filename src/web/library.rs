@@ -38,6 +38,10 @@ pub(super) fn routes() -> Router<App> {
         .route("/workspaces/{ws}/papers/{id}/original", get(original))
         .route("/workspaces/{ws}/papers/{id}/pages/{page}", get(page))
         .route(
+            "/workspaces/{ws}/papers/{id}/pages/{page}/preview",
+            get(preview),
+        )
+        .route(
             "/workspaces/{ws}/papers/{id}/bookmarks",
             get(bookmarks)
                 .post(add_bookmark)
@@ -177,18 +181,53 @@ async fn original(
     )
         .into_response())
 }
+#[derive(Deserialize)]
+struct PageQuery {
+    imported_at: Option<String>,
+}
+
 async fn page(
     State(app): State<App>,
     h: HeaderMap,
     Path((ws, id, page)): Path<(String, String, u32)>,
+    Query(query): Query<PageQuery>,
 ) -> Reply {
     let library = bound(&app, &h, &ws)?;
     app.blocking(move || {
-        let text = library.page(&ws, &id, page)?;
+        let text = library.page_at_import(&ws, &id, page, query.imported_at.as_deref())?;
         Ok(Json(json!({"text":text,"page":page,"paper_id":id})))
     })
     .await
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PreviewQuery {
+    imported_at: String,
+}
+
+async fn preview(
+    State(app): State<App>,
+    h: HeaderMap,
+    Path((ws, id, page)): Path<(String, String, u32)>,
+    Query(query): Query<PreviewQuery>,
+) -> Result<Response> {
+    let library = bound(&app, &h, &ws)?;
+    let result = app
+        .pdf_preview(library, ws, id, query.imported_at, page, 2048)
+        .await?;
+    let quality = match (result.incomplete, result.bundled_font) {
+        (true, _) => "incomplete",
+        (false, true) => "bundled-font",
+        (false, false) => "ok",
+    };
+    Ok((
+        [("content-type", "image/png"), ("x-pdf-preview", quality)],
+        result.png,
+    )
+        .into_response())
+}
+
 async fn bookmarks(
     State(app): State<App>,
     h: HeaderMap,

@@ -23,6 +23,7 @@ use uuid::Uuid;
 pub use bookmarks::{Bookmark, BookmarkInput, Bookmarks};
 pub use collections::CollectionInput;
 pub use import::MAX_FILE_BYTES;
+pub(crate) use import::MAX_PAGES;
 pub(crate) use retrieval::verify_sources;
 pub use retrieval::{Evidence, PaperMatches, SearchDiagnostics, SearchReport};
 
@@ -286,6 +287,16 @@ impl Library {
         action: impl FnOnce(&Transaction<'_>) -> Result<T>,
     ) -> Result<T> {
         let mut connection = self.connection.lock().map_err(|_| LibraryError::Storage)?;
+        self.transaction_on(&mut connection, ws, write, action)
+    }
+
+    fn transaction_on<T>(
+        &self,
+        connection: &mut Connection,
+        ws: Option<&str>,
+        write: bool,
+        action: impl FnOnce(&Transaction<'_>) -> Result<T>,
+    ) -> Result<T> {
         let behavior = if write {
             TransactionBehavior::Immediate
         } else {

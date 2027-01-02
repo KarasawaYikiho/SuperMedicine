@@ -1,6 +1,58 @@
-//! Exercise the reader with the existing report.txt fixture open and no bookmarks.
+//! Check the layout on a PDF with a scan and on a text report with bookmarks.
 use super::cdp::Page;
 use crate::Result;
+
+pub(super) fn preview(page: &mut Page) -> Result<()> {
+    let decoded = "e && !e.hidden && e.src.startsWith('blob:') && e.complete
+        && e.naturalHeight > 1000 && e.naturalHeight * e.naturalWidth <= 2000000";
+    page.until("#reader-image", decoded)?;
+    page.until("#reader-sheet", "e.hidden")?;
+    page.until(
+        "#reader-original",
+        "e.getAttribute('aria-pressed') === 'true'",
+    )?;
+    for size in [(320, 568), (568, 320)] {
+        page.mobile_viewport(Some(size))?;
+        page.until(".reader-controls", "e.scrollWidth <= e.clientWidth")?;
+        page.until(
+            "#reader-scroll",
+            "e.clientHeight >= 80 && e.scrollWidth <= e.clientWidth",
+        )?;
+        page.click("#reader-zoom-in")?;
+        page.text("#reader-zoom-fit", "125%")?;
+        page.until("#reader-scroll", "e.scrollWidth > e.clientWidth")?;
+        page.click("#reader-zoom-fit")?;
+        page.until("#reader-scroll", "e.scrollWidth <= e.clientWidth")?;
+    }
+    page.mobile_viewport(None)?;
+    page.click("#reader-transcript")?;
+    page.until("#reader-image", "e.hidden && !e.hasAttribute('src')")?;
+    page.until("#reader-text", "e.getClientRects().length > 0")?;
+    page.click("#reader-next")?;
+    page.until("#reader-image", decoded)?;
+    page.until(
+        "#reader-image",
+        "e.alt.includes('第 2 页') && (() => {
+        const c = document.createElement('canvas').getContext('2d');
+        c.drawImage(e, 0, 0, 1, 1);
+        const [r,g,b,a] = c.getImageData(0,0,1,1).data;
+        return r < 65 && g > 100 && b > 100 && a === 255;
+    })()",
+    )?;
+    page.until("#reader-send", "e.disabled")?;
+    page.click("#reader-prev")?;
+    page.until(
+        "#reader-transcript",
+        "e.getAttribute('aria-pressed') === 'true' && !e.disabled",
+    )?;
+    page.click("#reader-original")?;
+    page.until("#reader-image", decoded)?;
+    page.until("#reader-image", "e.alt.includes('第 1 页')")?;
+    println!(
+        "[INFO]BROWSER_SCENARIO_PASSED: original PDF layout, image-only page, zoom and text switch"
+    );
+    Ok(())
+}
 
 fn focused(page: &mut Page, slot: usize) -> Result<()> {
     let button = if slot.is_multiple_of(2) {

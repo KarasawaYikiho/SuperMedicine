@@ -3031,7 +3031,7 @@
       "feature_id": "reader:paper",
       "category": "paper_reader",
       "entrypoint": "Web / Desktop > 论文库 > 阅读",
-      "expected_result": "Read paged text alongside a paper-specific chat, find text, quote a selection, and revisit cited pages.",
+      "expected_result": "Read PDF layouts or paged text beside a paper-specific chat, find text, quote a selection, and revisit cited pages.",
       "rust": {
         "status": "implemented",
         "evidence": [
@@ -4571,6 +4571,32 @@
       }
     },
     {
+      "feature_id": "reader:pdf-preview",
+      "category": "reader",
+      "entrypoint": "Web / Desktop > 论文库 > 论文阅读器 > 原版",
+      "expected_result": "View and zoom one locally rendered PDF page, including scans. Switch to text for selections, search results and citations. Preserve the original file and page numbers.",
+      "rust": {
+        "status": "implemented",
+        "evidence": [
+          "reader",
+          "pdf_preview"
+        ]
+      }
+    },
+    {
+      "feature_id": "web:GET /api/v1/workspaces/{workspace_id}/papers/{paper_id}/pages/{page}/preview",
+      "category": "web",
+      "entrypoint": "GET /api/v1/workspaces/{workspace_id}/papers/{paper_id}/pages/{page}/preview?imported_at=...",
+      "expected_result": "Return an image/png page bound to the current workspace and import. Reject stale requests and report partial rendering through X-PDF-Preview.",
+      "rust": {
+        "status": "implemented",
+        "evidence": [
+          "web",
+          "pdf_preview"
+        ]
+      }
+    },
+    {
       "feature_id": "reader:bookmarks",
       "category": "reader",
       "entrypoint": "Web / Desktop > 论文库 > 论文阅读器 > 本篇书签",
@@ -4828,6 +4854,19 @@
           "src/library/import/pdf/output.rs"
         ],
         "verify": "Import an original, verify its digest and page numbers, then check empty pages, OCR text and unreadable content without losing the archived file."
+      },
+      "pdf_preview": {
+        "files": [
+          "src/app/pdf_preview.rs",
+          "src/app/pdf_preview/worker.rs",
+          "src/app/pdf_preview/process.rs",
+          "src/app/pdf_preview/protocol.rs",
+          "src/pdf/entry.rs",
+          "src/library/import.rs",
+          "src/web/library.rs",
+          "web-ui/src/reader/preview.rs"
+        ],
+        "verify": "Compare a page with a chart, a rotated crop and a scan. Check image pixels, zoom, retry, text switching and page marks. Cancel an in-flight preview, reimport a paper and confirm the old version cannot supply a page."
       },
       "reader": {
         "files": [

@@ -25,7 +25,8 @@ Invoke-RestMethod -Uri "$api/workspaces/demo/papers" -Headers $headers
 | `GET /health`、`GET /status` | 存储健康状态、模型状态和能力 |
 | `GET /workspaces`、`POST /workspaces` | 列出或创建工作区 |
 | `GET /workspaces/{ws}/search?q=term` | 返回来源、页码、段落和分数。加 `diagnostics=true` 后改为返回 `hits` 和检索统计 `diagnostics` |
-| `GET /workspaces/{ws}/papers/{id}/pages/{page}` | 读取指定原文页 |
+| `GET /workspaces/{ws}/papers/{id}/pages/{page}` | 读取指定页的文字。可传 `imported_at` 核对导入版本 |
+| `GET /workspaces/{ws}/papers/{id}/pages/{page}/preview` | 传入必填查询参数 `imported_at`，返回该页的 PNG 图像 |
 | `GET /workspaces/{ws}/papers/{id}/original` | 获取原件 |
 | `GET /workspaces/{ws}/papers/{id}/bookmarks` | 按页码和原文位置列出本篇书签 |
 | `POST /workspaces/{ws}/papers/{id}/bookmarks` | 提交 `imported_at` 和 `page` 保存整页。保存选文时同时传入 `start_byte` 和 `excerpt` |
@@ -49,6 +50,8 @@ Invoke-RestMethod -Uri "$api/workspaces/demo/papers" -Headers $headers
 | `POST /logs` | 写入 `message`，可选 `level` 和 `session_id`。服务端生成事件、来源和时间 |
 
 笔记导出的 JSON 响应为数组，Markdown 响应包含 `content`、`count` 和 `format`。文件由客户端保存。单篇修订不匹配时返回 409。
+
+PDF 预览的响应头 `X-PDF-Preview` 取值为 `ok`、`bundled-font`（使用内置字体）或 `incomplete`（部分内容可能缺失）。从文献详情读取 `imported_at` 并按查询参数编码。工作区或导入版本变化时返回 409，同时有其他页在渲染时返回 429，超时返回 504。
 
 书签使用从 1 开始的页码和从 0 开始的 UTF-8 字节偏移。`imported_at` 来自当前文献元数据。服务端核对原文，重复保存同一位置返回相同书签。读取时，`excerpt` 为空字符串表示整页，为 `null` 表示该位置与当前正文不符。
 
