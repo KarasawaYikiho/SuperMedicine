@@ -8,7 +8,8 @@ use std::{fs, path::Path};
 const WS: &str = "tools-review";
 const EDIT: &str = "#tool-tbody [data-language=python][data-id=chart][data-action=prepare]";
 const SHOW: &str = "#tool-tbody [data-language=python][data-id=chart][data-action=detail]";
-const PARAMS: &str = r#"{ "label": "reviewed" }"#;
+const PARAMS: &str =
+    r#"{ "label": "reviewed", "low": 90.33333333333331, "high": 90.33333333333333 }"#;
 const CSV: &str = "group,value\nalpha,7";
 const FIELDS: [&str; 3] = [
     ".app-dialog label:nth-last-child(3) textarea",
@@ -167,7 +168,21 @@ pub(super) fn check(page: &mut Page, app: &Path, dir: &Path) -> Result<()> {
     let source = folder.to_str().ok_or("Fixture needs a UTF-8 path")?;
     fs::write(
         folder.join("tool.yaml"),
-        "id: chart\nname: Synthetic chart\nlanguage: python\ndescription: Inert fixture\nentrypoint: runner.py\nversion: '1.0'\ndependencies: []\ninputs:\n  - {name: label, type: string}\n  - {name: input, type: 'path:csv_or_tsv', required: false}\noutputs:\n  - {name: output, type: 'path:json', required: false}\n",
+        "id: chart
+name: Synthetic chart
+language: python
+description: Inert fixture
+entrypoint: runner.py
+version: '1.0'
+dependencies: []
+inputs:
+  - {name: label, type: string}
+  - {name: low, type: number}
+  - {name: high, type: number}
+  - {name: input, type: 'path:csv_or_tsv', required: false}
+outputs:
+  - {name: output, type: 'path:json', required: false}
+",
     )?;
     fs::write(folder.join("runner.py"), "# private-marker only\n")?;
     let external = |args: &[&str]| {
@@ -251,6 +266,10 @@ pub(super) fn check(page: &mut Page, app: &Path, dir: &Path) -> Result<()> {
     page.text(".app-dialog", "预检通过")?;
     page.text(".app-dialog", pin(&latest, "revision")?)?;
     page.text(".app-dialog", "未启动脚本")?;
+    // The native server and WASM are built separately. Check the resulting
+    // argument strings, not just the original JSON retained in the draft.
+    page.text(".app-dialog", "90.33333333333331")?;
+    page.text(".app-dialog", "90.33333333333333")?;
     page.until(
         ".app-dialog",
         "!e.textContent.includes('approval') && !e.querySelector('.btn-primary')",

@@ -68,6 +68,8 @@ Invoke-RestMethod -Uri "$api/workspaces/demo/papers" -Headers $headers
 
 新建摘录笔记时，`scope` 为 `workspace`，`title` 是笔记标题，`summary` 是可选批注。`source` 对象包含 `instance_id`、`paper_id`、`imported_at`、`updated_at`、`title`、`page`、`start_byte` 和 `excerpt`。其中 `title` 是论文题名，页码从 1 开始，`start_byte` 是页内从 0 开始的 UTF-8 字节偏移。保存时按原位置核对 1 至 4,000 字的选文。返回原文接口提供相同结构。
 
+读取原文时，`source?revision=2` 只返回定位对象。加上 `&include_page=true`，响应包含 `source`、`paper` 和 `text`，分别为定位对象、阅读器所需书目信息和该页完整文字。三者在同一事务中核对，独立于论文的标签和私人笔记。
+
 笔记导出的 JSON 响应为数组，Markdown 响应包含 `content`、`count` 和 `format`。文件由客户端保存。导出保留引文和批注，省略内部定位信息。单篇修订不匹配时返回 409。
 
 PDF 预览的响应头 `X-PDF-Preview` 取值为 `ok`、`bundled-font`（使用内置字体）或 `incomplete`（部分内容可能缺失）。从文献详情读取 `imported_at` 并按查询参数编码。工作区或导入版本变化时返回 409，同时有其他页在渲染时返回 429，超时返回 504。

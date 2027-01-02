@@ -171,6 +171,8 @@ pub(super) fn check(page: &mut Page, model: &Model) -> Result<()> {
     page.click("[data-thread='1'] .thread-select")?;
     page.count("#messages .chat-turn", 5)?;
     page.rejected_message("quartzprobe native", "#chat-edit-label", "上下文已失效")?;
+    page.until("#chat-agent-mode", "!e.disabled")?;
+    page.until("#resume-chat", "!e.disabled")?;
     page.count("#messages .chat-turn", 5)?;
     page.text("#chat-restart", "带草稿新建")?;
     page.click("#chat-restart")?;
@@ -187,8 +189,12 @@ pub(super) fn check(page: &mut Page, model: &Model) -> Result<()> {
         "#messages",
         "!/private-fixture|原生服务/.test(e.textContent) && e.querySelector('.pending .chat-prose')?.childNodes.length === 0",
     )?;
+    page.until("#chat-agent-mode", "e.disabled")?;
+    page.until("#resume-chat", "e.disabled")?;
     model.finish_native_answer()?;
     page.count("#messages .chat-tools", 1)?;
+    page.until("#chat-agent-mode", "!e.disabled")?;
+    page.until("#resume-chat", "!e.disabled")?;
     page.check_stream(8, false, None)?;
     page.text("#messages", "原生服务")?;
     page.until("#messages", "!e.textContent.includes('private-fixture')")?;

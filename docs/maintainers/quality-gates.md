@@ -10,6 +10,7 @@ cargo fmt --all --check
 cargo clippy --locked --workspace --all-features --all-targets -- -D warnings
 cargo clippy --locked -p supermedicine-ui --target wasm32-unknown-unknown -- -D warnings
 cargo test --locked --workspace --all-features --all-targets
+cargo test --locked -p supermedicine --lib external::tests::preflight_distinguishes_adjacent_float_parameters -- --exact
 cargo check --locked -p supermedicine --no-default-features --all-targets
 cargo run --locked -p supermedicine-xtask -- verify
 cargo run --locked -p supermedicine-xtask -- notices --check
@@ -18,9 +19,13 @@ cargo deny --workspace --all-features --locked check advisories sources
 
 安装 `cargo-deny` 后执行最后一项。设置 `SM_TEST_INTERPRETERS=1` 并把 Python 3 与 Rscript 放入 PATH，可启用真实脚本往返验证。需要第三方包的工具按各自清单准备独立环境。
 
+单独测试原生包时，核对相邻小数产生不同的参数与确认值，等价科学计数法产生相同确认值。工作区测试会合并依赖特性。CI 还会通过独立编译的服务和 WebAssembly 界面，直接核对预检结果中的两个参数字符串。
+
 Windows 测试通过系统 ConPTY 在后台运行真实终端工作台。可用 `cargo test --locked -p supermedicine --test tui_conpty` 单独复测。按宿主输出选择带边界标记或普通文本的粘贴方式。两者都要验证换行不会提交，另查组合字符、F4 写入和退出状态。退出时检查宿主转发的终端模式是否已恢复。两个伪终端依赖只参与 Windows 测试。
 
 存档场景通过隔离的本机服务保存合成问答，再在终端检查选题、取消、切换对话和斜杠命令保护。退出后核对原存档和问答历史。
+
+摘录场景从终端打开同页第二处相同引文，Esc 返回后检查列表与写入次数。另用 `experience list --linked` 和 `experience source` 检查工作区、修订和字节偏移。分别改动来源页、已翻到的页面和原件，验证从帮助页返回时拒绝失效内容。
 
 四个程序入口逐层核对命令帮助、退出码和参数说明。参数错误只显示错误类型，避免回显私有输入。
 
@@ -45,7 +50,9 @@ cargo run --locked -p supermedicine-xtask -- browser
 
 单独复测笔记可用 `browser --scenario notes`。开始拦截前，用当前标签页的本地图标请求确认浏览器已就绪。只有图标请求可以重试。测试在 Ctrl+Enter 后跟踪同一条保存请求，等服务端完成写入再暂停回执。切换工作区、继续编辑并取消刷新后，核对两边的内容和修订。
 
-通过 CLI 并发删除正在编辑的笔记，再测试取消、转为私有草稿和另存。模拟已保存但列表刷新失败，核对数据库仅有一条预期修订。重复选文场景检查第二处中文摘录的精确位置、无批注时的标签建议、删除论文后的草稿恢复和模型请求次数。
+通过 CLI 并发删除正在编辑的笔记，再测试取消、转为私有草稿和另存。保存后暂停列表读取，立即查看最新内容。分别中断保存和删除后的刷新，检查可见记录及数据库修订。重复选文场景检查第二处中文摘录的精确位置、无批注时的标签建议、删除论文后的草稿恢复和模型请求次数。
+
+从笔记返回原文时核对网络请求，确认只读取一次已核验的摘录及其页面。重新生成回答后，用模拟模型的实际请求验证草稿仍跟随所选分支，失效的上下文仍需手动处理。
 
 统计回归覆盖工作区切换、未分配的草稿、延迟回执和图幅设置。用相邻的双精度数值核对 JSON、CSV 和图表规格，重新绘制后仍须保留不同的横坐标。
 

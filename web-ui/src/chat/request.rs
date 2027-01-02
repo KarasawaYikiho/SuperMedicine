@@ -10,6 +10,8 @@ struct Operation {
     view: Surface,
     session: Thread,
     signal: AbortSignal,
+    mode: String,
+    resume: bool,
 }
 impl Operation {
     fn begin(view: Surface, session: Thread) -> Result<Self, JsValue> {
@@ -18,6 +20,9 @@ impl Operation {
         }
         let controller = AbortController::new()?;
         let signal = controller.signal();
+        // Bind these options before the first model lookup or consent dialog.
+        let mode = session.borrow().mode.clone();
+        let resume = view == Workspace && input("resume-chat").checked();
         session.borrow_mut().active = Some(controller);
         view.feedback("", false);
         view.controls();
@@ -26,6 +31,8 @@ impl Operation {
             view,
             session,
             signal,
+            mode,
+            resume,
         })
     }
     fn current(&self) -> bool {
@@ -130,9 +137,8 @@ impl Operation {
             }
         }
         let mut grant = json!({"allow_remote":remote,"expected_revision":revision,"request_id":window().crypto()?.random_uuid()});
-        let mode = value("chat-agent-mode");
-        if self.view == Workspace && !mode.is_empty() {
-            grant["agent_mode"] = json!(mode);
+        if self.view == Workspace && !self.mode.is_empty() {
+            grant["agent_mode"] = json!(self.mode);
         }
         Ok(Some(grant))
     }
@@ -159,7 +165,7 @@ impl Operation {
                 format!("/api/v1/workspaces/{}/papers/{paper}/ask", owner.ws)
             } else {
                 body["workspace_id"] = json!(owner.ws);
-                body["resume"] = json!(input("resume-chat").checked());
+                body["resume"] = json!(self.resume);
                 "/api/v1/chat".to_owned()
             };
             (start, path)
@@ -181,9 +187,20 @@ impl Operation {
         }
         let steps = row.steps.clone();
         {
+            let quoted = regenerated
+                && self.view == Paper
+                && reader::question_scope().is_some_and(|(_, _, quote)| quote.is_some());
             let mut s = self.session.borrow_mut();
+            // Regeneration appends a new answer. An existing draft still
+            // belongs to the branch it was written against, even if expired.
+            let keep_parent =
+                regenerated && (quoted || s.editing.is_some() || !s.draft.trim().is_empty());
+            let parent = s.history.active;
             s.history
                 .record(question, start, result, steps, regenerated)?;
+            if keep_parent {
+                s.history.active = parent;
+            }
             if !regenerated {
                 s.draft.clear();
                 s.editing = None;

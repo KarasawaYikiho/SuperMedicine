@@ -1,9 +1,10 @@
 //! Optional, private locations for saved excerpts. Only the note owns a copy
 //! of the excerpt. Removing either parent removes the location, never its peer.
 use super::{
-    LibraryError as E, ReaderExcerpt, Result, bookmarks, get_workspace, import, retrieval::Archives,
+    Library, LibraryError as E, Paper, ReaderExcerpt, Result, bookmarks, get_workspace, import,
+    retrieval::Archives,
 };
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 #[cfg(test)]
 mod tests;
 
@@ -40,18 +41,23 @@ pub(super) fn health(db: &Connection) -> Result<()> {
     Ok(())
 }
 
+const FIELDS: &str = "n.id,n.owner IS NULL,n.title,n.summary,n.tags,n.revision,n.updated_at";
+const LINK: &str = "JOIN note_sources s ON s.note_id=n.id AND s.workspace=n.owner";
+
 pub(crate) fn projection(db: &Connection) -> Result<String> {
-    let (flag, join) = if db.table_exists(None, "note_sources")? {
-        (
-            "s.note_id IS NOT NULL",
-            "LEFT JOIN note_sources s ON s.note_id=n.id AND s.workspace=n.owner",
-        )
+    if db.table_exists(None, "note_sources")? {
+        Ok(format!(
+            "SELECT {FIELDS},s.note_id IS NOT NULL FROM notes n LEFT {LINK}"
+        ))
     } else {
-        ("0", "")
-    };
-    Ok(format!(
-        "SELECT n.id,n.owner IS NULL,n.title,n.summary,n.tags,n.revision,n.updated_at,{flag} FROM notes n {join}"
-    ))
+        Ok(format!("SELECT {FIELDS},0 FROM notes n"))
+    }
+}
+
+pub(crate) fn linked_projection(db: &Connection) -> Result<Option<String>> {
+    Ok(db.table_exists(None, "note_sources")?.then(|| {
+        format!("SELECT {FIELDS},1 FROM notes n {LINK} WHERE s.workspace=?1 ORDER BY n.updated_at DESC,n.id")
+    }))
 }
 
 // Preserve the source block when an editor canonicalizes textarea line breaks.
@@ -119,7 +125,36 @@ pub(crate) fn edited(db: &Connection, ws: &str, id: &str, old: &str, new: &str) 
     Ok(())
 }
 
-pub(crate) fn resolve(db: &Connection, ws: &str, id: &str, summary: &str) -> Result<ReaderExcerpt> {
+/// Only materialize this snapshot on an explicit jump. The text and metadata
+/// share the same read transaction as the checked note and its coordinates.
+pub(crate) struct Snapshot {
+    pub source: ReaderExcerpt,
+    pub paper: Paper,
+    pub text: String,
+    pub(super) page_digest: String,
+}
+
+impl Library {
+    /// Resolve only the private location, without exposing the surrounding page.
+    pub fn note_source(&self, ws: &str, id: &str, revision: u64) -> Result<ReaderExcerpt> {
+        Ok(self.note_snapshot(ws, id, revision)?.source)
+    }
+
+    pub(crate) fn note_snapshot(&self, ws: &str, id: &str, revision: u64) -> Result<Snapshot> {
+        self.transaction(Some(ws), false, |db| {
+            resolve(db, ws, id, revision, &mut Archives::default())
+        })
+    }
+}
+
+pub(super) fn resolve(
+    db: &Transaction<'_>,
+    ws: &str,
+    id: &str,
+    revision: u64,
+    originals: &mut Archives,
+) -> Result<Snapshot> {
+    let summary = crate::journal::reviewed_excerpt(db, ws, id, revision)?;
     let (paper_id, imported_at, page, start, end, bytes, digest) = db
         .query_row(
             "SELECT paper,imported_at,page,start_byte,end_byte,prefix_bytes,digest
@@ -143,7 +178,7 @@ pub(crate) fn resolve(db: &Connection, ws: &str, id: &str, summary: &str) -> Res
     if paper.imported_at != imported_at {
         return Err(E::StalePaper);
     }
-    let (body, page_digest) = Archives::default().read_page_with_digest(db, ws, &paper_id, page)?;
+    let (body, page_digest) = originals.read_page_with_digest(db, ws, &paper_id, page)?;
     let excerpt = bookmarks::fragment(&body, start, end)
         .filter(|s| !s.is_empty())
         .ok_or(E::StalePaper)?;
@@ -151,16 +186,21 @@ pub(crate) fn resolve(db: &Connection, ws: &str, id: &str, summary: &str) -> Res
         instance_id: get_workspace(db, ws)?.instance_id,
         paper_id,
         imported_at,
-        updated_at: paper.updated_at,
-        title: paper.title,
+        updated_at: paper.updated_at.clone(),
+        title: paper.title.clone(),
         page,
         start_byte: start,
         excerpt: excerpt.into(),
     };
-    let summary = normalized(summary);
+    let summary = normalized(&summary);
     let prefix = block(&summary, bytes).ok_or(E::StalePaper)?;
     if source.location_digest(id, prefix, &page_digest)? != digest {
         return Err(E::StalePaper);
     }
-    Ok(source)
+    Ok(Snapshot {
+        source,
+        paper,
+        text: body,
+        page_digest,
+    })
 }

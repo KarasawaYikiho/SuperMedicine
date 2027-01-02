@@ -76,6 +76,23 @@ fn note(tx: &Transaction<'_>, ws: &str, id: &str) -> Result<Note> {
     .optional()?
     .ok_or(Error::NoteNotFound)
 }
+
+pub(crate) fn reviewed_excerpt(
+    tx: &Transaction<'_>,
+    ws: &str,
+    id: &str,
+    revision: u64,
+) -> Result<String> {
+    let current = note(tx, ws, id)?;
+    if current.scope != Scope::Workspace || !current.has_source {
+        return Err(Error::PaperNotFound);
+    }
+    if current.revision != revision {
+        return Err(Error::StaleNote);
+    }
+    Ok(current.summary)
+}
+
 fn field(raw: &str, limit: usize) -> Result<&str> {
     let s = raw.trim();
     if s.is_empty()
@@ -119,21 +136,19 @@ impl Library {
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
     }
+    /// Filter in SQLite without loading unlinked notes or verifying originals.
+    pub fn linked_notes(&self, ws: &str) -> Result<Vec<Note>> {
+        self.transaction(Some(ws), false, |tx| {
+            let Some(query) = note_sources::linked_projection(tx)? else {
+                return Ok(Vec::new());
+            };
+            let mut stmt = tx.prepare(&query)?;
+            let rows = stmt.query_map([ws], read_note)?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
     pub fn note(&self, ws: &str, id: &str) -> Result<Note> {
         self.transaction(Some(ws), false, |tx| note(tx, ws, id))
-    }
-    /// Resolve the exact location of a private note at the reviewed revision.
-    pub fn note_source(&self, ws: &str, id: &str, revision: u64) -> Result<ReaderExcerpt> {
-        self.transaction(Some(ws), false, |tx| {
-            let current = note(tx, ws, id)?;
-            if current.scope != Scope::Workspace || !current.has_source {
-                return Err(Error::PaperNotFound);
-            }
-            if current.revision != revision {
-                return Err(Error::StaleNote);
-            }
-            note_sources::resolve(tx, ws, id, &current.summary)
-        })
     }
     pub fn save_note(&self, ws: &str, id: Option<&str>, mut edit: NoteEdit) -> Result<Note> {
         self.transaction(Some(ws), true, |tx| {

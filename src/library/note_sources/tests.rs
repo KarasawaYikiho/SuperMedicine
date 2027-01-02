@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     app::App,
     journal::{Note, NoteEdit, Scope},
-    library::{Library, sample_pdf},
+    library::{Library, PageAction, ReaderTarget, sample_pdf},
 };
 
 fn clip(db: &Library, filename: &str, data: &[u8], page: u32, excerpt: &str) -> Note {
@@ -29,6 +29,68 @@ fn clip(db: &Library, filename: &str, data: &[u8], page: u32, excerpt: &str) -> 
         },
     )
     .unwrap()
+}
+
+#[test]
+fn a_resumed_note_checks_both_the_source_and_the_page_currently_on_screen() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Library::open(tmp.path()).unwrap();
+    db.create_workspace("one", None).unwrap();
+    db.create_workspace("other", None).unwrap();
+    let note = clip(&db, "paper.pdf", &sample_pdf(), 3, "omega");
+    let open = |ws, revision, prior: Option<&ReaderTarget>| {
+        db.note_reader_page(ws, &note.id, revision, prior)
+    };
+    let (first, excerpt) = open("one", 1, None).unwrap();
+    assert_eq!(first.page, 3);
+    assert!(excerpt.text[first.start..].starts_with("omega"));
+    assert_eq!(first.page_digest.as_ref(), Some(&excerpt.digest));
+    assert!(matches!(
+        open("other", 1, Some(&first)),
+        Err(E::NoteNotFound)
+    ));
+    assert!(matches!(open("one", 2, Some(&first)), Err(E::StaleNote)));
+    let mut prior = ReaderTarget {
+        page: 1,
+        start: 0,
+        page_digest: None,
+        ..first
+    };
+    let page = db.reader_page("one", &prior, PageAction::Save).unwrap();
+    prior.page_digest = Some(page.digest);
+    let (target, resumed) = open("one", 1, Some(&prior)).unwrap();
+    assert_eq!(target.page, 1);
+    assert!(resumed.text.contains("alpha"));
+    assert_eq!(resumed.marks, page.marks);
+    assert_eq!(resumed.marks.len(), 1);
+
+    let reindex = |number, content: &str| {
+        db.transaction(None, true, |tx| {
+            tx.execute(
+                "UPDATE pages SET body=?1,digest=?2 WHERE workspace='one' AND number=?3",
+                params![content, import::digest(content.as_bytes()), number],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    };
+    reindex(1, "updated alpha");
+    assert!(matches!(open("one", 1, Some(&prior)), Err(E::StalePaper)));
+    assert!(open("one", 1, None).is_ok());
+    reindex(1, &page.text);
+    reindex(3, "omega revised");
+    assert!(matches!(open("one", 1, Some(&prior)), Err(E::StalePaper)));
+    reindex(3, &excerpt.text);
+    assert!(open("one", 1, Some(&prior)).is_ok());
+    db.transaction(None, true, |tx| {
+        tx.execute(
+            "UPDATE originals SET content=X'01' WHERE workspace='one'",
+            [],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    assert!(matches!(open("one", 1, Some(&prior)), Err(E::Integrity)));
 }
 
 #[test]

@@ -1,6 +1,6 @@
 [package]
 name = "supermedicine"
-version = "0.6.20-beta.0"
+version = "0.6.21-beta.0"
 edition = "2024"
 license-file = "LICENSE"
 description = "Local-first research library, evidence review and analysis workbench"
@@ -11,6 +11,10 @@ default-run = "supermedicine"
 members = ["web-ui", "xtask"]
 default-members = ["."]
 resolver = "3"
+
+[workspace.dependencies]
+# Native tool preflights and WebAssembly chart imports must round-trip the same binary64 values.
+serde_json = { version = "1", features = ["raw_value", "float_roundtrip"] }
 
 [profile.web]
 inherits = "release"
@@ -46,7 +50,7 @@ resvg = { version = "0.51", default-features = false, features = ["text", "syste
 reqwest = { version = "0.13.6", default-features = false, features = ["json", "rustls", "stream"] }
 rusqlite = { version = "0.44", features = ["bundled", "fallible_uint", "serialize"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["raw_value"] }
+serde_json.workspace = true
 sha2 = "0.11.3"
 skrifa = { version = "0.50", default-features = false, features = ["std"] }
 statrs = { version = "0.19.1", default-features = false, features = ["std"] }

@@ -4768,10 +4768,35 @@
       }
     },
     {
+      "feature_id": "cli:experience source",
+      "category": "cli",
+      "entrypoint": "supermedicine -w WORKSPACE experience list --linked | experience source ID --revision N",
+      "expected_result": "List only private notes with a source link. Return coordinates and the verified passage only for a matching note, workspace and revision. Preserve ordinary list and export fields.",
+      "rust": {
+        "status": "implemented",
+        "evidence": [
+          "notes"
+        ]
+      }
+    },
+    {
+      "feature_id": "terminal:note-source",
+      "category": "terminal",
+      "entrypoint": "supermedicine tui > 研究笔记 > 原文 #编号",
+      "expected_result": "Jump from a numbered private note to the verified passage. Keep the selected occurrence visible across wrapping and help. Refresh on return and refuse a stale source. Enter opens a link without writing a new note.",
+      "rust": {
+        "status": "implemented",
+        "evidence": [
+          "notes",
+          "terminal"
+        ]
+      }
+    },
+    {
       "feature_id": "web:GET /api/v1/workspaces/{workspace_id}/experiences/{experience_id}/source",
       "category": "web",
-      "entrypoint": "GET /api/v1/workspaces/{workspace_id}/experiences/{experience_id}/source?revision={revision}",
-      "expected_result": "Resolve a linked private note at its reviewed revision. Verify the original, page and selected occurrence. Reject stale revisions and other workspaces. Omit the location from exports.",
+      "entrypoint": "GET /api/v1/workspaces/{workspace_id}/experiences/{experience_id}/source?revision={revision}[&include_page=true]",
+      "expected_result": "Resolve a linked private note at its reviewed revision. Optionally return the verified page and reader metadata in the same read. Reject stale revisions and other workspaces. Omit the location from exports.",
       "rust": {
         "status": "implemented",
         "evidence": [
@@ -5427,13 +5452,17 @@
           "src/journal.rs",
           "shared/reader_excerpt.rs",
           "src/library/note_sources.rs",
+          "src/library/reading.rs",
           "src/web/library.rs",
           "web-ui/src/notes.rs",
           "web-ui/src/notes/draft.rs",
+          "web-ui/src/reader/mod.rs",
           "src/journal/export.rs",
-          "src/cli.rs"
+          "src/cli.rs",
+          "tests/note_source.rs",
+          "xtask/src/browser/lifecycle/notes.rs"
         ],
-        "verify": "Delete a note from another client, recover the draft and save once. Revisit the second of two identical passages and check exports for private location data. Remove the paper and verify that both the note and any unsaved comment survive."
+        "verify": "Recover an edit after concurrent deletion. Revisit the second of two identical passages in one browser request and compare the CLI source. Reject a changed revision, page or original. Remove the paper and verify the link disappears while the note and any unsaved comment survive. Check exports for private location data."
       },
       "logs": {
         "files": [
@@ -5552,9 +5581,10 @@
           "web-ui/src/chat/threads.rs",
           "web-ui/src/chat/switcher.rs",
           "web-ui/src/chat/panel.rs",
-          "web-ui/src/chat/request.rs"
+          "web-ui/src/chat/request.rs",
+          "xtask/src/browser/scenario/retry.rs"
         ],
-        "verify": "Switch between drafts and edited branches, return to the latest answer, delete another conversation and resume the current cursor. Change models and move the draft into a new conversation without sending it."
+        "verify": "Regenerate a different turn with an expired or explicitly selected draft parent. Check the next request's actual parent and the locked collaboration options. Switch between drafts, delete another conversation and move a draft to a new conversation without sending it."
       },
       "stream": {
         "files": [
@@ -5592,12 +5622,14 @@
           "src/web/tools.rs",
           "src/external/manifest.rs",
           "src/external/invocation.rs",
+          "src/external/tests.rs",
           "web-ui/src/tools/editor.rs",
+          "xtask/src/browser/external_tools.rs",
           "xtask/src/repository.rs",
           "src/external/discovery.rs",
           "src/cli/tools.rs"
         ],
-        "verify": "Scan and inspect a tool, replace its snapshot or change its activation, and reject stale approvals and preflight responses. Check missing and unusable packages separately."
+        "verify": "Inspect and replace an imported tool, then reject stale approvals and responses. Compare adjacent numeric arguments and equivalent scientific notation. Check that a mismatched approval starts no process. Distinguish missing and unusable packages."
       },
       "statistics": {
         "files": [
@@ -5675,11 +5707,13 @@
           "src/terminal/windows_input.rs",
           "tests/tui_conpty.rs",
           "tests/tui_conpty/archives.rs",
+          "tests/tui_conpty/notes.rs",
           "src/terminal/reader.rs",
+          "src/terminal/reader/notes.rs",
           "src/terminal/reader/tests.rs",
           "src/terminal/view.rs"
         ],
-        "verify": "Open a numbered search match, resize the terminal, toggle a bookmark and check it in another client. Verify reading position, result order and draft caret. Test plain and host-framed paste on Windows. Confirm writes require F4, selecting a question preserves existing drafts and a copied command remains inert. Reject model changes during confirmation."
+        "verify": "Open a search result or linked note, resize the terminal, toggle a bookmark and check it in another client. Verify the exact position, list order and draft caret. Test plain and host-framed paste on Windows. Confirm writes require F4, Enter on a numbered source only reads, and a copied command remains inert. Reject model changes during confirmation."
       },
       "term_chat": {
         "files": [

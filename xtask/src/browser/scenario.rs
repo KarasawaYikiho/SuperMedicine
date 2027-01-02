@@ -1,4 +1,5 @@
 mod archives;
+mod retry;
 
 use super::{
     POLL, WAIT,
@@ -569,6 +570,9 @@ fn notes(page: &mut Page, downloads: &Path) -> Result<()> {
     page.until("#experience-form", "e && !e.getClientRects().length")?;
     page.click("[data-action=view-experience]")?;
     page.text(".app-dialog", "保留的修改")?;
+    page.release_intercept()?;
+    page.until("#btn-save-experience", "!e.disabled")?;
+    page.text(".app-dialog", "保留的修改")?;
     page.key("Escape", 0)?;
     page.click("#btn-add-experience")?;
     page.fill("#exp-scope", "general")?;
@@ -618,7 +622,11 @@ fn notes(page: &mut Page, downloads: &Path) -> Result<()> {
     page.count("#experience-tbody tr", 1)?;
     page.text("#experience-tbody", "共享笔记")?;
     page.click("[data-action=delete-experience]")?;
-    page.click(".app-dialog .btn-danger")?;
+    page.fail_deleted_note_refresh("second")?;
+    page.count("[data-action=view-experience]", 0)?;
+    page.text("#experience-tbody", "暂无笔记")?;
+    page.click("#btn-refresh-experiences")?;
+    page.until("#btn-refresh-experiences", "!e.disabled")?;
     page.text("#experience-tbody", "暂无笔记")
 }
 
@@ -797,6 +805,7 @@ pub(super) fn check(
     activity(page, downloads)?;
     edit_branches(page, &second)?;
     super::providers::check(page, model)?;
+    retry::check(page)?;
     model.verify()?;
     println!(
         "[INFO]BROWSER_SCENARIO_PASSED: edit, erase, failed retry, draft cancellation and branch cursors"

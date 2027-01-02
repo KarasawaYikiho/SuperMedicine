@@ -571,6 +571,9 @@ enum Notes {
         /// 同时列出所有工作区共享的通用笔记
         #[arg(long)]
         include_general: bool,
+        /// 只列出关联原文的工作区笔记
+        #[arg(long, conflicts_with = "include_general")]
+        linked: bool,
     },
     /// 导出已保存的笔记。默认输出当前工作区的 JSON
     Export {
@@ -595,6 +598,14 @@ enum Notes {
     Show {
         /// 笔记 ID
         id: String,
+    },
+    /// 核验工作区摘录，返回论文 ID、页码、页内 UTF-8 起始字节和原文
+    Source {
+        /// 已保存摘录的笔记 ID
+        id: String,
+        /// 上次查看这篇笔记时的修订号
+        #[arg(long)]
+        revision: u64,
     },
     /// 从标准输入读取 title、summary、tags 等 JSON 字段，需要 confirm=true
     Add,
@@ -1145,7 +1156,10 @@ pub fn run() -> Result<()> {
         Command::Experience(cmd) => {
             let (lib, ws) = select(library, ws)?;
             match cmd {
-                Notes::List { include_general } => print_data(lib.notes(&ws, include_general)?),
+                Notes::List { linked: true, .. } => print_data(lib.linked_notes(&ws)?),
+                Notes::List {
+                    include_general, ..
+                } => print_data(lib.notes(&ws, include_general)?),
                 Notes::Export {
                     format,
                     id,
@@ -1179,6 +1193,7 @@ pub fn run() -> Result<()> {
                     }
                 }
                 Notes::Show { id } => print_data(lib.note(&ws, &id)?),
+                Notes::Source { id, revision } => print_data(lib.note_source(&ws, &id, revision)?),
                 Notes::Add => print_data(lib.save_note(&ws, None, parse::<NoteEdit>()?)?),
                 Notes::Edit { id } => {
                     print_data(lib.save_note(&ws, Some(&id), parse::<NoteEdit>()?)?)

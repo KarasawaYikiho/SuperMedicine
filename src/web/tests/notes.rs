@@ -36,6 +36,19 @@ async fn only_the_private_reviewed_revision_can_resolve_its_exact_source() {
     let (status, result) = call("GET", &jump, Value::Null).await;
     assert_eq!(status, 200);
     assert_eq!(result, source);
+    let open = format!("{jump}&include_page=true");
+    let (status, snapshot) = call("GET", &open, Value::Null).await;
+    assert_eq!(status, 200);
+    assert_eq!(snapshot["source"], source);
+    assert_eq!(snapshot["text"], text);
+    assert_eq!(snapshot["paper"]["id"], paper.id);
+    for private in ["notes", "tags", "page_digest", "summary"] {
+        assert!(snapshot.get(private).is_none() && snapshot["paper"].get(private).is_none());
+    }
+    let (status, denied_snapshot) =
+        send(&server, "GET", &open, Value::Null, Some(&b.instance_id)).await;
+    assert_eq!(status, 409);
+    assert!(!denied_snapshot.to_string().contains("同一句"));
     for target in [base, &path] {
         let (_, rows) = call("GET", target, Value::Null).await;
         let note = if target == base { &rows[0] } else { &rows };
@@ -116,6 +129,7 @@ async fn only_the_private_reviewed_revision_can_resolve_its_exact_source() {
     .await;
     assert_eq!(updated.1["has_source"], true);
     assert_eq!(call("GET", &jump, Value::Null).await.0, 409);
+    assert_eq!(call("GET", &open, Value::Null).await.0, 409);
     let mut current = source;
     current["title"] = json!(revised.title);
     current["updated_at"] = json!(revised.updated_at);

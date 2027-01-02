@@ -410,6 +410,8 @@ fn note_view(note: journal::Note) -> NoteView {
 #[serde(deny_unknown_fields)]
 struct NoteSourceQuery {
     revision: u64,
+    #[serde(default)]
+    include_page: bool,
 }
 
 async fn note_source(
@@ -419,10 +421,33 @@ async fn note_source(
     Query(query): Query<NoteSourceQuery>,
 ) -> Reply {
     let library = bound(&app, &h, &ws)?;
-    payload(
-        app.blocking(move || Ok(library.note_source(&ws, &id, query.revision)?))
-            .await?,
-    )
+    app.blocking(move || {
+        let snapshot = library.note_snapshot(&ws, &id, query.revision)?;
+        if !query.include_page {
+            return payload(snapshot.source);
+        }
+        // Return only reader metadata. Notes, tags and storage details are
+        // not part of the page. Move the page buffer into the JSON response.
+        let paper = snapshot.paper;
+        let mut reply = json!({
+            "source": snapshot.source,
+            "paper": {
+                "id": paper.id,
+                "title": paper.title,
+                "format": paper.format,
+                "imported_at": paper.imported_at,
+                "updated_at": paper.updated_at,
+                "pages": paper.pages,
+                "status": paper.status,
+                "authors": paper.authors,
+                "doi": paper.doi,
+                "pmid": paper.pmid,
+            },
+        });
+        reply["text"] = Value::String(snapshot.text);
+        Ok(Json(reply))
+    })
+    .await
 }
 
 async fn notes(

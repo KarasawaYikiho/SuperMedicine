@@ -113,6 +113,15 @@ supermedicine -w demo experiment show --session-file review01
 
 导出笔记默认选择当前工作区，加入 `--include-general` 可包含通用笔记。使用 `--id ID --revision N` 固定单篇修订。省略 `--output` 时写到标准输出，指定文件时请使用新文件名。
 
+在阅读器保存摘录后，用 `experience list --linked` 筛选仍关联原文的笔记。从列表取出 `id` 和 `revision`，核对所选位置。
+
+```powershell
+supermedicine -w demo experience list --linked
+supermedicine -w demo experience source ID --revision N
+```
+
+返回结果包含论文题名、页码、页内 UTF-8 起始字节和引文。若笔记已经修改，请重新查看列表并核对修订号。
+
 选择 `experiment-record` 直接编辑记录。需要跟踪草稿、送审、退回和归档时使用 `experiment`。每次提交前读取最新 `revision`。复核和归档时填入复核人及意见。
 
 ## 分析和绘图
@@ -187,6 +196,8 @@ $plan
 
 检查 `arguments`、依赖和运行环境。预检不启动脚本。下列命令以当前用户权限运行脚本，脚本可以访问文件和网络。脚本、工作区、解释器或参数更改后请重新预检。
 
+从 Beta0.6.20 或更早版本升级后，请重新预检含小数的参数。新版保留了旧版可能舍入的末位，实际参数改变时旧确认值会失效。
+
 ```powershell
 $body | supermedicine -w demo external run python python-data-analysis --approval $plan.approval --allow-user-code
 ```
@@ -203,6 +214,8 @@ $body | supermedicine -w demo external run python python-data-analysis --approva
 ## 终端阅读论文
 
 运行 `supermedicine tui` 后选择工作区。在「论文库」输入 `#2` 打开列表中第二篇论文，输入 `#2 8` 直接查看第 8 页。在「检索原文」搜索后，输入 `#2` 跳到第二条命中所在段落。编号随列表变化，论文更新后请重新检索。
+
+在「研究笔记」找到标有「原文 #1」的摘录，输入 `#1` 并按 Enter，可回到选文位置。按 Esc 返回并刷新笔记列表。普通笔记和通用笔记没有原文编号。
 
 | 按键 | 操作 |
 | --- | --- |

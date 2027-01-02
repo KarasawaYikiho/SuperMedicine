@@ -3,7 +3,7 @@
 [English](README.md) · [安装与迁移](docs/guides/INSTALL.md) · [版本记录](CHANGELOG.md)
 
 <!-- BEGIN GENERATED: release-metadata -->
-源码版本 **Beta0.6.20** · [下载发布包](https://github.com/KarasawaYikiho/SuperMedicine/releases)
+源码版本 **Beta0.6.21** · [下载发布包](https://github.com/KarasawaYikiho/SuperMedicine/releases)
 <!-- END GENERATED: release-metadata -->
 
 <a id="product"></a>
@@ -34,7 +34,7 @@
 
 1. 在「工作区」新建项目。在「论文库」导入 PDF、UTF-8 文本或 Markdown。
 2. 打开论文。用「原版」查看 PDF 图表，用「文字」引用原文。按 Ctrl+F 搜本页，按 Ctrl+Shift+F 搜全文，按 Ctrl+D 收藏选文或当前页。无文字层的扫描页也能查看和标记。
-3. 选中文字，点「记笔记」保存摘录和批注。在「研究笔记」点「原文」，可回到选中的段落。
+3. 选中文字，点「记笔记」保存摘录和批注。在「研究笔记」点「原文」回到选中的段落。终端可输入笔记旁的 `#编号` 回查。
 4. 需要问答时，在「设置 → 模型服务」配置 Ollama、LM Studio 或其他服务。使用默认 Ollama 地址时，点击「选择已安装模型」即可填入名称。反向代理的 BaseURL 可保留端口和路径。
 5. 选中文字，点击「引用选文」，询问“作者在这里给出了哪些依据？”逐条点开引用核对。
 

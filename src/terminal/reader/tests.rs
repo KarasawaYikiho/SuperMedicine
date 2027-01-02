@@ -1,6 +1,7 @@
 use super::*;
 use crate::{
-    library::{BookmarkInput, Metadata, Paper, sample_pdf},
+    journal::{Note, NoteEdit, Scope},
+    library::{BookmarkInput, Metadata, Paper, ReaderExcerpt, sample_pdf},
     terminal::{Event, view},
 };
 use crossterm::event::{MouseEvent, MouseEventKind};
@@ -93,6 +94,39 @@ impl Fixture {
         self.library.bookmarks("one", &self.paper.id).unwrap().items
     }
 
+    fn excerpt_note(&self, page: u32, excerpt: &str) -> Note {
+        let text = self.library.page("one", &self.paper.id, page).unwrap();
+        let source = ReaderExcerpt {
+            instance_id: self.screen.ws.as_ref().unwrap().instance_id.clone(),
+            paper_id: self.paper.id.clone(),
+            imported_at: self.paper.imported_at.clone(),
+            updated_at: self.paper.updated_at.clone(),
+            title: self.paper.title.clone(),
+            page,
+            start_byte: text.rfind(excerpt).unwrap(),
+            excerpt: excerpt.into(),
+        };
+        self.library
+            .save_note(
+                "one",
+                None,
+                NoteEdit {
+                    title: Some("相同标题".into()),
+                    summary: Some("只在笔记列表显示的批注".into()),
+                    source: Some(source),
+                    confirm: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+    }
+
+    fn show_notes(&mut self) {
+        self.screen.select(5, &self.app);
+        self.screen.focus(Focus::Editor);
+        self.draw();
+    }
+
     fn web_mark(&self, page: u32, excerpt: &str) -> String {
         let text = self.library.page("one", &self.paper.id, page).unwrap();
         self.library
@@ -109,6 +143,167 @@ impl Fixture {
             .unwrap()
             .id
     }
+}
+
+#[test]
+fn saved_notes_open_the_observed_utf8_occurrence_and_return_to_a_fresh_list() {
+    let text = format!("同一句🙂第一次\n{}同一句🙂第二次", "换行🧪\n".repeat(4500));
+    let mut f = Fixture::new("资料.txt", text.as_bytes(), 5);
+    let note = f.excerpt_note(1, "同一句🙂");
+    for scope in [Scope::Workspace, Scope::General] {
+        f.library
+            .save_note(
+                "one",
+                None,
+                NoteEdit {
+                    scope,
+                    title: Some(note.title.clone()),
+                    summary: Some(note.summary.clone()),
+                    confirm: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    }
+    f.show_notes();
+    assert_eq!(f.screen.note_targets.len(), 1);
+    assert!(f.screen.body.contains("原文 #1") && f.screen.body.contains("通用"));
+    assert!(f.input("#2").is_err());
+    f.show_notes();
+    // The second save must not rebind the number already on screen.
+    f.excerpt_note(1, "第一次");
+    f.input("#1").unwrap();
+    let active = f.screen.reader.as_ref().unwrap();
+    assert_eq!(active.target.start, text.rfind("同一句🙂").unwrap());
+    assert!(
+        f.screen
+            .body
+            .split_once("\n\n")
+            .unwrap()
+            .1
+            .starts_with("同一句🙂第二次")
+    );
+    assert!(f.draw_at(38, 12).contains("同一句🙂第二次"));
+    assert!(!f.screen.body.contains("批注"));
+    f.press(Key::F(1)).unwrap();
+    f.press(Key::Esc).unwrap();
+    assert!(f.screen.reader.is_some() && f.screen.body.contains("第二次"));
+    f.press(Key::Esc).unwrap();
+    assert_eq!(f.screen.note_targets.len(), 2);
+    assert!(f.screen.body.contains("原文 #2") && f.screen.text().is_empty());
+    f.input("#1 | 这是普通笔记").unwrap();
+    assert_eq!(f.library.notes("one", true).unwrap().len(), 5);
+    assert_eq!(f.screen.note_targets.len(), 2);
+}
+
+#[test]
+fn a_partial_glyph_offset_is_preserved_and_a_removed_paper_leaves_the_saved_text() {
+    let text = format!("{}\t👩‍🔬第二次", "前文".repeat(120));
+    let mut f = Fixture::new("note.txt", text.as_bytes(), 5);
+    let note = f.excerpt_note(1, "🔬第二次");
+    f.show_notes();
+    f.input("#1").unwrap();
+    let target = &f.screen.reader.as_ref().unwrap().target;
+    assert_eq!(
+        target.start,
+        f.library
+            .note_source("one", &note.id, note.revision)
+            .unwrap()
+            .start_byte
+    );
+    assert!(
+        f.screen
+            .body
+            .split_once("\n\n")
+            .unwrap()
+            .1
+            .starts_with("👩‍🔬第二次")
+    );
+    f.library
+        .delete_paper("one", &f.paper.id, &f.paper.id)
+        .unwrap();
+    f.press(Key::Esc).unwrap();
+    assert!(f.screen.reader.is_none() && f.screen.note_targets.is_empty());
+    assert!(f.screen.body.contains(&note.summary) && !f.screen.body.contains("原文 #"));
+}
+
+#[test]
+fn a_changed_note_or_retired_workspace_cannot_rebind_a_numbered_source() {
+    let mut f = Fixture::new("three.pdf", &sample_pdf(), 5);
+    let note = f.excerpt_note(3, "omega");
+    f.show_notes();
+    f.library
+        .save_note(
+            "one",
+            Some(&note.id),
+            NoteEdit {
+                title: Some("新标题".into()),
+                revision: Some(note.revision),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let error = f.input("#1").unwrap_err();
+    assert_eq!(error.code(), "note_changed");
+    f.screen.failure(error);
+    assert!(f.screen.note_targets.is_empty() && f.screen.text().is_empty());
+    assert!(f.screen.reader.is_none() && f.screen.body.is_empty());
+    f.show_notes();
+    f.input("#1").unwrap();
+    assert!(f.draw().contains("第3/3页") && f.screen.body.contains("omega"));
+    f.press(Key::F(1)).unwrap();
+    f.library
+        .delete_note(
+            "one",
+            &note.id,
+            Scope::Workspace,
+            &note.id,
+            note.revision + 1,
+        )
+        .unwrap();
+    f.press(Key::Esc).unwrap();
+    assert!(f.screen.reader.is_none() && f.screen.body.is_empty());
+    assert!(f.screen.note_targets.is_empty());
+    f.excerpt_note(1, "alpha");
+    f.show_notes();
+    f.app.library.delete_workspace("one", "one").unwrap();
+    f.app.library.create_workspace("one", None).unwrap();
+    let error = f.input("#1").unwrap_err();
+    assert_eq!(error.code(), "workspace_changed");
+    f.screen.failure(error);
+    assert!(f.screen.ws.is_none() && f.screen.body.is_empty());
+    assert!(f.screen.note_targets.is_empty() && f.screen.text().is_empty());
+}
+
+#[test]
+fn numbered_note_requests_expire_on_navigation_but_plain_drafts_survive() {
+    let mut f = Fixture::new("words.txt", b"saved text", 5);
+    f.excerpt_note(1, "text");
+    f.show_notes();
+    f.screen.insert("#1");
+    f.screen.select(2, &f.app);
+    assert!(f.screen.note_targets.is_empty());
+    f.show_notes();
+    assert!(f.screen.text().is_empty());
+    f.screen.insert("#1 | 正在编辑的笔记");
+    f.screen.select(2, &f.app);
+    f.show_notes();
+    assert_eq!(f.screen.text(), "#1 | 正在编辑的笔记");
+    f.screen.drafts[5].clear();
+    f.screen.cursor = 0;
+    f.library
+        .delete_paper("one", &f.paper.id, &f.paper.id)
+        .unwrap();
+    f.library
+        .import_bytes("one", "again.txt", b"saved text")
+        .unwrap();
+    let error = f.input("#1").unwrap_err();
+    assert_eq!(error.code(), "paper_not_found");
+    f.screen.failure(error);
+    assert!(f.screen.reader.is_none() && f.screen.note_targets.is_empty());
+    f.show_notes();
+    assert!(f.screen.body.contains("text") && f.screen.body.contains("只在笔记列表显示的批注"));
+    assert!(!f.screen.body.contains("原文 #"));
 }
 
 #[test]

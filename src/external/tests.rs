@@ -265,6 +265,54 @@ fn preflight_honors_declared_options_policy_reload_and_audit_without_running_cod
     assert_eq!(denied, 5);
 }
 
+#[tokio::test]
+async fn preflight_distinguishes_adjacent_float_parameters() {
+    let (_root, app, source, _) = setup("# preflight only\n");
+    fs::write(
+        source.join("tool.yaml"),
+        YAML.replace("outputs:", "  - {name: score, type: number}\noutputs:"),
+    )
+    .unwrap();
+    let info = inspect(&source).unwrap();
+    import(
+        &app.library,
+        "one",
+        &source,
+        info["digest"].as_str().unwrap(),
+    )
+    .unwrap();
+    let request = |raw: &str| {
+        serde_json::from_str::<Invocation>(&format!(r#"{{"parameters":{{"score":{raw}}}}}"#))
+            .unwrap()
+    };
+    let plan = |r: &Invocation| Plan::build(&app, "one", "python", "chart", r, None).unwrap();
+
+    // The old native parser rounded both literals to the lower value.
+    let previous = plan(&request("90.33333333333331"));
+    let high = request("90.33333333333333");
+    let corrected = plan(&high);
+    assert_eq!(previous.args, ["--score", "90.33333333333331"]);
+    assert_eq!(corrected.args, ["--score", "90.33333333333333"]);
+    assert!(previous.approval != corrected.approval);
+    assert!(plan(&request("9.033333333333333e1")).approval == corrected.approval);
+
+    let err = run(&app, "one", "python", "chart", &high, &previous.approval)
+        .await
+        .unwrap_err();
+    assert_eq!(err.to_string(), CHANGED.to_string());
+    let events: (i64, i64) = app
+        .library
+        .transaction(Some("one"), false, |tx| {
+            Ok(tx.query_row(
+                "SELECT sum(event='denied'), sum(event='started') FROM external_tool_events",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(events, (1, 0));
+}
+
 #[test]
 fn native_preflight_uses_legacy_parameter_bounds_and_declared_flags() {
     let (root, app, source, _) = setup("pass");

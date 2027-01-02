@@ -264,16 +264,18 @@ fn toast(message: &str, error: bool) {
         }
         return;
     };
-    let in_dialog = doc
-        .query_selector("dialog[open]:last-of-type")
-        .ok()
-        .flatten();
-    let parent = if let Some(dialog) = in_dialog.filter(|d| d.id() == "paper-reader") {
+    // The reader lives in the modal top layer. A later, closed sibling
+    // dialog must not route its notifications behind that layer.
+    let parent = if let Some(dialog) = doc.query_selector("#paper-reader[open]").ok().flatten() {
         dialog
             .query_selector(".reader-toasts")
             .ok()
             .flatten()
-            .unwrap_or_else(|| child(&dialog, "div", "reader-toasts", "").into())
+            .unwrap_or_else(|| {
+                let notices = child(&dialog, "div", "reader-toasts", "");
+                attr(&notices, "role", "status");
+                notices.into()
+            })
     } else {
         container
     };
@@ -294,6 +296,7 @@ fn toast(message: &str, error: bool) {
     if error {
         attr(&entry, "role", "alert");
     }
+    parent.set_scroll_top(parent.scroll_height());
     delay(if error { 7500 } else { 3800 }, move || entry.remove());
 }
 

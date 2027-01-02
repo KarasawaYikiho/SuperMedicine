@@ -1,7 +1,7 @@
 //! Revision-bound navigation of the same verified pages and whole-page
 //! bookmarks used by the web reader. No document text is written here.
 use super::{
-    BookmarkInput, Library, LibraryError as E, Paper, Result, bookmarks, import,
+    BookmarkInput, Library, LibraryError as E, Paper, Result, bookmarks, import, note_sources,
     retrieval::Archives,
 };
 use rusqlite::{Connection, params};
@@ -63,7 +63,83 @@ pub(crate) struct ReaderPage {
     pub digest: String,
 }
 
+fn whole_page_marks(db: &Connection, ws: &str, id: &str, pages: u32) -> Result<Vec<(u32, String)>> {
+    let mut stmt = db.prepare(
+        "SELECT page,id FROM paper_bookmarks WHERE workspace=?1 AND paper=?2
+         AND start_byte=0 AND end_byte=0 AND digest=?3 AND page BETWEEN 1 AND ?4
+         ORDER BY page LIMIT ?5",
+    )?;
+    let marks = stmt
+        .query_map(
+            params![ws, id, import::digest(b""), pages, bookmarks::LIMIT + 1],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if marks.len() > bookmarks::LIMIT {
+        return Err(E::Integrity);
+    }
+    Ok(marks)
+}
+
 impl Library {
+    /// A jump verifies the note and the displayed page in one read snapshot.
+    /// A paused reader may have advanced to another page of the same import.
+    pub(crate) fn note_reader_page(
+        &self,
+        ws: &str,
+        id: &str,
+        revision: u64,
+        resume: Option<&ReaderTarget>,
+    ) -> Result<(ReaderTarget, ReaderPage)> {
+        self.transaction(Some(ws), false, |db| {
+            let mut originals = Archives::default();
+            let verified = note_sources::resolve(db, ws, id, revision, &mut originals)?;
+            let source = verified.source;
+            let paper = verified.paper;
+            let mut target = match resume {
+                Some(target) => {
+                    if target.id != paper.id
+                        || target.imported_at != paper.imported_at
+                        || target.updated_at != paper.updated_at
+                    {
+                        return Err(E::StalePaper);
+                    }
+                    target.clone()
+                }
+                None => ReaderTarget {
+                    id: source.paper_id,
+                    imported_at: source.imported_at,
+                    updated_at: source.updated_at,
+                    page: source.page,
+                    start: source.start_byte,
+                    page_digest: None,
+                },
+            };
+            let (text, digest) = if target.page == source.page {
+                (verified.text, verified.page_digest)
+            } else {
+                originals.read_page_with_digest(db, ws, &paper.id, target.page)?
+            };
+            if target
+                .page_digest
+                .as_ref()
+                .is_some_and(|old| old != &digest)
+                || !text.is_char_boundary(target.start)
+            {
+                return Err(E::StalePaper);
+            }
+            target.page_digest = Some(digest.clone());
+            let page = ReaderPage {
+                title: paper.title,
+                pages: paper.pages,
+                text,
+                marks: whole_page_marks(db, ws, &paper.id, paper.pages)?,
+                digest,
+            };
+            Ok((target, page))
+        })
+    }
+
     pub(crate) fn check_reader_targets(&self, ws: &str, targets: &[ReaderTarget]) -> Result<()> {
         self.transaction(Some(ws), false, |db| {
             for target in targets {
@@ -88,7 +164,6 @@ impl Library {
             if !text.is_char_boundary(target.start) {
                 return Err(E::Integrity);
             }
-            let digest = import::digest(b"");
             match action {
                 PageAction::Read => (),
                 PageAction::Save => {
@@ -106,33 +181,19 @@ impl Library {
                     if db.execute(
                         "DELETE FROM paper_bookmarks WHERE workspace=?1 AND paper=?2 AND id=?3
                          AND page=?4 AND start_byte=0 AND end_byte=0 AND digest=?5",
-                        params![ws, id, key, page, digest],
+                        params![ws, id, key, page, import::digest(b"")],
                     )? != 1
                     {
                         return Err(E::BookmarkNotFound);
                     }
                 }
             }
-            let mut stmt = db.prepare(
-                "SELECT page,id FROM paper_bookmarks WHERE workspace=?1 AND paper=?2
-                 AND start_byte=0 AND end_byte=0 AND digest=?3 AND page BETWEEN 1 AND ?4
-                 ORDER BY page LIMIT ?5",
-            )?;
-            let marks = stmt
-                .query_map(
-                    params![ws, id, digest, paper.pages, bookmarks::LIMIT + 1],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            if marks.len() > bookmarks::LIMIT {
-                return Err(E::Integrity);
-            }
             Ok(ReaderPage {
                 digest: page_digest,
                 title: paper.title,
                 pages: paper.pages,
                 text,
-                marks,
+                marks: whole_page_marks(db, ws, id, paper.pages)?,
             })
         })
     }

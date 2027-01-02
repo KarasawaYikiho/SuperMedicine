@@ -214,6 +214,8 @@ impl Surface {
         let unbound = self.current().is_none();
         field.set_disabled(unbound || (self == Paper && !reader::has_pages()));
         if self == Workspace {
+            disable("chat-agent-mode", busy || unbound);
+            disable("resume-chat", busy || unbound);
             field.set_placeholder(if unbound {
                 "请先选择工作区"
             } else {

@@ -114,6 +114,7 @@ const HELP: &str = concat!(
     "问答中可直接输入 /theme light、/theme dark 或 /theme system。\n\n",
     "工作区与工具\n+ID 名称 新建，导航时按 Delete 并输入完整 ID 删除工作区。\n",
     "论文库输入文件路径导入，或输入 #编号 [页码] 阅读。检索原文后输入 #编号 打开命中。\n",
+    "研究笔记中输入 #编号 回到摘录原文，Esc 返回笔记。输入 标题 | 内容 保存新笔记。\n",
     "阅读时 ←/→ 翻页，↑↓ 或 PageUp/PageDown 滚动，Esc 返回原位置。\n",
     "B 添加或删除本页书签，M 查看整页书签，↑↓ 选择后按 Enter 跳转。\n",
     "search:关键词 检索 PubMed，search:crossref:关键词 检索 Crossref。\n",
@@ -134,7 +135,7 @@ const HINTS: [&str; PAGES.len()] = [
     "文件路径、#编号 [页码] 或 search:关键词",
     "检索词 · #编号 打开原文",
     "输入问题 · F3 对话 · /archives 存档",
-    "标题 | 笔记内容",
+    "标题 | 笔记内容，或 #编号 查看摘录原文",
     "Enter 刷新最近记录",
     "+名称 新建 · edit 名称 编辑 · 名称 切换",
     "写入消息，/help 查看筛选和跟随命令",
@@ -209,6 +210,7 @@ struct Screen {
     archive_save: Option<chat::Save>,
     transcript: Transcript,
     reader_targets: Vec<ReaderTarget>,
+    note_targets: Vec<reader::NoteTarget>,
     reader: Option<reader::Reader>,
     paused_reader: Option<reader::Paused>,
     template_ids: Vec<String>,
@@ -254,6 +256,7 @@ impl Screen {
             archive_save: None,
             transcript: Transcript::default(),
             reader_targets: Vec::new(),
+            note_targets: Vec::new(),
             reader: None,
             paused_reader: None,
             template_ids: Vec::new(),
@@ -410,11 +413,12 @@ impl Screen {
     }
     fn cancel(&mut self) {
         // The next list may assign the same number to another source.
-        if matches!(self.page, 2 | 3) && self.reader_request() {
+        if self.reader_request() {
             self.drafts[self.page].clear();
         }
         self.reader = None;
         self.reader_targets.clear();
+        self.note_targets.clear();
         self.catalog.pending = None;
         self.provider = None;
         self.tool_review = None;
@@ -526,9 +530,9 @@ impl Screen {
             }
             Focus::Editor
                 if self.provider.is_none()
-                    && (matches!(self.page, 5 | 7 | 8 | TOOLS | THEME | SETTINGS | STUDIES)
+                    && (matches!(self.page, 7 | 8 | TOOLS | THEME | SETTINGS | STUDIES)
                         || (self.page == 1 && self.text().trim_start().starts_with('+'))
-                        || (self.page == 2 && !self.reader_request())) =>
+                        || (matches!(self.page, 2 | 5) && !self.reader_request())) =>
             {
                 Some(" F4 提交   F1 帮助   Esc 返回")
             }
@@ -649,20 +653,7 @@ impl Screen {
                         lines.push(format!("当前工作区共 {} 篇文献。", w.paper_count));
                     }
                     4 => return Ok(self.chat_body()),
-                    5 => {
-                        for n in scoped.notes(&w.id, true)? {
-                            lines.push(format!(
-                                "{}   ·   {}   ·   {}\n{}\n",
-                                match n.scope {
-                                    crate::journal::Scope::General => "通用",
-                                    crate::journal::Scope::Workspace => "工作区",
-                                },
-                                n.title,
-                                n.tags.join(" / "),
-                                n.summary
-                            ));
-                        }
-                    }
+                    5 => self.list_notes(&scoped, &w.id, &mut lines)?,
                     TOOLS => {
                         // Esc and navigation refresh the visible table, but must
                         // never silently rebind a retained draft to a new version.
@@ -861,10 +852,14 @@ impl Screen {
             && matches!(error.code(), "chat_archive_not_found" | "library_integrity")
         {
             self.invalidate_archive();
-        } else if matches!(self.page, 2 | 3)
+        } else if matches!(self.page, 2 | 3 | 5)
             && matches!(
                 error.code(),
-                "paper_changed" | "paper_not_found" | "library_integrity"
+                "paper_changed"
+                    | "paper_not_found"
+                    | "library_integrity"
+                    | "note_changed"
+                    | "note_not_found"
             )
         {
             self.discard_reader();
@@ -955,7 +950,7 @@ impl Screen {
         if self.choosing_question() {
             return self.copy_archive_question(app);
         }
-        if self.focus == Focus::Editor && matches!(self.page, 2 | 3) && self.reader_request() {
+        if self.focus == Focus::Editor && self.reader_request() {
             return self.open_reader(app);
         }
         self.scroll = 0;

@@ -124,6 +124,9 @@ impl Model {
             (false, false), // The next conversation is independent.
             (false, true),  // Deleting it leaves the original cursor intact.
             (false, false), // Native Ollama starts without a cursor.
+            (false, false), // Regenerate a root question with an expired draft.
+            (false, false), // Regenerate again after selecting a valid parent.
+            (false, false), // Continue the selected answer, which has no summary.
         ];
         if (complete && state.log != expected) || !expected.starts_with(&state.log) {
             return Err(format!("Unexpected model calls or context leak: {:?}", state.log).into());

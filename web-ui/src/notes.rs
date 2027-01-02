@@ -26,6 +26,22 @@ struct Note {
     has_source: bool,
 }
 impl Note {
+    /// Keep the list in the server's update order without letting a delayed
+    /// save overwrite a newer revision that a refresh has already returned.
+    fn apply_receipt(&self, items: &mut Vec<Self>) -> bool {
+        if let Some(index) = items.iter().position(|n| n.id == self.id) {
+            if items[index].revision >= self.revision {
+                return false;
+            }
+            items.remove(index);
+        }
+        let index = items.partition_point(|n| {
+            n.updated_at > self.updated_at || (n.updated_at == self.updated_at && n.id < self.id)
+        });
+        items.insert(index, self.clone());
+        true
+    }
+
     fn scope_name(&self) -> &'static str {
         if self.scope == "general" {
             "通用"
@@ -45,11 +61,18 @@ mod draft;
 pub use draft::Draft;
 use draft::tags;
 
+// A refresh can reveal a committed note before its save response arrives.
+// Keep confirmed deletions only for the lifetime of that one submission.
+struct PendingSave {
+    session: u64,
+    deleted: Vec<String>,
+}
+
 thread_local! {
     static NEXT_SESSION:Cell<u64>=const {Cell::new(0)};
     static SESSION:Cell<u64>=const {Cell::new(0)};
     static EDIT:Cell<u64>=const {Cell::new(0)};
-    static SAVING: Cell<Option<u64>> = const {Cell::new(None)};
+    static SAVING: RefCell<Option<PendingSave>> = const {RefCell::new(None)};
     static OLD: RefCell<Option<Note>> = const {RefCell::new(None)};
     static SOURCE: RefCell<Option<Rc<ReaderExcerpt>>> = const {RefCell::new(None)};
     static ITEMS: RefCell<Vec<Note>> = const {RefCell::new(Vec::new())};
@@ -129,10 +152,9 @@ pub fn restore(draft: Draft) {
             "workspace"
         },
     );
-    disable(
-        "exp-scope",
-        editing || clipping || SAVING.get() == Some(SESSION.get()),
-    );
+    let saving =
+        SAVING.with_borrow(|pending| pending.as_ref().is_some_and(|s| s.session == SESSION.get()));
+    disable("exp-scope", editing || clipping || saving);
     text(
         "exp-heading",
         if clipping {
@@ -262,8 +284,13 @@ pub async fn refresh() -> Ui {
     if !p.is_current() || rev != LOAD.get() {
         return Ok(());
     }
-    ITEMS.set(serde_json::from_value(data?).map_err(|_| "无法读取笔记列表。")?);
-    render();
+    let notes: Vec<Note> = serde_json::from_value(data?).map_err(|_| "无法读取笔记列表。")?;
+    // Keep the existing buttons alive across pointer-down and pointer-up
+    // when the list only confirms a receipt we have already displayed.
+    if ITEMS.with_borrow(|items| *items != notes) {
+        ITEMS.set(notes);
+        render();
+    }
     Ok(())
 }
 
@@ -339,10 +366,13 @@ async fn save() -> Ui {
     }
     // A pending create already belongs to one scope. Keep editing enabled
     // without allowing the same draft to become a second, shared create.
-    SAVING.set(Some(draft.session));
+    SAVING.set(Some(PendingSave {
+        session: draft.session,
+        deleted: Vec::new(),
+    }));
     disable("exp-scope", true);
     let result = api::request_scoped(method, &p.path(&path), Some(&body), &p.instance_id).await;
-    SAVING.set(None);
+    let pending = SAVING.take();
     if SESSION.get() == draft.session {
         disable("exp-scope", draft.old.is_some() || draft.source.is_some());
     }
@@ -355,9 +385,29 @@ async fn save() -> Ui {
     if !draft.accepts(&saved) {
         return Err("未能核对保存结果，草稿已保留。请刷新笔记列表后核对。".into());
     }
+    if pending.is_some_and(|s| s.deleted.contains(&saved.id)) {
+        // A later delete wins. Only dismiss the exact submitted draft.
+        // Never rebase subsequent typing onto a deleted revision.
+        if p.is_current() {
+            if capture() == draft {
+                restore(Draft::default());
+            }
+        } else {
+            projects::update_parked_note(&p.instance_id, |latest| {
+                if *latest == draft {
+                    *latest = Draft::default();
+                }
+            });
+        }
+        return Ok(());
+    }
     if !p.is_current() {
         projects::update_parked_note(&p.instance_id, |latest| latest.acknowledge(&draft, saved));
         return Ok(());
+    }
+    // View, Edit and Export must see the acknowledged revision immediately.
+    if ITEMS.with_borrow_mut(|items| saved.apply_receipt(items)) {
+        render();
     }
     let mut latest = capture();
     latest.acknowledge(&draft, saved);
@@ -456,7 +506,7 @@ async fn suggest() -> Ui {
 async fn open_source(p: &projects::Project, note: &Note) -> Ui {
     let request = OPEN_SOURCE.get();
     let path = format!(
-        "experiences/{}/source?revision={}",
+        "experiences/{}/source?revision={}&include_page=true",
         encode(&note.id),
         note.revision
     );
@@ -535,6 +585,11 @@ async fn interact(action: String, id: String) -> Ui {
                 &p.instance_id,
             )
             .await?;
+            SAVING.with_borrow_mut(|pending| {
+                if let Some(save) = pending {
+                    save.deleted.push(id.clone());
+                }
+            });
             if !p.is_current() {
                 projects::update_parked_note(&p.instance_id, |latest| {
                     if editing && *latest == draft {
@@ -546,6 +601,8 @@ async fn interact(action: String, id: String) -> Ui {
             if editing && draft == capture() {
                 restore(Draft::default());
             }
+            ITEMS.with_borrow_mut(|items| items.retain(|n| n.id != id));
+            render();
             p.after_write("笔记已删除", None, refresh()).await?;
         }
         _ => {}

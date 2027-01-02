@@ -55,8 +55,13 @@ pub(super) fn excerpt(page: &mut Page, app: &Path, dir: &Path) -> Result<()> {
     page.count("[data-action=source-experience]", 0)?;
     page.fill("#exp-ws-select", "draft-b")?;
     page.text("#experience-tbody", "核对重复段落")?;
+    let lookups = page.source_lookups;
+    let reads = page.paper_reads;
     page.click("[data-action=source-experience]")?;
     second_occurrence(page)?;
+    if page.source_lookups != lookups + 1 || page.paper_reads != reads {
+        return Err("A note jump must load its verified page in a single request".into());
+    }
     page.click("#reader-note")?;
     page.text("#exp-excerpt", "统计结果")?;
     page.fill("#exp-title", "已删除原文的摘录")?;
@@ -158,6 +163,10 @@ pub(super) fn conflict(page: &mut Page, app: &Path, dir: &Path) -> Result<()> {
     page.fill("#exp-summary", "已复核")?;
     page.fail_note_refresh(WS)?;
     page.until("#experience-form", "!e.getClientRects().length")?;
+    page.click("[data-action=view-experience]")?;
+    page.text(".app-dialog", "已复核")?;
+    page.key("Escape", 0)?;
+    page.count(".app-dialog", 0)?;
     page.click("#btn-refresh-experiences")?;
     page.until("#btn-refresh-experiences", "!e.disabled")?;
     page.count("[data-action=view-experience]", 1)?;
@@ -176,8 +185,61 @@ pub(super) fn conflict(page: &mut Page, app: &Path, dir: &Path) -> Result<()> {
     {
         return Err("Conflict recovery duplicated or changed the private note".into());
     }
+    late_create(page, app, dir)?;
     println!(
         "[INFO]BROWSER_SCENARIO_PASSED: concurrent note deletion, explicit recovery, undo during save and failed refresh"
     );
+    Ok(())
+}
+
+/// The POST has committed, but a manual refresh and a confirmed deletion
+/// can both finish before the editor receives its original response.
+fn late_create(page: &mut Page, app: &Path, dir: &Path) -> Result<()> {
+    page.click("#btn-add-experience")?;
+    page.fill("#exp-title", "迟到回执")?;
+    page.fill("#exp-summary", "提交内容")?;
+    page.focus("#exp-summary")?;
+    page.hold_note_save(WS)?;
+    page.fill("#exp-summary", "保留后续输入")?;
+    page.fill("#exp-filter", "迟到回执")?;
+    page.click("#btn-refresh-experiences")?;
+    page.text("#experience-tbody", "迟到回执")?;
+    page.click("[data-action=delete-experience]")?;
+    page.click(".app-dialog .btn-danger")?;
+    page.text("#experience-tbody", "没有匹配的笔记")?;
+    page.until(
+        "#experience-tbody",
+        r#"(() => {
+            e.smReappeared = false;
+            e.smWatch = new MutationObserver(changes => {
+                for (const change of changes) for (const node of change.addedNodes) {
+                    if (node.querySelector?.('[data-action=view-experience]')) e.smReappeared = true;
+                }
+            });
+            e.smWatch.observe(e, {childList:true});
+            return true;
+        })()"#,
+    )?;
+    page.release_note()?;
+    page.until(
+        "#experience-tbody",
+        r#"(() => {
+            e.smWatch.disconnect();
+            delete e.smWatch;
+            if (e.smReappeared) throw Error('A late receipt restored the deleted note');
+            delete e.smReappeared;
+            return true;
+        })()"#,
+    )?;
+    page.value("#exp-summary", "保留后续输入")?;
+    page.text("#exp-heading", "添加笔记")?;
+    page.until("#exp-scope", "!e.disabled")?;
+    page.click("#btn-cancel-experience")?;
+    page.click(".app-dialog .btn-danger")?;
+    page.fill("#exp-filter", "")?;
+    page.count("[data-action=view-experience]", 1)?;
+    if list(app, dir)?.len() != 1 {
+        return Err("The original create was repeated after deletion".into());
+    }
     Ok(())
 }

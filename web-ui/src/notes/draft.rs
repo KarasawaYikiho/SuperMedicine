@@ -367,6 +367,29 @@ mod tests {
     }
 
     #[test]
+    fn delayed_receipts_keep_newer_notes_and_the_database_sort_order() {
+        let note = |id: &str, revision, time: &str| Note {
+            id: id.into(),
+            scope: "workspace".into(),
+            title: "标题".into(),
+            summary: format!("版本 {revision}"),
+            tags: Vec::new(),
+            revision,
+            updated_at: time.into(),
+            has_source: false,
+        };
+        let mut items = vec![note("c", 1, "03"), note("b", 1, "02"), note("a", 1, "01")];
+        assert!(note("a", 2, "03").apply_receipt(&mut items));
+        assert!(note("d", 1, "03").apply_receipt(&mut items));
+        assert!(!note("a", 1, "04").apply_receipt(&mut items));
+        assert!(!note("a", 2, "05").apply_receipt(&mut items));
+        assert_eq!(items[0].summary, "版本 2");
+        assert_eq!(items[0].updated_at, "03");
+        let ids: Vec<_> = items.iter().map(|n| n.id.as_str()).collect();
+        assert_eq!(ids, ["a", "c", "d", "b"]);
+    }
+
+    #[test]
     fn receipts_check_identity_revision_scope_normalized_text_and_tags() {
         let mut saved = Note {
             id: "one".into(),

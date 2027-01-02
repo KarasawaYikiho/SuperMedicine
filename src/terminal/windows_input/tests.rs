@@ -200,6 +200,7 @@ fn windows_writes_require_submit_but_reading_and_navigation_keep_enter() {
         (1, "+new"),
         (2, "data.txt"),
         (5, "题|文"),
+        (5, "#1 | 文"),
         (7, "provider"),
         (8, "line"),
         (TOOLS, "+stats.descriptive"),
@@ -213,7 +214,7 @@ fn windows_writes_require_submit_but_reading_and_navigation_keep_enter() {
         assert_eq!(t.screen.text(), value);
         assert!(t.screen.notice.contains("F4"));
     }
-    for (page, value) in [(1, "lab"), (2, "#1 3"), (3, "needle")] {
+    for (page, value) in [(1, "lab"), (2, "#1 3"), (3, "needle"), (5, "#1")] {
         t.screen.page = page;
         t.screen.drafts[page] = value.into();
         assert!(t.screen.submit_hint().is_none());

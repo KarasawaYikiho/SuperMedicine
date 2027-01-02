@@ -1,6 +1,8 @@
 //! Drive the real Windows CLI through system ConPTY. No shell, clipboard
 //! or interactive desktop. Synchronize on output, not on frame timing.
 #![cfg(windows)]
+#[path = "tui_conpty/notes.rs"]
+mod notes;
 #[path = "support/cli.rs"]
 mod support;
 

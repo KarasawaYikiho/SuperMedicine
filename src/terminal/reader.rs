@@ -7,6 +7,9 @@ use super::{
 use crate::library::{PageAction, ReaderPage};
 use std::{fmt::Write, mem, ops::Range};
 
+mod notes;
+pub(super) use notes::NoteTarget;
+
 #[cfg(test)]
 mod tests;
 
@@ -15,6 +18,7 @@ pub(super) struct Reader {
     origin_scroll: u16,
     origin_width: u16,
     target: ReaderTarget,
+    note: Option<NoteTarget>,
     page: ReaderPage,
     parts: Vec<Range<usize>>,
     part: usize,
@@ -67,19 +71,22 @@ impl Reader {
 
     fn set_parts(&mut self) {
         // A single text file can exceed Ratatui's u16 scroll range. Anchor
-        // a section at the exact byte offset from ranking, including overlaps.
+        // a section at the verified byte offset, including repeated passages.
         const PART: usize = 32 * 1024;
         let text = &self.page.text;
+        // A valid UTF-8 selection can start inside a combined glyph. Keep the
+        // exact target, but show the entire glyph at the top of the viewport.
+        let anchor = view::section_start(text, self.target.start);
         self.parts.clear();
         self.part = 0;
         let mut at = 0;
         while at < text.len() {
-            if at <= self.target.start {
+            if at <= anchor {
                 self.part = self.parts.len();
             }
             let mut end = at + PART;
-            if at < self.target.start {
-                end = end.min(self.target.start);
+            if at < anchor {
+                end = end.min(anchor);
             }
             let end = view::section_end(text, at, end);
             self.parts.push(at..end);
@@ -219,7 +226,11 @@ impl Screen {
                 return Ok(());
             }
         };
-        let page = lib.reader_page(&ws.id, &reader.target, PageAction::Read)?;
+        let page = if let Some(note) = &reader.note {
+            note.open(&lib, &ws.id, Some(&reader.target))?.1
+        } else {
+            lib.reader_page(&ws.id, &reader.target, PageAction::Read)?
+        };
         let (mut scroll, mut width) = (paused.scroll, paused.width);
         if page.marks != reader.page.marks
             && let Some((_, old_scroll, old_width)) = reader.menu.take()
@@ -281,15 +292,19 @@ impl Screen {
     }
 
     pub(super) fn reader_request(&self) -> bool {
-        self.drafts[self.page]
-            .trim()
-            .strip_prefix('#')
-            .is_some_and(|s| {
-                self.page == 2 || (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
-            })
+        matches!(self.page, 2 | 3 | 5)
+            && self.drafts[self.page]
+                .trim()
+                .strip_prefix('#')
+                .is_some_and(|s| {
+                    self.page == 2 || (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+                })
     }
 
     pub(super) fn open_reader(&mut self, app: &App) -> Result<()> {
+        if self.page == 5 {
+            return self.open_note_source(app);
+        }
         let mut parts = self.text().trim()[1..].split_whitespace();
         let mut target = parts
             .next()
@@ -307,12 +322,23 @@ impl Screen {
         }
         let (lib, ws) = self.scoped(app)?;
         let page = lib.reader_page(&ws.id, &target, PageAction::Read)?;
+        self.show_reader(target, page, None);
+        Ok(())
+    }
+
+    fn show_reader(
+        &mut self,
+        mut target: ReaderTarget,
+        page: ReaderPage,
+        note: Option<NoteTarget>,
+    ) {
         target.page_digest = Some(page.digest.clone());
         let mut reader = Reader {
             origin: mem::take(&mut self.body),
             origin_scroll: self.scroll,
             origin_width: self.body_area.width,
             target,
+            note,
             page,
             parts: vec![],
             part: 0,
@@ -324,7 +350,6 @@ impl Screen {
         self.drafts[self.page].clear();
         self.scroll = 0;
         self.focus(Focus::Nav);
-        Ok(())
     }
 
     pub(super) fn discard_reader(&mut self) {
@@ -335,6 +360,7 @@ impl Screen {
         }
         self.reader = None;
         self.reader_targets.clear();
+        self.note_targets.clear();
         self.body.clear();
         self.scroll = 0;
     }
@@ -342,15 +368,24 @@ impl Screen {
     fn close_reader(&mut self, app: &App) -> Result<()> {
         let (lib, ws) = self.scoped(app)?;
         let reader = self.reader.as_ref().ok_or(Error::Missing)?;
-        // No old excerpt is restored if another client replaced its source.
-        let targets = if self.page == 3 {
-            &self.reader_targets[..]
-        } else {
-            std::slice::from_ref(&reader.target)
-        };
-        lib.check_reader_targets(&ws.id, targets)?;
+        if reader.note.is_none() {
+            // No old excerpt is restored if another client replaced its source.
+            let targets = if self.page == 3 {
+                &self.reader_targets[..]
+            } else {
+                std::slice::from_ref(&reader.target)
+            };
+            lib.check_reader_targets(&ws.id, targets)?;
+        }
         let reader = self.reader.take().ok_or(Error::Missing)?;
-        self.body = reader.origin;
+        self.body = if reader.note.is_some() {
+            // Refresh notes even when the paper was removed. The saved text
+            // remains, and its old location must no longer be selectable.
+            self.body.clear();
+            self.summary(app)?
+        } else {
+            reader.origin
+        };
         self.scroll = view::paper_scroll(
             &self.body,
             reader.origin_width,

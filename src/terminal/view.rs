@@ -20,6 +20,23 @@ fn clean(s: &str) -> String {
 
 // A byte boundary can still be inside a combined glyph. Ratatui filters
 // control characters, so count only from the last hard break.
+pub(super) fn section_start(text: &str, desired: usize) -> usize {
+    let tail = text[..desired]
+        .rsplit(char::is_control)
+        .next()
+        .unwrap_or_default();
+    if tail.is_empty() {
+        return desired;
+    }
+    let base = desired - tail.len();
+    let (previous, at, _) = caret(&text[base..], tail.len());
+    if at > tail.len() {
+        base + previous
+    } else {
+        desired
+    }
+}
+
 pub(super) fn section_end(text: &str, at: usize, desired: usize) -> usize {
     if desired >= text.len() {
         return text.len();

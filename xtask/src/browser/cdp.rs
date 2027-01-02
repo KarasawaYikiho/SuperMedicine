@@ -68,6 +68,8 @@ pub(super) struct Page {
     expected_error: Option<ExpectedError>,
     workspace_creates: usize,
     pub(super) chat_requests: usize,
+    pub(super) source_lookups: usize,
+    pub(super) paper_reads: usize,
     origin: String,
     cancel_reload: Option<bool>,
     held_request: Option<String>,
@@ -183,6 +185,8 @@ impl Page {
             expected_error: None,
             workspace_creates: 0,
             chat_requests: 0,
+            source_lookups: 0,
+            paper_reads: 0,
             origin: origin.to_owned(),
             cancel_reload: None,
             held_request: None,
@@ -540,6 +544,20 @@ impl Page {
                     }
                 }
                 let path = url.split('?').next().unwrap_or_default();
+                if params["request"]["method"] == "GET"
+                    && let Some(route) = path.strip_prefix(&self.origin)
+                    && let Some(route) = route.strip_prefix("/api/v1/workspaces/")
+                    && let Some((_, route)) = route.split_once('/')
+                {
+                    if route.starts_with("experiences/") && route.ends_with("/source") {
+                        self.source_lookups += 1;
+                    }
+                    if let Some(paper) = route.strip_prefix("papers/")
+                        && (!paper.contains('/') || paper.contains("/pages/"))
+                    {
+                        self.paper_reads += 1;
+                    }
+                }
                 if params["request"]["method"] == "POST"
                     && (path.ends_with("/api/v1/chat")
                         || path.ends_with("/ask")
@@ -1171,6 +1189,14 @@ impl Page {
         )
     }
 
+    pub(super) fn fail_deleted_note_refresh(&mut self, workspace: &str) -> Result<()> {
+        self.fail_refresh(
+            &format!("/api/v1/workspaces/{workspace}/experiences?include_general=true"),
+            ".app-dialog .btn-danger",
+            "笔记已删除，列表未更新",
+        )
+    }
+
     fn pause_get(&mut self, route: &str) -> Result<()> {
         let path = format!("{}{route}", self.origin);
         self.expected_get = Some(path.clone());
@@ -1184,7 +1210,7 @@ impl Page {
         revision: u64,
     ) -> Result<()> {
         self.pause_get(&format!(
-            "/api/v1/workspaces/{workspace}/experiences/{id}/source?revision={revision}"
+            "/api/v1/workspaces/{workspace}/experiences/{id}/source?revision={revision}&include_page=true"
         ))?;
         self.click("[data-action=source-experience]")?;
         self.wait_for_intercept("No revision-bound source lookup")
@@ -1227,7 +1253,12 @@ impl Page {
             )?;
             return Err(format!("Note list displaced Save from {point} to {after}").into());
         }
-        self.dispatch_click(&point)
+        // The next GET cannot be used to satisfy the immediate View check.
+        self.pause_get(&format!(
+            "/api/v1/workspaces/{ws}/experiences?include_general=true"
+        ))?;
+        self.dispatch_click(&point)?;
+        self.wait_for_intercept("Missing note list refresh after the saved edit")
     }
     pub(super) fn hold_figure_response(&mut self) -> Result<()> {
         let url = format!("{}/api/v1/figure", self.origin);
