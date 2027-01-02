@@ -4,7 +4,7 @@ use super::{Error, Library, Result, input, log_limit, print_data};
 use clap::{Args, Subcommand};
 use serde_json::json;
 use std::{
-    io::{self, Write},
+    io::{self, IsTerminal, Write},
     path::PathBuf,
     time::Duration,
 };
@@ -144,7 +144,14 @@ pub(super) fn run(cmd: Commands, lib: &Library, rt: &Runtime) -> Result<()> {
             let page = lib.read_logs(&filter, read.after, limit)?;
             if read.json {
                 print_data(page)
+            } else if io::stdout().is_terminal() {
+                let mut out = super::output::stdout();
+                for entry in page.entries {
+                    writeln!(out, "{}", entry.display()).map_err(|_| Error::Internal)?;
+                }
+                Ok(())
             } else {
+                // Existing consumers read one JSON string from the pipe.
                 print_data(page.text())
             }
         }

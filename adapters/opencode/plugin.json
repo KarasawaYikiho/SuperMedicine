@@ -1,6 +1,6 @@
 {
   "name": "supermedicine",
-  "version": "0.6.21-beta.0",
+  "version": "0.6.22-beta.0",
   "license": "LicenseRef-MITNC-1.0",
   "homepage": "https://github.com/KarasawaYikiho/SuperMedicine",
   "description": "SuperMedicine optional OpenCode integration via a single Rust CLI request.",

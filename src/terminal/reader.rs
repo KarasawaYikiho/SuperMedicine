@@ -7,7 +7,9 @@ use super::{
 use crate::library::{PageAction, ReaderPage};
 use std::{fmt::Write, mem, ops::Range};
 
+mod clip;
 mod notes;
+pub(super) use clip::Clip;
 pub(super) use notes::NoteTarget;
 
 #[cfg(test)]
@@ -54,9 +56,9 @@ impl Reader {
         if self.menu.is_some() {
             " ↑↓ 选择  Enter 打开  Esc 返回原文"
         } else if cfg!(windows) {
-            " ←→ 翻页  B 书签→F4  M 列表  Esc 返回"
+            " N摘录 ←→翻页 B书签→F4 M列表 Esc返回"
         } else {
-            " ←→ 翻页  B 书签  M 列表  Esc 返回"
+            " N摘录 ←→翻页 B书签 M列表 Esc返回"
         }
     }
 
@@ -363,6 +365,9 @@ impl Screen {
         self.note_targets.clear();
         self.body.clear();
         self.scroll = 0;
+        if self.clip.is_some() {
+            self.body = "原文已变更，无法保存摘录。批注仍在编辑框。".into();
+        }
     }
 
     fn close_reader(&mut self, app: &App) -> Result<()> {
@@ -450,6 +455,7 @@ impl Screen {
         } else {
             let step = step.saturating_sub(1).max(1);
             match k {
+                Key::Char('n' | 'N') if pressed => return self.begin_clip(app),
                 Key::Left | Key::Right => {
                     let page = if k == Key::Left {
                         reader.target.page.saturating_sub(1)

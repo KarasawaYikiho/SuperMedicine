@@ -56,7 +56,11 @@ impl View {
         self.on("save-spec", "click", |v, _| {
             if let Some(Download::Figure { spec, .. }) = v.download.borrow().as_ref()
                 && spec.is_object()
-                && crate::dom::download_json("figure-spec.json", spec).is_err()
+                && crate::dom::download_json(
+                    "figure-spec.json",
+                    &super::numeric_json::MeasurementJson::new(spec),
+                )
+                .is_err()
             {
                 v.error("图表规格保存失败。", true);
             }

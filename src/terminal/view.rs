@@ -177,19 +177,38 @@ impl EditorRows {
 
 // Keep table columns and legacy line endings separate without ever passing
 // terminal control sequences through to the renderer.
+fn paper_chars(text: &str) -> impl Iterator<Item = (usize, char)> + '_ {
+    text.char_indices().filter_map(move |(i, c)| {
+        let visible = match c {
+            '\r' if text.as_bytes().get(i + 1) == Some(&b'\n') => return None,
+            '\r' | '\n' | '\u{2028}' | '\u{2029}' => '\n',
+            '\t' => ' ',
+            _ if printable(c) => c,
+            _ => return None,
+        };
+        Some((i, visible))
+    })
+}
+
 fn paper_text(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '\r' if chars.peek() == Some(&'\n') => {}
-            '\r' | '\n' | '\u{2028}' | '\u{2029}' => out.push('\n'),
-            '\t' => out.push(' '),
-            _ if printable(c) => out.push(c),
-            _ => {}
-        }
+    paper_chars(text).map(|(_, c)| c).collect()
+}
+
+// Map visible wrapped rows back to the original section's UTF-8 bytes.
+// Only the selected range is trimmed. Internal CRLF, tabs and soft wraps
+// must survive the round trip to a source-bound note.
+pub(super) fn paper_rows(text: &str, width: u16) -> Vec<Range<usize>> {
+    let mut shown = String::with_capacity(text.len());
+    let mut offsets = Vec::with_capacity(text.len() + 1);
+    for (i, c) in paper_chars(text) {
+        shown.push(c);
+        offsets.extend(std::iter::repeat_n(i, c.len_utf8()));
     }
-    out
+    offsets.push(text.len());
+    EditorRows::wrap(&shown, width, None)
+        .into_iter()
+        .map(|r| offsets[r.start]..offsets[r.end])
+        .collect()
 }
 
 // Keep the same source character in view when the sidebar or terminal changes
@@ -377,7 +396,9 @@ pub(super) fn render(frame: &mut Frame, state: &mut Screen) {
             Rect::new(top.x, top.y + 1, top.width, 1),
         );
     }
-    let heading = if state.reader.is_some() {
+    let heading = if state.clip.is_some() {
+        "摘录笔记"
+    } else if state.reader.is_some() {
         "阅读原文"
     } else {
         PAGES[state.page]
@@ -426,6 +447,7 @@ pub(super) fn render(frame: &mut Frame, state: &mut Screen) {
         let browsing = state.picking_model() && state.focus == Focus::Editor;
         let active = !browsing && state.focus != Focus::Nav && state.task.is_none();
         let hint = match state.focus {
+            _ if state.clip.is_some() => "批注（可留空） · 仅当前工作区",
             Focus::Palette => "搜索页面",
             Focus::Consent if state.picking_model() => "输入 YES 保存并选用",
             _ if browsing => "原输入 · Esc 返回编辑",

@@ -58,7 +58,7 @@ fn metrics(result: &Value) -> impl Iterator<Item = (&'static str, &Value)> {
 }
 fn raw(value: &Value) -> String {
     match value {
-        Value::Number(n) => n.to_string(),
+        Value::Number(n) => super::numeric_json::number_text(n),
         Value::String(s) if s == "breslow" => "Breslow".into(),
         _ => "无法估计".into(),
     }
@@ -77,11 +77,30 @@ fn fmt(value: &Value) -> String {
     let places = (6 - exp) as usize;
     let text = format!("{n:.places$}");
     if places == 0 {
-        text
-    } else {
-        text.trim_end_matches('0').trim_end_matches('.').to_owned()
+        return text;
     }
+    let label = text.trim_end_matches('0').trim_end_matches('.');
+    // A rounded probability, R² or ratio must not look exactly equal
+    // to one when the downloadable estimate is still distinguishable.
+    if matches!(label, "1" | "-1") && n.abs() != 1. {
+        return raw(value);
+    }
+    label.to_owned()
 }
+
+#[test]
+fn summary_keeps_estimates_distinct_from_exact_one() {
+    for n in [0.9999999990686774, 1.0000000000000002, -0.9999999990686774] {
+        let value = json!(n);
+        assert_eq!(fmt(&value), raw(&value));
+        let csv = csv(&json!({"action":"stats.ttest","output":{"statistic":n}}));
+        assert!(csv.contains(&raw(&value)));
+    }
+    assert_eq!(fmt(&json!(1.)), "1");
+    assert_eq!(fmt(&json!(-1.)), "-1");
+    assert_eq!(fmt(&json!(0.03125)), "0.03125");
+}
+
 fn csv_record(out: &mut String, fields: &[String]) {
     for (i, value) in fields.iter().enumerate() {
         if i != 0 {
@@ -425,7 +444,11 @@ impl View {
                 "csv".into(),
             ),
             Some(Download::Report(report)) => (
-                blob(format!("{report:#}").as_bytes(), "application/json")?,
+                blob(
+                    &serde_json::to_vec_pretty(&super::numeric_json::MeasurementJson::new(report))
+                        .map_err(|_| "无法生成统计报告。")?,
+                    "application/json",
+                )?,
                 "json".into(),
             ),
         };

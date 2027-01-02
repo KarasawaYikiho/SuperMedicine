@@ -8,6 +8,8 @@ use crossterm::event::{MouseEvent, MouseEventKind};
 use ratatui::{Terminal, backend::TestBackend};
 use std::time::{Duration, Instant};
 
+mod excerpts;
+
 struct Fixture {
     _dir: tempfile::TempDir,
     app: App,

@@ -143,7 +143,7 @@ fn check(page: &mut Page, origin: &str, dir: &Path, downloads: &Path) -> Result<
     page.until("#connection", "!e.open")?;
     page.click("#status-bar")?;
     page.click("#access-logout")?;
-    page.click(".app-dialog .btn-danger")?;
+    page.expect_navigation(|page| page.click(".app-dialog .btn-danger"))?;
     locked(page)?;
     login(page)?;
     page.text("#status-text", "已连接")?;
@@ -239,7 +239,7 @@ fn check(page: &mut Page, origin: &str, dir: &Path, downloads: &Path) -> Result<
     page.reject_reload()?;
     page.until("#download", "e && !e.disabled")?;
     page.click("#access-logout")?;
-    page.click(".app-dialog .btn-danger")?;
+    page.expect_navigation(|page| page.click(".app-dialog .btn-danger"))?;
     locked(page)?;
     println!(
         "[INFO]BROWSER_SCENARIO_PASSED: access rejection, tab-only login, draft logout and standalone statistics"

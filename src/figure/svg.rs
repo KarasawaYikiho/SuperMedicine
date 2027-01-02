@@ -408,7 +408,14 @@ pub(super) fn render(spec: &Spec, style: &Style, audit: &mut Audit) -> Result<Ch
     {
         audit.issue("WARN", "至少一个系列全部缺失，没有为其绘制观测值。");
     }
-    if spec.labels.iter().collect::<BTreeSet<_>>().len() != spec.labels.len() {
+    if spec
+        .labels
+        .iter()
+        .map(|s| super::label_key(s))
+        .collect::<BTreeSet<_>>()
+        .len()
+        != spec.labels.len()
+    {
         audit.issue("WARN", "横轴标签有重复，请确认分组是否可区分。");
     }
     let title_size = pt * 1.28;

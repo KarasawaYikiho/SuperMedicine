@@ -1,6 +1,6 @@
 //! Catalog adapters. Only registered, typed native functions may run.
 use super::{App, HeaderMap, Json, Reply, Router, State, Value, library::bound, payload};
-use crate::{external, tools};
+use crate::{analysis::numeric_json::MeasurementJson, external, tools};
 use axum::{
     extract::{Path, Query},
     routing::{get, post},
@@ -148,10 +148,10 @@ async fn run(
     headers: HeaderMap,
     Path((ws, lang, id)): ToolPath,
     Json(params): Json<Box<RawValue>>,
-) -> Reply {
+) -> super::Result<Json<MeasurementJson<Value>>> {
     let lib = bound(&app, &headers, &ws)?;
-    payload(
-        app.blocking(move || {
+    let result = app
+        .blocking(move || {
             let params = crate::analysis::parameters(&id, params.get())?;
             if params.get("expected_revision").is_some() {
                 #[derive(Deserialize)]
@@ -174,8 +174,8 @@ async fn run(
                 tools::run(&lib, &ws, &lang, &id, params)
             }
         })
-        .await?,
-    )
+        .await?;
+    Ok(Json(MeasurementJson::report(result)))
 }
 async fn monitor(State(app): State<App>, headers: HeaderMap, Path(ws): Path<String>) -> Reply {
     let workspace = bound(&app, &headers, &ws)?.workspace(&ws)?;

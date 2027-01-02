@@ -5,6 +5,7 @@ use crate::tools::moments::{Moments, sum};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use statrs::distribution::{ChiSquared, ContinuousCDF, FisherSnedecor, StudentsT};
+use statrs::function::beta::{checked_beta_reg, ln_beta};
 mod cox;
 #[path = "../shared/statistical_json.rs"]
 pub mod numeric_json;
@@ -86,6 +87,25 @@ fn rescale_tiny(columns: &mut [Vec<f64>]) -> f64 {
     factor
 }
 
+fn welch_probability(t: f64, df: f64) -> Result<f64> {
+    let t = t.abs();
+    let square = t * t;
+    let p = if t < 1. {
+        // df/(df + t²) can round to one while the central mass is
+        // still measurable. Evaluate the complementary beta integral.
+        1. - checked_beta_reg(0.5, df / 2., square / (df + square)).map_err(|_| UNDEFINED)?
+    } else if square.is_infinite() {
+        // For x = df/(df + t²) this small, I_x(a, 1/2) differs from
+        // x^a / (a B(a, 1/2)) by a relative O(x), below binary64 precision.
+        let a = df / 2.;
+        (a * (df.ln() - 2. * t.ln()) - a.ln() - ln_beta(a, 0.5)).exp()
+    } else {
+        2. * StudentsT::new(0., 1., df).map_err(|_| UNDEFINED)?.sf(t)
+    };
+    finite(&[p])?;
+    Ok(p)
+}
+
 impl Analysis {
     pub fn from_json(text: &str) -> Result<Self> {
         // Keep the tagged enum's original duplicate-field and type checks.
@@ -147,7 +167,15 @@ impl Analysis {
             }
             Self::Welch { group1, group2 } => {
                 let mut groups = [group1, group2];
-                rescale_tiny(&mut groups);
+                // A constant group contributes no variance, even if its
+                // level is much larger than the other group's spread.
+                if let Some(i) = groups.iter().position(|g| g.iter().all(|&x| x == g[0])) {
+                    let scale = rescale_tiny(std::slice::from_mut(&mut groups[1 - i]));
+                    let level = groups[i][0] * scale;
+                    groups[i].fill(level);
+                } else {
+                    rescale_tiny(&mut groups);
+                }
                 let a = Moments::new(&groups[0]);
                 let b = Moments::new(&groups[1]);
                 let (na, nb) = (a.n as f64, b.n as f64);
@@ -159,11 +187,7 @@ impl Analysis {
                 let t = diff / se;
                 let d = diff / ((a.ss + b.ss) / (na + nb - 2.)).sqrt();
                 finite(&[t, df, d])?;
-                let p = 2.
-                    * StudentsT::new(0., 1., df)
-                        .map_err(|_| UNDEFINED)?
-                        .sf(t.abs());
-                finite(&[p])?;
+                let p = welch_probability(t, df)?;
                 json!({"statistic":t,"p_value":p,"degrees_of_freedom":df,"effect_size":d})
             }
             Self::Anova { mut groups } => {
@@ -356,6 +380,40 @@ mod tests {
             serde_json::from_str::<Value>(extension).unwrap()
         );
         assert!(parameters("data.descriptive", extension).is_err());
+    }
+
+    #[test]
+    fn numerical_welch_resolves_small_differences_near_one() {
+        // Identical spreads and n=2 on each side give df=2, so the
+        // two-sided probability is 1 - |t| / sqrt(2 + t²).
+        for delta in [0., 2_f64.powi(-30), -2_f64.powi(-22), 0.5] {
+            let out = run(json!({"action":"stats.ttest",
+                "group1":[0.,1.],"group2":[delta,delta+1.]}));
+            assert_eq!(out["degrees_of_freedom"], 2.);
+            let expected = 1. - delta.abs() / delta.hypot(1.);
+            let p = out["p_value"].as_f64().unwrap();
+            assert!((p - expected).abs() < 2e-15, "{p} vs {expected}");
+        }
+    }
+
+    #[test]
+    fn numerical_welch_keeps_finite_cauchy_tails_with_a_constant_group() {
+        // One variable pair and a constant group give df=1 (Cauchy).
+        for (gap, level) in [(1e-112_f64, 1e50_f64), (1e-200, 1.), (1e-280, 1e-30)] {
+            for sign in [-1., 1.] {
+                let level = sign * level;
+                let out = run(json!({"action":"stats.ttest",
+                    "group1":[0.,gap],"group2":[level,level]}));
+                let expected_t = -2. * level / gap;
+                let expected_p = std::f64::consts::FRAC_2_PI * expected_t.recip().abs().atan();
+                assert_eq!(out["degrees_of_freedom"], 1.);
+                assert!((out["statistic"].as_f64().unwrap() / expected_t - 1.).abs() < 1e-12);
+                assert!(
+                    (out["p_value"].as_f64().unwrap() / expected_p - 1.).abs() < 1e-12,
+                    "{out}"
+                );
+            }
+        }
     }
 
     #[test]

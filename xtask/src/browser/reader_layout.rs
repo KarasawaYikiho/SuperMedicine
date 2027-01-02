@@ -218,8 +218,7 @@ pub(super) fn excerpt(page: &mut Page) -> Result<()> {
     page.click("#btn-cancel-experience")?;
     page.click(".app-dialog .btn-danger")?;
     page.until("#exp-source", "e.hidden")?;
-    page.click("[data-tab=papers]")?;
-    page.click(".reader-link")?;
+    page.open_during_paper_refresh("demo")?;
     page.text("#reader-text", "quartzprobe")?;
     page.select_text("#reader-text")?;
     page.click("#reader-note")?;

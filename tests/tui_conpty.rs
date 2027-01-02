@@ -40,6 +40,50 @@ struct Terminal {
     root: std::path::PathBuf,
 }
 
+fn launch(cmd: &std::process::Command) -> Session {
+    Command::new(cmd.get_program())
+        .current_dir(cmd.get_current_dir().unwrap())
+        .args(cmd.get_args())
+        .env_clear()
+        .envs(cmd.get_envs().filter_map(|(k, v)| v.map(|v| (k, v))))
+        .spawn_with(
+            SessionOptions::new()
+                .size(Size::try_new(108, 30).unwrap())
+                .backend(ConPtyBackend::system().unwrap()),
+        )
+        .unwrap()
+}
+
+#[tokio::test]
+async fn log_view_prints_rows_in_a_terminal_and_keeps_the_pipe_protocol() {
+    use supermedicine::journal::logs::Origin;
+    let (_tmp, root) = support::sandbox();
+    let lib = Library::open(root.join("data")).unwrap();
+    for message in ["first", "second"] {
+        lib.append_log(message, Some("review"), "INFO", Origin::Cli)
+            .unwrap();
+    }
+    let mut cmd = support::cli(&root, &["log", "show", "--session-id", "review"]);
+    let output = timeout(Duration::from_secs(15), launch(&cmd).collect_output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(output.status().success());
+    let text = String::from_utf8_lossy(output.as_bytes());
+    assert!(text.contains("[INFO]LOG_MANUAL_ENTRY: first"));
+    assert!(text.contains("[INFO]LOG_MANUAL_ENTRY: second"));
+    assert!(!text.contains("\\n") && !text.contains("\"[INFO]"));
+
+    let piped = cmd.output().unwrap();
+    assert!(piped.status.success());
+    let summary: String = serde_json::from_slice(&piped.stdout).unwrap();
+    assert_eq!(summary.lines().count(), 2);
+    let json = cmd.arg("--json").output().unwrap();
+    assert!(json.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(report["entries"][1]["message"], "second");
+}
+
 async fn scenario(run: impl AsyncFnOnce(Terminal, &Library)) {
     let (_tmp, root) = support::sandbox();
     let lib = Library::open(root.join("data")).unwrap();
@@ -48,17 +92,7 @@ async fn scenario(run: impl AsyncFnOnce(Terminal, &Library)) {
     // The managed session owns a kill-on-close Windows Job. Cancellation
     // drops it before the library and the disposable data directory.
     timeout(Duration::from_secs(30), async {
-        let pty = Command::new(cmd.get_program())
-            .current_dir(&root)
-            .args(cmd.get_args())
-            .env_clear()
-            .envs(cmd.get_envs().filter_map(|(k, v)| v.map(|v| (k, v))))
-            .spawn_with(
-                SessionOptions::new()
-                    .size(Size::try_new(108, 30).unwrap())
-                    .backend(ConPtyBackend::system().unwrap()),
-            )
-            .unwrap();
+        let pty = launch(&cmd);
         let mut term = Terminal {
             pty,
             transcript: vec![],

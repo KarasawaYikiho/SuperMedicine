@@ -1296,13 +1296,13 @@ tempfile 3.27.0  MIT OR Apache-2.0  [022] [220]
   linux-cli, macos-cli, macos-intel-cli, windows, windows-cli
   https://static.crates.io/crates/tempfile/tempfile-3.27.0.crate
 
-thiserror 2.0.31  MIT OR Apache-2.0  [017] [009]
+thiserror 2.0.32  MIT OR Apache-2.0  [017] [009]
   linux-cli, macos-cli, macos-intel-cli, windows, windows-cli
-  https://static.crates.io/crates/thiserror/thiserror-2.0.31.crate
+  https://static.crates.io/crates/thiserror/thiserror-2.0.32.crate
 
-thiserror-impl 2.0.31  MIT OR Apache-2.0  [017] [009]
+thiserror-impl 2.0.32  MIT OR Apache-2.0  [017] [009]
   build
-  https://static.crates.io/crates/thiserror-impl/thiserror-impl-2.0.31.crate
+  https://static.crates.io/crates/thiserror-impl/thiserror-impl-2.0.32.crate
 
 time 0.3.55  MIT OR Apache-2.0  [084] [480]
   linux-cli, macos-cli, macos-intel-cli, windows, windows-cli

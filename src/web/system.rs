@@ -1,7 +1,11 @@
 mod logs;
 mod permissions;
 use super::{App, Error, Json, Reply, Router, State, Value, payload, success};
-use crate::{analysis::Analysis, citation, research::ProviderEdit};
+use crate::{
+    analysis::{Analysis, numeric_json::MeasurementJson},
+    citation,
+    research::ProviderEdit,
+};
 use axum::{
     extract::{Path, Query},
     routing::{get, post},
@@ -227,11 +231,14 @@ async fn installation_diagnostics_are_consistent_private_and_ignore_caller_paths
         assert_eq!(all["install"]["mode"], single["mode"]);
     }
 }
-pub(super) async fn analysis(State(app): State<App>, Json(input): Json<Box<RawValue>>) -> Reply {
-    payload(
-        app.blocking(move || Analysis::from_json(input.get())?.run())
-            .await?,
-    )
+pub(super) async fn analysis(
+    State(app): State<App>,
+    Json(input): Json<Box<RawValue>>,
+) -> super::Result<Json<MeasurementJson<Value>>> {
+    let result = app
+        .blocking(move || Analysis::from_json(input.get())?.run())
+        .await?;
+    Ok(Json(MeasurementJson::new(result)))
 }
 #[derive(Deserialize)]
 pub(super) struct Standard {
@@ -243,14 +250,17 @@ pub(super) struct FigureRequest {
     action: String,
     params: Box<RawValue>,
 }
-pub(super) async fn figure(State(app): State<App>, Json(request): Json<FigureRequest>) -> Reply {
-    payload(
-        app.blocking(move || {
+pub(super) async fn figure(
+    State(app): State<App>,
+    Json(request): Json<FigureRequest>,
+) -> super::Result<Json<MeasurementJson<Value>>> {
+    let result = app
+        .blocking(move || {
             let params = crate::analysis::parameters(&request.action, request.params.get())?;
             crate::figure::execute(&request.action, params)
         })
-        .await?,
-    )
+        .await?;
+    Ok(Json(MeasurementJson::new(result)))
 }
 pub(super) async fn standards(State(app): State<App>, Json(request): Json<Standard>) -> Reply {
     payload(

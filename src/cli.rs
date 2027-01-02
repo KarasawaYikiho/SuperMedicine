@@ -20,7 +20,7 @@ use std::{
     path::PathBuf,
 };
 use supermedicine::{
-    analysis::{Analysis, parameters},
+    analysis::{Analysis, numeric_json::MeasurementJson, parameters},
     app::{App, ConfigKey, Error, Result, source_options},
     artifacts, citation, desktop, install,
     journal::{self, NoteEdit, NoteExport, NoteFormat, Scope},
@@ -608,6 +608,9 @@ enum Notes {
         revision: u64,
     },
     /// 从标准输入读取 title、summary、tags 等 JSON 字段，需要 confirm=true
+    ///
+    /// 工作区摘录可将 experience source 的完整返回对象作为 source。
+    /// 此时 summary 是可选批注，保存时会核验原文并附上论文标题和页码。
     Add,
     /// 从标准输入读取部分字段、scope 和原 revision
     Edit {
@@ -797,7 +800,7 @@ fn print_outcome(result: Value) -> Result<()> {
             .pointer("/output/claim_audit_summary/gate_status")
             .and_then(Value::as_str)
             == Some("blocked");
-    print_data(result)?;
+    print_data(MeasurementJson::report(result))?;
     if rejected {
         return Err(Error::Invalid("结果未通过检查，请查看输出中的具体原因。"));
     }
@@ -899,7 +902,9 @@ pub fn run() -> Result<()> {
             dry_run,
         } => return print_data(install::uninstall(&target, confirm, dry_run)?),
         Command::Analyze => {
-            return print_data(Analysis::from_json(&input(2 * 1024 * 1024)?)?.run()?);
+            return print_data(MeasurementJson::new(
+                Analysis::from_json(&input(2 * 1024 * 1024)?)?.run()?,
+            ));
         }
         Command::Figure { action, file } => {
             return print_outcome(figure::run(&action, file.as_deref())?);

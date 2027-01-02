@@ -56,7 +56,7 @@ pub(super) fn plan(params: Value) -> Result<Plan> {
         || p.labels.iter().any(|s| !label(s) || s.trim().is_empty())
         || p.labels
             .iter()
-            .map(|s| s.trim())
+            .map(|s| super::label_key(s))
             .collect::<BTreeSet<_>>()
             .len()
             != p.labels.len()

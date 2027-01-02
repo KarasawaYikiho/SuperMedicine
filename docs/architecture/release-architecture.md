@@ -26,7 +26,9 @@ The workflow stores the ZIP, its SHA-256 receipt and `verification.json` in one 
 
 ## Publication
 
-A branch push, pull request or manual dispatch runs checks. Publication requires a new, non-forced matching Beta tag push in the upstream repository and a successful CI gate. The only job with write permission downloads the verified artifact by ID and validates it again. It builds only the publishing tool.
+After a successful push to `master`, the Release workflow checks that CI ran in the same repository and tested the current default-branch commit. The read-only preview retrieves the Windows artifact by ID from that CI run, validates the release notes and checks the archive against the source again. If only failed jobs were rerun, the archive may come from an earlier attempt of the same run.
+
+Manual dispatch runs the checks without publishing. Publication requires a new, non-forced matching Beta tag push in the upstream repository and a successful CI gate for that tag. The only job with write permission downloads the verified artifact by ID and validates it again. It builds only the publishing tool.
 
 Before creating a draft, the publisher checks the remote tag and existing releases. It verifies the uploaded asset names and digests, checks the tag again, publishes the draft and reads back the resulting release. A matching published release is idempotent. A conflicting release or existing draft stops publication for manual review.
 

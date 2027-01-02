@@ -21,7 +21,10 @@
     <a href="#main" class="skip">跳到内容</a>
     <header>
         <button id="hamburger-btn" class="icon-btn hamburger" aria-label="切换菜单" aria-controls="drawer-menu" aria-expanded="false"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5h18M3 12h18M3 19h18"/></svg></button>
-        <div class="breadcrumb"><span>医学研究工作台</span><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg><strong id="current-page">研究总览</strong></div>
+        <div class="notice-host">
+            <div class="breadcrumb"><span>医学研究工作台</span><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg><strong id="current-page">研究总览</strong></div>
+            <div class="notice-slot" id="toast-container"></div>
+        </div>
         <button type="button" id="open-finder" aria-haspopup="dialog"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M17 10a7 7 0 11-14 0 7 7 0 0114 0Zm-2 5 6 6"/></svg><span>搜索功能</span><kbd>Ctrl K</kbd></button>
         <button type="button" id="theme-switch" class="icon-btn" aria-label="切换深浅主题" title="切换深浅主题"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M17 12a5 5 0 11-10 0 5 5 0 0110 0ZM12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"/></svg><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M21 13A9 9 0 1111 3a8 8 0 0010 10Z"/></svg></button>
         <details id="connection">
@@ -858,9 +861,12 @@
     <dialog id="paper-reader" aria-labelledby="reader-title">
         <div class="reader-bar">
             <button id="reader-close" class="btn btn-sm" autofocus><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M20 12H4m7-7-7 7 7 7"/></svg>返回</button>
-            <div class="reader-heading">
-                <strong id="reader-title">论文阅读器</strong>
-                <span id="reader-subtitle"></span>
+            <div class="notice-host">
+                <div class="reader-heading">
+                    <strong id="reader-title">论文阅读器</strong>
+                    <span id="reader-subtitle"></span>
+                </div>
+                <div class="notice-slot"></div>
             </div>
             <button id="reader-theme" class="icon-btn" aria-label="切换深浅主题" title="切换深浅主题"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 3v18a9 9 0 0 0 0-18Z" fill="currentColor"/></svg></button>
         </div>
@@ -979,7 +985,10 @@
     </dialog>
     <dialog id="thread-dialog" aria-labelledby="thread-heading">
         <div class="thread-heading">
-            <h3 id="thread-heading">切换对话</h3>
+            <div class="notice-host">
+                <h3 id="thread-heading">切换对话</h3>
+                <div class="notice-slot"></div>
+            </div>
             <button type="button" id="thread-close" class="icon-btn" aria-label="关闭对话列表"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
         </div>
         <div class="thread-tabs" role="group" aria-label="对话范围">
@@ -1011,7 +1020,6 @@
             <p id="archive-status" role="status"></p>
         </div>
     </dialog>
-    <div id="toast-container" role="status" aria-live="polite"></div>
 
 </body>
 </html>

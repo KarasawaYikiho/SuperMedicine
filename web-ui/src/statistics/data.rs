@@ -99,7 +99,7 @@ pub(super) struct Method {
 
 impl Method {
     pub fn get(action: &str) -> Self {
-        let figure = "选择横轴和至少一个数值系列。柱状图和热图可用文字作分类标签。";
+        let figure = "选择横轴和至少一个数值系列。数值系列中的空单元格、NA 和 null 表示缺失。柱状图和热图可用文字作分类标签。";
         let points = "1,8,4\n2,11,7\n3,9,8\n4,14,11\n5,15,9";
         let (action, roles, many, hint, example): (_, &'static [&'static str], _, _, _) =
             match action {
@@ -344,6 +344,7 @@ impl Table {
             );
         }
         let mut series = Vec::new();
+        let mut observed = false;
         for (i, &col) in cols[1..].iter().enumerate() {
             let name = self
                 .heading(col)
@@ -352,7 +353,23 @@ impl Table {
             if series.iter().any(|s: &Value| s["name"] == name) {
                 return Err("所选系列的列名重复，请先为每个系列设置不同的列名。".into());
             }
-            series.push(json!({"name":name,"values":self.numbers(col,true)?}));
+            let values = self
+                .rows
+                .iter()
+                .enumerate()
+                .map(|(i, row)| {
+                    if Self::chart_gap(&row[col]) {
+                        Ok(None)
+                    } else {
+                        self.numeric(i, col, true).map(Some)
+                    }
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            observed |= values.iter().any(Option::is_some);
+            series.push(json!({"name":name,"values":values}));
+        }
+        if !observed {
+            return Err("所选系列全部缺失，请至少提供一个观测值。".into());
         }
         params["kind"] = json!(action);
         params["series"] = Value::Array(series);

@@ -48,6 +48,9 @@ pub(super) fn controls(view: Surface) {
 
 fn reset_list() {
     OPEN.set(None);
+    for toast in query("#thread-dialog .toast") {
+        toast.remove();
+    }
     archives::clear();
     reset("thread-list");
     set("thread-search", "");

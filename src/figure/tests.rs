@@ -62,6 +62,26 @@ fn editable_text_is_xml_escaped_and_missing_points_break_the_path() {
     assert_eq!(audit.report()["verdict"], "WARN");
 }
 #[test]
+fn visible_label_collisions_warn_for_categories_and_reject_ambiguous_legends() {
+    let data = json!({"kind":"bar","x_label":"Group","y_label":"Score",
+        "labels":["Group A"," Group  A "],"series":[{"name":"A","values":[0,7]}]});
+    let (chart, audit) = render(data);
+    assert_eq!(audit.report()["verdict"], "WARN");
+    assert!(audit.report().to_string().contains("横轴标签有重复"));
+    assert_eq!(chart.svg.matches(r##"fill="#006995""##).count(), 3);
+    let data = json!({"series":[{"name":"Group A","values":[1,2]},
+        {"name":"Group  A","values":[2,3]}]});
+    assert!(validate("figure.workflow", &data).is_err());
+    assert!(
+        validate(
+            "figure-layout.labels",
+            &json!({"labels":["Panel A","Panel  A"]})
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn panel_names_cross_two_and_three_character_boundaries() {
     let out = execute("figure-layout.labels", json!({"count":1000})).unwrap();
     let labels = &out["output"]["labels"];
@@ -73,6 +93,27 @@ fn panel_names_cross_two_and_three_character_boundaries() {
     assert_eq!(panel(2, Journal::Ieee), "(b)");
     assert_eq!(panel(2, Journal::Science), "B");
 }
+#[test]
+fn numerical_profile_outliers_are_independent_of_a_common_offset() {
+    for (data, expected) in [
+        (vec![0., 1., 1., 2.], 0),
+        (vec![0., 1., 1., 3.], 1),
+        (vec![0., 1., 1., 2., 4.], 1),
+        (vec![0., 1., 2., 7.], 0),
+        (vec![0., 0., 0., 0., 2., 5.], 1),
+    ] {
+        for base in [0., -1e16, 1e16] {
+            let mut values: Vec<_> = data.iter().map(|v| Some(base + 2. * v)).collect();
+            values.insert(1, None);
+            let input = json!({"series":[{"name":"A","values":values}]});
+            let out = execute("figure-profile.profile", input).unwrap();
+            let profile = &out["output"]["profile"]["columns"][0];
+            assert_eq!(profile["missing"], 1);
+            assert_eq!(profile["n_outliers_iqr"], expected, "{base} {data:?}");
+        }
+    }
+}
+
 #[test]
 fn numerical_profile_preserves_quartiles_across_opposite_signs() {
     let base = 1e16;

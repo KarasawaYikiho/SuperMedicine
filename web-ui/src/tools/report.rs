@@ -65,7 +65,7 @@ fn metrics(out: &Value) -> Vec<Vec<String>> {
     let mut rows = Vec::new();
     for &(key, label) in METRICS {
         if out[key].is_number() {
-            rows.push(vec![label.into(), out[key].to_string()]);
+            rows.push(vec![label.into(), cell(&out[key])]);
         }
     }
     for (key, label) in [
@@ -136,7 +136,7 @@ impl Table {
 
 fn cell(item: &Value) -> String {
     match item {
-        Value::Number(n) => n.to_string(),
+        Value::Number(n) => crate::statistics::numeric_json::number_text(n),
         Value::String(t) => t.clone(),
         Value::Bool(b) => if *b { "是" } else { "否" }.into(),
         _ => String::new(),
@@ -423,7 +423,10 @@ fn save(id: &str, report: &Value, key: &str) -> Ui {
         "json" => (
             "json",
             "application/json",
-            serde_json::to_vec_pretty(report).map_err(|_| "结果无法序列化。")?,
+            serde_json::to_vec_pretty(&crate::statistics::numeric_json::MeasurementJson::report(
+                report,
+            ))
+            .map_err(|_| "结果无法序列化。")?,
         ),
         "summary" | "data" => {
             let table = if key == "summary" {

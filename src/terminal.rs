@@ -117,6 +117,7 @@ const HELP: &str = concat!(
     "研究笔记中输入 #编号 回到摘录原文，Esc 返回笔记。输入 标题 | 内容 保存新笔记。\n",
     "阅读时 ←/→ 翻页，↑↓ 或 PageUp/PageDown 滚动，Esc 返回原位置。\n",
     "B 添加或删除本页书签，M 查看整页书签，↑↓ 选择后按 Enter 跳转。\n",
+    "阅读时按 N 摘录，↑↓ 选行，Shift+↑↓ 扩选。可输入批注，保存到当前工作区。\n",
     "search:关键词 检索 PubMed，search:crossref:关键词 检索 Crossref。\n",
     "输入 pubmed:编号 或 crossref:DOI 导入，在线操作须输入 YES 确认。\n",
     "设置与权限页可调整日志上限，multi:on 或 multi:off 切换协作。\n",
@@ -212,6 +213,7 @@ struct Screen {
     reader_targets: Vec<ReaderTarget>,
     note_targets: Vec<reader::NoteTarget>,
     reader: Option<reader::Reader>,
+    clip: Option<reader::Clip>,
     paused_reader: Option<reader::Paused>,
     template_ids: Vec<String>,
     previous_page: usize,
@@ -258,6 +260,7 @@ impl Screen {
             reader_targets: Vec::new(),
             note_targets: Vec::new(),
             reader: None,
+            clip: None,
             paused_reader: None,
             template_ids: Vec::new(),
             previous_page: 0,
@@ -284,7 +287,7 @@ impl Screen {
         }
     }
     fn text(&self) -> &str {
-        if matches!(self.focus, Focus::Consent | Focus::Palette) {
+        if self.clip.is_some() || matches!(self.focus, Focus::Consent | Focus::Palette) {
             &self.query
         } else if let Some(form) = &self.provider {
             &form.input
@@ -293,7 +296,7 @@ impl Screen {
         }
     }
     fn input(&mut self) -> &mut String {
-        if matches!(self.focus, Focus::Consent | Focus::Palette) {
+        if self.clip.is_some() || matches!(self.focus, Focus::Consent | Focus::Palette) {
             &mut self.query
         } else if let Some(form) = &mut self.provider {
             &mut form.input
@@ -417,6 +420,7 @@ impl Screen {
             self.drafts[self.page].clear();
         }
         self.reader = None;
+        self.clip = None;
         self.reader_targets.clear();
         self.note_targets.clear();
         self.catalog.pending = None;
@@ -519,6 +523,13 @@ impl Screen {
     // Windows may turn pasted newlines into ordinary Enter presses. Protect
     // every confirmation and the editors that can write or send directly.
     fn submit_hint(&self) -> Option<&'static str> {
+        if self.clip.is_some() {
+            return Some(if cfg!(windows) {
+                " F4保存 ↑↓选行 Shift+↑↓扩选 Esc返回"
+            } else {
+                " Enter保存 ↑↓选行 Shift+↑↓扩选 Esc返回"
+            });
+        }
         if !cfg!(windows) {
             return None;
         }
@@ -860,6 +871,7 @@ impl Screen {
                     | "library_integrity"
                     | "note_changed"
                     | "note_not_found"
+                    | "invalid_selection"
             )
         {
             self.discard_reader();
@@ -1129,6 +1141,7 @@ impl Screen {
                 self.notice = "导入完成后退出，按 Esc 留在终端。".into();
             }
             Key::Char('c') if ctrl => return Ok(true),
+            _ if self.clip.is_some() => self.clip_key(k, app)?,
             _ if self.reader.is_some()
                 && nav
                 && !matches!(k.code, Key::F(1) | Key::Char('?' | 'q'))
@@ -1330,6 +1343,7 @@ impl Screen {
             {
                 self.insert(&s)
             }
+            Event::Mouse(m) if self.clip.is_some() => self.clip_mouse(m),
             Event::Mouse(m) if self.focus == Focus::Palette => match m.kind {
                 MouseEventKind::Down(MouseButton::Left) => {
                     let area = self.palette.area;

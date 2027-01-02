@@ -132,6 +132,15 @@ fn label(value: &str) -> bool {
                 || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'|'\u{fffe}'|'\u{ffff}')
         })
 }
+// Default SVG text layout collapses successive spaces. Compare visible
+// names without rewriting the original labels in the reusable specification.
+fn label_key(value: &str) -> String {
+    value
+        .trim()
+        .split_ascii_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
 fn valid(n: f64) -> bool {
     n.is_finite() && (n == 0. || (1e-50..=1e50).contains(&n.abs()))
 }
@@ -186,11 +195,9 @@ impl Spec {
             ));
         }
         let mut names = BTreeSet::new();
-        if self
-            .series
-            .iter()
-            .any(|s| s.name.trim().is_empty() || !label(&s.name) || !names.insert(s.name.trim()))
-            || self.labels.iter().any(|s| !label(s) || s.trim().is_empty())
+        if self.series.iter().any(|s| {
+            s.name.trim().is_empty() || !label(&s.name) || !names.insert(label_key(&s.name))
+        }) || self.labels.iter().any(|s| !label(s) || s.trim().is_empty())
             || [
                 &self.x_label,
                 &self.y_label,
@@ -257,10 +264,10 @@ fn profile(s: &Series) -> Value {
     if n == 0 {
         return json!({"name":s.name,"n":0,"missing":s.values.len(),"missing_rate":1.0});
     }
-    let quantile = |p: f64| {
+    let quantile = |p: f64, origin: f64| {
         let i = (n - 1) as f64 * p;
-        let a = x[i.floor() as usize];
-        let b = x[i.ceil() as usize];
+        let a = x[i.floor() as usize] - origin;
+        let b = x[i.ceil() as usize] - origin;
         // Quartile weights are multiples of 1/4. The smaller weight is
         // zero or a power of two, so only the fused sum needs rounding.
         // Forming b - a first can erase the midpoint of opposite signs.
@@ -274,15 +281,21 @@ fn profile(s: &Series) -> Value {
     let stats = Moments::new(&x);
     let mean = stats.mean;
     let sd = (n > 1).then(|| stats.sd());
-    let (q1, q3) = (quantile(0.25), quantile(0.75));
-    let fence = 1.5 * (q3 - q1);
+    let (q1, q3) = (quantile(0.25, 0.), quantile(0.75, 0.));
     let outliers = (n >= 4).then(|| {
+        // The displayed quartiles may round to the same number when
+        // the spread is tiny relative to a shared baseline. Interpolate
+        // and compare the fences relative to a recorded middle value.
+        let origin = x[n / 2];
+        let q1 = quantile(0.25, origin);
+        let q3 = quantile(0.75, origin);
+        let fence = 1.5 * (q3 - q1);
         x.iter()
-            .filter(|&&v| v < q1 - fence || v > q3 + fence)
+            .filter(|&&v| v - origin < q1 - fence || v - origin > q3 + fence)
             .count()
     });
     json!({"name":s.name,"n":n,"missing":s.values.len()-n,"missing_rate":1.-(n as f64/s.values.len() as f64),
-        "min":x[0],"max":x[n-1],"mean":mean,"median":quantile(0.5),"sd":sd,"q1":q1,"q3":q3,
+        "min":x[0],"max":x[n-1],"mean":mean,"median":quantile(0.5, 0.),"sd":sd,"q1":q1,"q3":q3,
         "n_outliers_iqr":outliers,"needs_log_axis":n>=5 && x[0]>0. && x[n-1]/x[0]>100.})
 }
 

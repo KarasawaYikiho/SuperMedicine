@@ -9,19 +9,28 @@ use std::{
     process::Command,
 };
 
-/// In CI the native test, lint and CLI configurations have different OUT_DIRs
-/// but compile the same Web target. Keep the Cargo fingerprints in one scratch
-/// directory for this checkout. Bindings still belong to each caller's OUT_DIR.
-fn browser_target(out: &Path) -> Result<(PathBuf, Option<File>), Box<dyn Error>> {
+/// Cargo can reuse an OUT_DIR across same-version checkouts. Keep the nested
+/// fingerprints separate even when the host's target directory is shared.
+fn browser_target(out: &Path) -> Result<(PathBuf, File), Box<dyn Error>> {
     println!("cargo::rerun-if-env-changed=SM_WASM_BUILD_DIR");
-    let Some(directory) = env::var_os("SM_WASM_BUILD_DIR") else {
-        return Ok((out.join("browser"), None));
+    println!("cargo::rerun-if-env-changed=CARGO_TARGET_DIR");
+    println!("cargo::rerun-if-env-changed=SM_BUILD_CHECKOUT");
+    let directory = match env::var_os("SM_WASM_BUILD_DIR") {
+        Some(dir) => PathBuf::from(dir),
+        // Keep an explicitly shared host cache shallow enough for the
+        // Windows linker. A command-line override may point to another root.
+        None => env::var_os("CARGO_TARGET_DIR")
+            .map(PathBuf::from)
+            .filter(|dir| dir.is_absolute() && out.starts_with(dir))
+            .map(|dir| dir.join("sm-wasm"))
+            .unwrap_or_else(|| out.to_owned()),
     };
-    let directory = PathBuf::from(directory);
     if !directory.is_absolute() {
         return Err("SM_WASM_BUILD_DIR must be an absolute scratch directory".into());
     }
     let mut checkout = DefaultHasher::new();
+    // A shared target may reuse the compiled build script from another
+    // checkout. Read the package path when that script actually runs.
     env::var_os("CARGO_MANIFEST_DIR")
         .ok_or("missing workspace path")?
         .hash(&mut checkout);
@@ -38,7 +47,7 @@ fn browser_target(out: &Path) -> Result<(PathBuf, Option<File>), Box<dyn Error>>
         .write(true)
         .open(target.join(".bindings.lock"))?;
     lock.lock()?;
-    Ok((target, Some(lock)))
+    Ok((target, lock))
 }
 
 fn main() -> Result<(), Box<dyn Error>> {

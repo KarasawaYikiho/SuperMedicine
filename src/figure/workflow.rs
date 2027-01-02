@@ -123,7 +123,7 @@ pub(super) fn source(action: &str, mut params: Value) -> Result<(Value, Value)> 
             .iter()
             .map(|r| {
                 let s = &r[col];
-                if s.is_empty() || s.eq_ignore_ascii_case("NA") || s.eq_ignore_ascii_case("null") {
+                if Table::chart_gap(s) {
                     Ok(None)
                 } else {
                     parse(s).map(Some)

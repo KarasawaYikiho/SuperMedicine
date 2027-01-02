@@ -61,6 +61,7 @@ pub(super) struct Page {
     socket: WebSocket<TcpStream>,
     session: String,
     serial: u64,
+    ready_documents: BTreeSet<String>,
     requests: BTreeSet<String>,
     finished: Vec<String>,
     expect_chat_error: bool,
@@ -178,6 +179,7 @@ impl Page {
             socket,
             session: String::new(),
             serial: 0,
+            ready_documents: BTreeSet::new(),
             requests: BTreeSet::new(),
             finished: Vec::new(),
             expect_chat_error: false,
@@ -216,6 +218,7 @@ impl Page {
         for method in ["Page.enable", "Runtime.enable", "Network.enable"] {
             page.call(method, json!({}))?;
         }
+        page.call("Page.setLifecycleEventsEnabled", json!({"enabled":true}))?;
         page.navigate_local(&format!("{origin}/"))?;
         Ok(page)
     }
@@ -224,11 +227,42 @@ impl Page {
         if !url.starts_with(&format!("{}/", self.origin)) {
             return Err("Refusing a non-fixture navigation".into());
         }
-        let navigation = self.call("Page.navigate", json!({"url":url}))?;
-        if let Some(error) = navigation["errorText"].as_str() {
-            return Err(format!("Cannot navigate to local test server: {error}").into());
+        self.expect_navigation(|page| {
+            let navigation = page.call("Page.navigate", json!({"url":url}))?;
+            if let Some(error) = navigation["errorText"].as_str() {
+                return Err(format!("Cannot navigate to local test server: {error}").into());
+            }
+            Ok(())
+        })
+    }
+
+    fn main_document(&mut self) -> Result<String> {
+        self.call("Page.getFrameTree", json!({}))?["frameTree"]["frame"]["loaderId"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| "Missing main document loader".into())
+    }
+
+    // A navigation command can return while the old JS context is being
+    // destroyed. Observe the new top-level document without evaluating
+    // scripts in either context or replaying the action that started it.
+    pub(super) fn expect_navigation(
+        &mut self,
+        action: impl FnOnce(&mut Self) -> Result<()>,
+    ) -> Result<()> {
+        let previous = self.main_document()?;
+        action(self)?;
+        let end = Instant::now() + WAIT;
+        loop {
+            let current = self.main_document()?;
+            if current != previous && self.ready_documents.contains(&current) {
+                return Ok(());
+            }
+            if Instant::now() >= end {
+                return Err("Timed out waiting for the new main document".into());
+            }
+            thread::sleep(POLL);
         }
-        Ok(())
     }
 
     fn expect_error(&mut self, method: &'static str, path: &str, status: u16) {
@@ -426,6 +460,13 @@ impl Page {
             }
         }
         match event["method"].as_str().unwrap_or_default() {
+            "Page.lifecycleEvent"
+                if event["sessionId"] == self.session && params["name"] == "DOMContentLoaded" =>
+            {
+                if let Some(id) = params["loaderId"].as_str().filter(|id| !id.is_empty()) {
+                    self.ready_documents.insert(id.to_owned());
+                }
+            }
             "Page.javascriptDialogOpening" => {
                 if params["type"] != "beforeunload" || self.cancel_reload != Some(false) {
                     return Err("Unexpected native browser prompt".into());
@@ -885,14 +926,17 @@ impl Page {
             thread::sleep(POLL);
         }
     }
-    fn dispatch_click(&mut self, p: &Value) -> Result<()> {
-        for action in ["mousePressed", "mouseReleased"] {
-            self.call(
-                "Input.dispatchMouseEvent",
-                json!({"type":action,"x":p[0],"y":p[1],"button":"left","clickCount":1}),
-            )?;
-        }
+    fn mouse_button(&mut self, p: &Value, action: &str) -> Result<()> {
+        self.call(
+            "Input.dispatchMouseEvent",
+            json!({"type":action,"x":p[0],"y":p[1],"button":"left","clickCount":1}),
+        )?;
         Ok(())
+    }
+
+    fn dispatch_click(&mut self, p: &Value) -> Result<()> {
+        self.mouse_button(p, "mousePressed")?;
+        self.mouse_button(p, "mouseReleased")
     }
 
     pub(super) fn click(&mut self, selector: &str) -> Result<()> {
@@ -977,6 +1021,25 @@ impl Page {
         ))?;
         Ok(())
     }
+    pub(super) fn select_reader_space(&mut self) -> Result<()> {
+        if self.eval(
+            "(() => {
+                const text = document.getElementById('reader-text');
+                const walker = document.createTreeWalker(text, NodeFilter.SHOW_TEXT);
+                for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+                    const start = node.data.indexOf(' ');
+                    if (start < 0) continue;
+                    getSelection().setBaseAndExtent(node, start, node, start + 1);
+                    return getSelection().toString() === ' ';
+                }
+                return false;
+            })()",
+        )? != true
+        {
+            return Err("No whitespace in the reader fixture".into());
+        }
+        Ok(())
+    }
     pub(super) fn key(&mut self, key: &str, modifiers: u8) -> Result<()> {
         // A native button's default Enter activation needs a character event.
         // rawKeyDown alone exercises handlers but never triggers the click.
@@ -1020,7 +1083,10 @@ impl Page {
     }
 
     pub(super) fn reload(&mut self) -> Result<()> {
-        self.call("Page.reload", json!({"ignoreCache":true}))?;
+        self.expect_navigation(|page| {
+            page.call("Page.reload", json!({"ignoreCache":true}))?;
+            Ok(())
+        })?;
         self.until("#global-ws-select", "e?.options.length===2 && e.value===''")
     }
     fn enter(&mut self) -> Result<()> {
@@ -1201,6 +1267,20 @@ impl Page {
         let path = format!("{}{route}", self.origin);
         self.expected_get = Some(path.clone());
         self.enable_fetch(&path, "Response")
+    }
+
+    pub(super) fn open_during_paper_refresh(&mut self, workspace: &str) -> Result<()> {
+        self.pause_get(&format!("/api/v1/workspaces/{workspace}/papers"))?;
+        self.click("[data-tab=papers]")?;
+        self.wait_for_intercept("Missing paper list refresh")?;
+        self.until("#paper-tbody", "e.ariaBusy === 'true'")?;
+        self.text(".reader-link", "report")?;
+        let point = self.click_point(".reader-link")?;
+        self.mouse_button(&point, "mousePressed")?;
+        self.release_intercept()?;
+        self.until("#paper-tbody", "e.ariaBusy === 'false'")?;
+        self.mouse_button(&point, "mouseReleased")?;
+        self.until("#paper-reader", "e.open")
     }
 
     pub(super) fn hold_note_source(

@@ -145,6 +145,8 @@ supermedicine log follow --file session-review01.json --once
 supermedicine -w demo history --monitor
 ```
 
+`log show` 和 `log view` 在终端逐行显示。重定向时返回一个 JSON 字符串，加 `--json` 可获取条目数组和游标。
+
 跟随日志时可用 `--after` 从上次游标续读，用 `--source`、`--level`、`--event` 缩小范围。`--file` 选择 `log list` 中的报告。导入旧日志使用 `log migrate --file .\old.log --confirm`，原文件保持不变。
 
 从 `history --runs` 取任务 ID 后，用 `supermedicine -w demo harness checkpoint --task-id UUID` 查看各次尝试。任务记录完整和任务成功是两个独立结果。
@@ -217,10 +219,13 @@ $body | supermedicine -w demo external run python python-data-analysis --approva
 
 在「研究笔记」找到标有「原文 #1」的摘录，输入 `#1` 并按 Enter，可回到选文位置。按 Esc 返回并刷新笔记列表。普通笔记和通用笔记没有原文编号。
 
+阅读时按 N 开始摘录，按 ↑ 或 ↓ 选行，按住 Shift 再按方向键扩选。可直接输入批注。Windows 按 F4 保存，Linux 和 macOS 按 Enter 保存。摘录限当前阅读分段内的 4000 个字符，保存到当前工作区。有批注时，连续按两次 Esc 才会放弃。
+
 | 按键 | 操作 |
 | --- | --- |
 | ←、→ | 上一页、下一页 |
 | ↑、↓、PageUp、PageDown、滚轮 | 滚动原文 |
+| N | 选择原文，添加摘录笔记 |
 | B | 添加或移除整页书签。Windows 再按 F4 确认，Esc 取消 |
 | M | 打开整页书签列表，用 ↑、↓ 选择，Enter 跳转 |
 | F1 | 打开帮助，按 Esc 回到原来的阅读或检索位置 |

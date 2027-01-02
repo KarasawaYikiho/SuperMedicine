@@ -1,6 +1,57 @@
 use super::*;
 
 #[tokio::test]
+async fn numeric_reports_reload_large_exact_measurements_from_json_and_csv() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    let root = tempfile::tempdir().unwrap();
+    let app = App::isolated(root.path()).unwrap();
+    let ws = app.library.create_workspace("digits", None).unwrap();
+    crate::tools::enable(&app.library, "digits", &["figure.workflow".into()]).unwrap();
+    let api = router(app, 8421);
+    let post = async |path: &str, raw: &str| {
+        let req = HttpRequest::builder()
+            .method("POST")
+            .uri(format!("/api/v1{path}"))
+            .header("host", "127.0.0.1:8421")
+            .header("content-type", "application/json")
+            .header("x-supermedicine", "1")
+            .header("x-workspace-instance", &ws.instance_id)
+            .body(Body::from(raw.to_owned()))
+            .unwrap();
+        let res = api.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status().as_u16(), 200, "{path}");
+        to_bytes(res.into_body(), 128 * 1024).await.unwrap()
+    };
+    let spec = r#"{"kind":"bar","series":[{"name":"A","values":[1000000000000000128.0,null,-18446744073709551616.0]}]}"#;
+    let csv = STANDARD.encode(b"x,A\n1,1000000000000000128\n2,NA\n3,-18446744073709551616");
+    let uploaded = json!({"file":{"format":"csv","base64":csv},"kind":"bar"}).to_string();
+    for input in [spec, &uploaded] {
+        let body = format!(r#"{{"action":"figure.workflow","params":{input}}}"#);
+        for bytes in [
+            post("/figure", &body).await,
+            post("/workspaces/digits/tools/rust/figure.workflow/run", input).await,
+        ] {
+            let report: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(report["status"], "success");
+            let stored = json!({"action":"figure-layout.labels","params":{
+                "file":{"format":"json","base64":STANDARD.encode(&bytes)},"labels":["B"]}});
+            let replay = post("/figure", &stored.to_string()).await;
+            let marked: Value = serde_json::from_slice(&replay).unwrap();
+            assert_eq!(
+                marked["output"]["fig"]["series"],
+                report["output"]["spec"]["series"]
+            );
+            let values = &marked["output"]["fig"]["series"][0]["values"];
+            assert_eq!(
+                values,
+                &json!([1_000_000_000_000_000_128_f64, null, -2_f64.powi(64)])
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn raw_json_observations_are_checked_before_rounding() {
     let root = tempfile::tempdir().unwrap();
     let app = App::isolated(root.path()).unwrap();

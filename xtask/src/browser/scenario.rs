@@ -1,4 +1,5 @@
 mod archives;
+mod notices;
 mod retry;
 
 use super::{
@@ -429,6 +430,7 @@ fn edit_branches(page: &mut Page, second: &str) -> Result<()> {
 
     // A rejected request must leave both the draft and its original parent intact.
     page.reject_chat(&"改".repeat(4001), "请填写 1 到 4000 字的问题。")?;
+    notices::workspace(page)?;
     page.until(
         "#chat-cancel-edit",
         "e?.getClientRects().length && !e.disabled",
@@ -471,6 +473,7 @@ fn reader_chat(page: &mut Page) -> Result<()> {
     page.click(".reader-link")?;
     page.text("#reader-text", "quartzprobe")?;
     page.value("#reader-question", "")?;
+    notices::reader(page)?;
     page.fill("#reader-question", "这份草稿不应被覆盖")?;
     page.click("#reader-start button")?;
     page.click(".app-dialog .btn-secondary")?;

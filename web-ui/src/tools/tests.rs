@@ -14,6 +14,20 @@ fn projection_and_contingency_tables_do_not_fall_back_to_missing_counts() {
 }
 
 #[test]
+fn exported_tool_csv_keeps_large_measured_values_reusable() {
+    let out =
+        json!({"profile":{"columns":[{"name":"A","n":1,"mean":1_000_000_000_000_000_128_f64}]}});
+    let data = table(&out, 1).unwrap();
+    let value = &data.rows[0][3];
+    assert_eq!(value, "1000000000000000128.0");
+    assert!(data.csv().contains(value));
+    assert_eq!(
+        crate::statistics::numeric_json::parse(value).unwrap(),
+        out["profile"]["columns"][0]["mean"]
+    );
+}
+
+#[test]
 fn contingency_preview_and_csv_distinguish_numeric_and_text_levels() {
     let out = json!({"levels":[["1",1],[2,"2"]],"observed":[[2,1],[3,1]]});
     let preview = table(&out, 1).unwrap();

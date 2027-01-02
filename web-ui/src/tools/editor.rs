@@ -74,8 +74,8 @@ fn parse(text: &str, numeric: bool) -> Result<Value, String> {
         serde_json::from_str(text)
     }
     .map_err(|e| {
-        if e.line() == 0 {
-            return "请检查参数中的数值范围和精度，或减少嵌套层数。".to_owned();
+        if e.is_data() || e.line() == 0 {
+            return "请检查数值范围和精度、重复字段或嵌套层数。".to_owned();
         }
         format!(
             "第 {} 行第 {} 列的 JSON 格式有误，请检查引号、逗号和括号。",
@@ -316,11 +316,19 @@ pub(super) async fn prepare(tool: &Tool, meta: &Value) -> Ui {
         }
         let review = Dialog::new(&format!("{name} · 参数检查通过"));
         review.line("工作区", &tool.project.display_name);
+        let reviewed_text = if crate::statistics::numeric_json::numeric_tool(&tool.id) {
+            serde_json::to_string_pretty(&crate::statistics::numeric_json::MeasurementJson::new(
+                &params,
+            ))
+            .map_err(|_| "无法显示核对过的参数。")?
+        } else {
+            pretty(&params)
+        };
         if preview["preview_only"] == true {
             drafts::complete(tool);
             review.line("仅预检", "如需计算，请先在「详情与设置」中更改工作区模式。");
             review
-                .field("检查过的参数", &pretty(&params), 7)
+                .field("检查过的参数", &reviewed_text, 7)
                 .set_read_only(true);
             review.show("", false).await;
             return Ok(());
@@ -335,9 +343,8 @@ pub(super) async fn prepare(tool: &Tool, meta: &Value) -> Ui {
                 "当前参数仍与内置示例相同。若要分析自己的数据，请取消并修改参数。",
             );
         }
-        // Show the parsed values sent to Rust, including the effective value
-        // of any duplicate JSON key and normalized number representations.
-        let verified = review.field("即将计算的参数", &pretty(&params), 7);
+        // Show the same numeric spellings that will be sent to Rust.
+        let verified = review.field("即将计算的参数", &reviewed_text, 7);
         verified.set_read_only(true);
         if !review.show("确认计算", false).await {
             error.clear();
@@ -386,6 +393,16 @@ mod tests {
         let original = r#"{"data":[9.007199254740993e15]}"#;
         assert!(parse(original, true).unwrap_err().contains("精度"));
         assert!(parse(original, false).is_ok());
+        assert!(
+            parse(r#"{"x":1,"\u0078":2}"#, true)
+                .unwrap_err()
+                .contains("重复字段")
+        );
+        assert!(
+            parse(r#"{"x":[1,]}"#, true)
+                .unwrap_err()
+                .contains("JSON 格式")
+        );
     }
     #[test]
     fn confirmation_is_bound_to_identity_and_exact_example_semantics() {

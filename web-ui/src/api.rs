@@ -177,13 +177,35 @@ pub async fn request(method: &str, path: &str, body: Option<&Value>) -> Reply {
     controlled(method, path, body, None).await
 }
 
+fn encode_body(path: &str, data: &Value) -> serde_json::Result<String> {
+    use crate::statistics::numeric_json::{MeasurementJson, numeric_tool};
+    let numeric = matches!(path, "/api/v1/analysis" | "/api/v1/figure")
+        || path
+            .strip_prefix("/api/v1/workspaces/")
+            .and_then(|tail| tail.split_once('/'))
+            .and_then(|(_, route)| route.strip_prefix("tools/rust/"))
+            .and_then(|route| route.split_once('/'))
+            .is_some_and(|(id, action)| matches!(action, "prepare" | "run") && numeric_tool(id));
+    if numeric {
+        serde_json::to_string(&MeasurementJson::new(data))
+    } else {
+        Ok(data.to_string())
+    }
+}
+
+fn request_body(path: &str, body: Option<&Value>) -> Result<Option<JsValue>, JsValue> {
+    body.map(|data| encode_body(path, data).map(|text| JsValue::from_str(&text)))
+        .transpose()
+        .map_err(|_| "无法生成请求数据。".into())
+}
+
 pub async fn controlled(
     method: &str,
     path: &str,
     body: Option<&Value>,
     signal: Option<&AbortSignal>,
 ) -> Reply {
-    let content = body.map(|value| JsValue::from_str(&value.to_string()));
+    let content = request_body(path, body)?;
     let response = fetch(
         method,
         path,
@@ -203,7 +225,7 @@ pub async fn request_scoped(
     body: Option<&Value>,
     instance: &str,
 ) -> Reply {
-    let content = body.map(|value| JsValue::from_str(&value.to_string()));
+    let content = request_body(path, body)?;
     let response = fetch(
         method,
         path,
@@ -414,6 +436,32 @@ impl Frames {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_numeric_requests_expand_large_floats_that_would_fail_on_reload() {
+        let body =
+            serde_json::json!({"values":[1_000_000_000_000_000_128_f64, null, -2_f64.powi(64)]});
+        for path in [
+            "/api/v1/analysis",
+            "/api/v1/figure",
+            "/api/v1/workspaces/one/tools/rust/figure.workflow/run",
+            "/api/v1/workspaces/one/tools/rust/data.descriptive/prepare",
+        ] {
+            let encoded = encode_body(path, &body).unwrap();
+            assert_eq!(
+                crate::statistics::numeric_json::parse(&encoded).unwrap(),
+                body
+            );
+        }
+        for path in [
+            "/api/v1/settings",
+            "/api/v1/workspaces/one/tools/rust/standard.citation.ama/run",
+            "/api/v1/workspaces/one/external-tools/python/chart/prepare",
+            "/api/v1/workspaces/one/tools/rust/figure.workflow/state",
+        ] {
+            assert_eq!(encode_body(path, &body).unwrap(), body.to_string());
+        }
+    }
+
     #[test]
     fn only_local_api_routes_are_accepted() {
         for url in [

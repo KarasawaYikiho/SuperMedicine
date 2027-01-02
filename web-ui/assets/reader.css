@@ -223,7 +223,7 @@ body:has(#paper-reader[open]) { overflow: hidden; }
 }
 /* In landscape, keep both navigation tabs beside the paper title and leave
    room to read the answer while editing a question about a quotation. */
-@media (max-width: 800px) and (max-height: 420px) {
+@media (min-width: 380px) and (max-width: 800px) and (max-height: 420px) {
     #paper-reader[open] {
         display: grid;
         grid-template-columns: minmax(0, 1fr) auto;

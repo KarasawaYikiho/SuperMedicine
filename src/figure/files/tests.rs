@@ -170,6 +170,26 @@ fn file_workflow_round_trips_spec_and_places_multiple_labels() {
 }
 
 #[test]
+fn numeric_inputs_reject_duplicate_keys_before_they_replace_measurements() {
+    for spec in [
+        r#"{"series":[{"name":"A","values":[9],"values":[2]}]}"#,
+        r#"{"series":[{"name":"A","values":[1e-999],"valu\u0065s":[2]}]}"#,
+        r#"{"series":[],"series":[{"name":"A","values":[2]}]}"#,
+    ] {
+        assert!(
+            crate::analysis::parameters("figure.workflow", spec).is_err(),
+            "{spec}"
+        );
+        let report = format!(r#"{{"output":{{"spec":{spec}}}}}"#);
+        for text in [spec, report.as_str()] {
+            let input = json!({"file":file("json",text.as_bytes())});
+            assert!(validate("figure-profile.profile", &input).is_err());
+            assert!(execute("figure-profile.profile", input).is_err());
+        }
+    }
+}
+
+#[test]
 fn json_chart_files_validate_the_selected_spec_before_float_conversion() {
     let spec =
         r#"{"series":[{"name":"9007199254740993","values":[0.1,null,1.0000000000000002e16]}]}"#;

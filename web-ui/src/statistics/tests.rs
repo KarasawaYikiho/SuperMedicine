@@ -197,6 +197,31 @@ fn survival_pairs_rows_and_checks_binary_groups_and_events() {
 }
 
 #[test]
+fn chart_value_gaps_preserve_positions_and_never_become_zero() {
+    let t = table("x,A,B\n1,0,NA\n2,,null\n3,na,6\n4,4,NULL", true);
+    for kind in ["line", "scatter", "bar", "heatmap"] {
+        let req = t
+            .request(Method::get(kind), Some(&[0, 1, 2]), json!({}))
+            .unwrap();
+        let params = &req["params"];
+        assert_eq!(params["series"][0]["values"], json!([0., null, null, 4.]));
+        assert_eq!(params["series"][1]["values"], json!([null, null, 6., null]));
+        if matches!(kind, "bar" | "heatmap") {
+            assert_eq!(params["labels"], json!(["1", "2", "3", "4"]));
+        } else {
+            assert_eq!(params["x"], json!([1., 2., 3., 4.]));
+        }
+    }
+    assert!(
+        t.request(Method::get("stats.regression"), Some(&[0, 1]), json!({}))
+            .is_err()
+    );
+    for raw in ["1,NA\n2,null", "NA,1\n2,3", "1,0\n2,NaN", "1,0\n2,1e-999"] {
+        assert!(request(raw, "line", Some(&[0, 1])).is_err(), "{raw}");
+    }
+}
+
+#[test]
 fn chart_uses_only_selected_series_and_never_reorders_observations() {
     let t = table("标签,编号,观测\n甲,1,2\n乙,3,4", true);
     for kind in ["bar", "heatmap"] {
@@ -235,6 +260,19 @@ fn csv_keeps_the_final_censor_only_time_and_risk_set() {
             .position(|s| s == name)
             .unwrap();
         assert_eq!(t.rows[1][col], expected);
+    }
+}
+
+#[test]
+fn exported_statistics_csv_reimports_large_exact_values_as_numbers() {
+    for expected in [1_000_000_000_000_000_128_f64, -2_f64.powi(64), 1e50] {
+        let report = json!({"action":"stats.descriptive","output":{"mean":expected}});
+        let csv = super::results::csv(&report);
+        let t = table(&csv, true);
+        let request = t
+            .request(Method::get("stats.descriptive"), Some(&[2]), Value::Null)
+            .unwrap();
+        assert_eq!(request["data"][0].as_f64(), Some(expected));
     }
 }
 

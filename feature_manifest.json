@@ -1238,7 +1238,7 @@
       "feature_id": "plugin_provide:figure-profile.profile",
       "category": "plugin_provide",
       "entrypoint": "supermedicine figure figure-profile.profile",
-      "expected_result": "Summarizes input columns and suggests chart types.",
+      "expected_result": "Summarizes observations, missing values and IQR outliers per series, including measurements with a large common baseline. Suggests chart types.",
       "rust": {
         "status": "replacement",
         "evidence": [
@@ -1610,7 +1610,7 @@
       "feature_id": "plugin_provide:stats.ttest",
       "category": "plugin_provide",
       "entrypoint": "supermedicine analyze | supermedicine tool run stats.ttest",
-      "expected_result": "Reports the Welch two-sample statistic, degrees of freedom and two-sided probability for valid inputs.",
+      "expected_result": "Reports the Welch two-sample statistic, degrees of freedom and two-sided probability. Preserve resolvable probabilities near one and in the extreme tails.",
       "rust": {
         "status": "replacement",
         "evidence": [
@@ -4756,13 +4756,14 @@
     {
       "feature_id": "reader:excerpt-notes",
       "category": "reader",
-      "entrypoint": "Web / Desktop > 论文阅读器 > 记笔记 | 研究笔记 > 原文",
-      "expected_result": "Prepare a private draft from a selection or a bookmarked passage. Keep the current editor intact, return to the selected occurrence and preserve the note if the paper is removed. Do not send the selection to a model.",
+      "entrypoint": "Web / Desktop > 论文阅读器 > 记笔记 | supermedicine tui > 阅读原文 > N | 研究笔记 > 原文",
+      "expected_result": "Annotate a selection or bookmarked passage in the reader, or select lines with the terminal keyboard. Save privately without sending text to a model. Reopen the exact occurrence and retain the note after paper removal.",
       "rust": {
         "status": "implemented",
         "evidence": [
           "notes",
           "reader",
+          "terminal",
           "browser"
         ]
       }
@@ -5462,7 +5463,7 @@
           "tests/note_source.rs",
           "xtask/src/browser/lifecycle/notes.rs"
         ],
-        "verify": "Recover an edit after concurrent deletion. Revisit the second of two identical passages in one browser request and compare the CLI source. Reject a changed revision, page or original. Remove the paper and verify the link disappears while the note and any unsaved comment survive. Check exports for private location data."
+        "verify": "Recover an edit after concurrent deletion. Delete a newly created note before the save response arrives and check that it stays deleted. Revisit the second of two identical passages in one browser request and compare the CLI source. Reject a changed revision, page or original. Remove the paper and verify the link disappears while the note and any unsaved comment survive. Check exports for private location data."
       },
       "logs": {
         "files": [
@@ -5637,9 +5638,12 @@
           "src/analysis.rs",
           "src/analysis/cox.rs",
           "web-ui/src/statistics/mod.rs",
+          "web-ui/src/statistics/results.rs",
+          "src/web/tests/numeric_json.rs",
+          "xtask/src/browser/figures.rs",
           "src/web/system.rs"
         ],
-        "verify": "Compare results with reference data, including tiny observations and censor-only times. Reject lossy large integer measurements and nonzero inputs that round to zero before calculation."
+        "verify": "Check tiny observations, censor-only times and Welch probabilities near zero and one. Reject duplicate fields, lossy large integers and nonzero inputs that round to zero. Reimport exported CSV and check the exact integer digits in JSON."
       },
       "matrix": {
         "files": [
@@ -5665,9 +5669,10 @@
           "src/figure/labels.rs",
           "src/figure/table.rs",
           "web-ui/src/statistics/figures.rs",
+          "xtask/src/browser/figures.rs",
           "src/pdf.rs"
         ],
-        "verify": "Render, inspect and relabel a saved chart. Reject broken files, incomplete input and unreadable labels before export."
+        "verify": "Render, inspect and relabel a saved chart. Preserve the positions of missing observations and adjacent x values. Reject broken files, duplicate keys and unreadable labels before export."
       },
       "standards": {
         "files": [
@@ -5710,10 +5715,12 @@
           "tests/tui_conpty/notes.rs",
           "src/terminal/reader.rs",
           "src/terminal/reader/notes.rs",
+          "src/terminal/reader/clip.rs",
+          "src/terminal/reader/tests/excerpts.rs",
           "src/terminal/reader/tests.rs",
           "src/terminal/view.rs"
         ],
-        "verify": "Open a search result or linked note, resize the terminal, toggle a bookmark and check it in another client. Verify the exact position, list order and draft caret. Test plain and host-framed paste on Windows. Confirm writes require F4, Enter on a numbered source only reads, and a copied command remains inert. Reject model changes during confirmation."
+        "verify": "Select wrapped lines across CRLF and repeated text. Resize the terminal, add a comment and reopen the same occurrence. Verify bookmark position, list order and draft caret. Test plain and host-framed paste on Windows. Confirm writes require F4, Enter on a numbered source only reads, and a copied command remains inert. Reject model changes during confirmation."
       },
       "term_chat": {
         "files": [
@@ -5825,6 +5832,8 @@
           "xtask/src/main.rs",
           "xtask/src/browser.rs",
           "xtask/src/browser/scenario.rs",
+          "xtask/src/browser/scenario/notices.rs",
+          "web-ui/src/dom/notices.rs",
           "xtask/src/browser/cdp.rs",
           "xtask/src/browser/lifecycle/notes.rs",
           "xtask/src/browser/reader_layout.rs",
@@ -5834,7 +5843,7 @@
           "web-ui/src/reader/find.rs",
           "web-ui/src/chat/panel.rs"
         ],
-        "verify": "Use a disposable browser and loopback model to check keyboard focus, IME composition, layered Escape, bookmarks, isolated conversations, verified streams, native Ollama, concurrent provider edits and downloads."
+        "verify": "Use a disposable browser and loopback model to check keyboard focus, notices on narrow screens, IME composition, layered Escape, bookmarks, isolated conversations, verified streams, native Ollama, concurrent provider edits and downloads."
       },
       "sample_heatmap": {
         "files": [

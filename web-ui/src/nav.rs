@@ -418,8 +418,7 @@ pub fn mount() -> Ui {
         })?;
     }
     listen(&document(), "click", |event| {
-        if let Some(node) = target(&event, ".toast") {
-            node.remove();
+        if notice_action(&event) {
             return;
         }
         if let Some(node) = target(&event, "[data-tab],[data-go],[data-settings]") {

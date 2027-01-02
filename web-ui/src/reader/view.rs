@@ -69,7 +69,7 @@ pub(super) fn reset() {
         disable(id, true);
     }
     el("reader-scroll").set_scroll_top(0);
-    for toast in query("#paper-reader .reader-toasts") {
+    for toast in query("#paper-reader .toast") {
         toast.remove();
     }
 }

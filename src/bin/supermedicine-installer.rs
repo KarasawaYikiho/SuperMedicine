@@ -167,6 +167,14 @@ fn interactive() -> Result<()> {
     Ok(())
 }
 
+fn report_failure(error: &Error) -> ExitCode {
+    let _ = writeln!(
+        std::io::stderr().lock(),
+        "[ERROR]INSTALLER_ACTION_FAILED: {error}"
+    );
+    ExitCode::FAILURE
+}
+
 fn main() -> ExitCode {
     let args = std::env::args_os().collect::<Vec<_>>();
     #[cfg(all(windows, feature = "desktop"))]
@@ -174,12 +182,13 @@ fn main() -> ExitCode {
         return match interactive() {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
+                let status = report_failure(&error);
                 rfd::MessageDialog::new()
                     .set_level(rfd::MessageLevel::Error)
                     .set_title(TITLE)
                     .set_description(error.to_string())
                     .show();
-                ExitCode::FAILURE
+                status
             }
         };
     }
@@ -199,13 +208,7 @@ fn main() -> ExitCode {
             let _ = writeln!(std::io::stdout().lock(), "{report}");
             ExitCode::SUCCESS
         }
-        Err(error) => {
-            let _ = writeln!(
-                std::io::stderr().lock(),
-                "[ERROR]INSTALLER_ACTION_FAILED: {error}"
-            );
-            ExitCode::FAILURE
-        }
+        Err(error) => report_failure(&error),
     }
 }
 

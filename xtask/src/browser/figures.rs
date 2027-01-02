@@ -138,20 +138,46 @@ fn late_inspection(page: &mut Page) -> Result<()> {
 }
 
 fn precision(page: &mut Page, downloads: &Path) -> Result<()> {
-    let measurement = "90.33333333333333";
-    page.fill("stats:#values", measurement)?;
+    page.fill("stats:#method", "stats.ttest")?;
+    page.fill(
+        "stats:#values",
+        "0,1\n9.313225746154785e-10,1.0000000009313226",
+    )?;
+    page.click("stats:#sample button.primary")?;
+    page.text("stats:#output", "0.9999999990686774")?;
+
+    page.fill("stats:#method", "stats.descriptive")?;
+    let values = [
+        "90.33333333333333",
+        "1000000000000000128.0",
+        "18446744073709551616.0",
+    ];
+    page.fill("stats:#values", &values.join(","))?;
     page.click("stats:#sample button.primary")?;
     page.text("stats:#result-status", "计算完成")?;
-    for format in ["json", "csv"] {
-        page.fill("stats:#export-format", format)?;
-        page.click("stats:#download")?;
-        let name = format!("stats.descriptive.{format}");
-        let report = String::from_utf8(download(downloads, &name)?)?;
-        // Check the wire spelling directly. Decoding through a second JSON
-        // parser can hide the same round-trip error in the assertions.
-        if report.matches(measurement).count() != 4 {
-            return Err(format!("{name}: mean, median, minimum or maximum changed").into());
-        }
+    page.fill("stats:#export-format", "csv")?;
+    page.click("stats:#download")?;
+    let csv = "stats.descriptive.csv";
+    let saved = String::from_utf8(download(downloads, csv)?)?;
+    if !values.iter().all(|v| saved.contains(&format!("\"{v}\""))) {
+        return Err("Statistics CSV changed the minimum, median or maximum".into());
+    }
+
+    // Reuse the downloaded maximum as a single observation. Check the
+    // spelling directly, as parsing it again can mask a round-trip error.
+    page.fill("stats:#values", "")?;
+    page.upload("stats:#source", &downloads.join(csv))?;
+    page.text("stats:#source-name", csv)?;
+    page.click("stats:#header")?;
+    page.text("stats:#mapping select option[value='6']", "最大值")?;
+    page.fill("stats:#mapping select", "6")?;
+    page.click("stats:#sample button.primary")?;
+    page.text("stats:#result-status", "计算完成")?;
+    page.fill("stats:#export-format", "json")?;
+    page.click("stats:#download")?;
+    let report = String::from_utf8(download(downloads, "stats.descriptive.json")?)?;
+    if report.matches(values[2]).count() != 4 {
+        return Err("CSV reimport changed the JSON mean, median, minimum or maximum".into());
     }
     Ok(())
 }
@@ -161,8 +187,8 @@ fn plot(page: &mut Page, dir: &Path, downloads: &Path) -> Result<()> {
     // The last two x values are adjacent binary64 numbers. They must remain
     // distinct for the saved line specification to pass the real redraw.
     let raw = concat!(
-        "\u{feff}x,\"Group, A\",excluded\r\n0,2,skip-row-a\r\n",
-        "90.33333333333331,6,skip-row-b\r\n90.33333333333333,9,skip-row-c\r\n"
+        "\u{feff}x,\"Group, A\",excluded,Large\r\n0,2,skip-row-a,1000000000000000128.0\r\n",
+        "90.33333333333331,6,skip-row-b,NA\r\n90.33333333333333,9,skip-row-c,18446744073709551616.0\r\n"
     );
     fs::write(&csv, raw)?;
     page.fill("stats:#values", "")?;
@@ -189,7 +215,7 @@ fn plot(page: &mut Page, dir: &Path, downloads: &Path) -> Result<()> {
     page.upload("stats:#source", &csv)?;
     page.text("stats:#source-name", "trial.csv")?;
     page.click("stats:#header")?;
-    page.text("stats:#dimensions", "3 行 · 3 列")?;
+    page.text("stats:#dimensions", "3 行 · 4 列")?;
     page.text("stats:#sample-preview", "Group, A")?;
     page.fill("stats:#mapping select", "0")?;
     page.until(
@@ -203,6 +229,7 @@ fn plot(page: &mut Page, dir: &Path, downloads: &Path) -> Result<()> {
     page.until("stats:#save-spec", "e?.hidden")?;
     page.click("stats:#mapping input[value='2']")?;
     page.click("stats:#mapping input[value='1']")?;
+    page.click("stats:#mapping input[value='3']")?;
     for (selector, value) in [
         ("stats:#title", "Trial"),
         ("stats:#x-label", "Day"),
@@ -218,6 +245,7 @@ fn plot(page: &mut Page, dir: &Path, downloads: &Path) -> Result<()> {
     page.until("stats:#mapping input[value='1']", "e.checked")?;
     page.until("stats:#mapping input[value='2']", "!e.checked")?;
     late_figure(page)?;
+    page.text("stats:#output", "存在缺失观测")?;
     page.until(
         "stats:#output img.preview",
         "e?.complete && e.naturalWidth>0 && e.alt==='Trial <A> & B'",
@@ -237,7 +265,13 @@ fn plot(page: &mut Page, dir: &Path, downloads: &Path) -> Result<()> {
         || spec["x"][0] != 0.0
         || !saved.contains("90.33333333333331")
         || !saved.contains("90.33333333333333")
-        || spec["series"] != json!([{"name":"Group, A","values":[2.0,6.0,9.0]}])
+        || spec["series"].as_array().map(Vec::len) != Some(2)
+        || spec["series"][0] != json!({"name":"Group, A","values":[2.0,6.0,9.0]})
+        || spec["series"][1]["name"] != "Large"
+        || !saved
+            .split_whitespace()
+            .collect::<String>()
+            .contains(r#""values":[1000000000000000128.0,null,18446744073709551616.0]"#)
         || spec.to_string().contains("skip-row")
         || fs::read(&csv)? != raw.as_bytes()
     {
@@ -453,7 +487,7 @@ pub(super) fn check(page: &mut Page, app: &Path, dir: &Path, downloads: &Path) -
     page.value("stats:#values", "")?;
     close(page)?;
     println!(
-        "[INFO]BROWSER_SCENARIO_PASSED: chart import, reversible specification, relabel, SVG and PNG checks, CLI and UI bounds"
+        "[INFO]BROWSER_SCENARIO_PASSED: Welch display, exact CSV and JSON reimport, chart gaps, relabel, SVG and PNG checks, CLI and UI bounds"
     );
     Ok(())
 }

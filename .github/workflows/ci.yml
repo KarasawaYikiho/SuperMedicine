@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [master, main, codex/continuous-0.6]
+    branches: [master, main]
   pull_request:
     branches: [master, main]
   workflow_dispatch:
@@ -16,7 +16,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref == 'refs/heads/codex/continuous-0.6' && github.sha || github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 env:

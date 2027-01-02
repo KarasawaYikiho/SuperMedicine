@@ -1,0 +1,3 @@
+# Cargo resolves this against the checkout before comparing build fingerprints.
+[env]
+SM_BUILD_CHECKOUT = { value = ".", relative = true }

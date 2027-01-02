@@ -123,6 +123,7 @@ fn render() {
 
 pub fn clear() {
     REQUEST.set(REQUEST.get() + 1);
+    attr(&el("paper-tbody"), "aria-busy", "false");
     PAGE.set(0);
     PAPERS.with_borrow_mut(Vec::clear);
     search::clear();
@@ -137,15 +138,21 @@ pub async fn load() -> Ui {
     };
     let token = REQUEST.get() + 1;
     REQUEST.set(token);
+    attr(&el("paper-tbody"), "aria-busy", "true");
     let result = project.request("GET", "papers", None).await;
     if token != REQUEST.get() || !project.is_current() {
         return Ok(());
     }
+    attr(&el("paper-tbody"), "aria-busy", "false");
     let Value::Array(papers) = result? else {
         return Err("文献列表格式有误。".into());
     };
-    PAPERS.set(papers);
-    render();
+    // A routine refresh can arrive between pointer down and pointer up.
+    // Keep existing controls and keyboard focus when the list is unchanged.
+    if PAPERS.with_borrow(|current| *current != papers) {
+        PAPERS.set(papers);
+        render();
+    }
     collections::reload().await
 }
 async fn refresh_after_change() -> Ui {
@@ -434,8 +441,11 @@ async fn upload() -> Ui {
         set("paper-title", "");
         panel("paper-form", false);
     }
-    PAGE.set(0);
-    set("paper-filter", "");
+    // Reimporting the same paper may leave the server's list unchanged.
+    if PAGE.replace(0) != 0 || !value("paper-filter").is_empty() {
+        set("paper-filter", "");
+        render();
+    }
     refresh_after_change().await
 }
 

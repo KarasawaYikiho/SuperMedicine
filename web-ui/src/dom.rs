@@ -256,49 +256,9 @@ pub fn warn(message: &str) {
         toast(message, true);
     }
 }
-fn toast(message: &str, error: bool) {
-    let doc = document();
-    let Some(container) = doc.get_element_by_id("toast-container") else {
-        if let Some(status) = doc.get_element_by_id("result-status") {
-            status.set_text_content(Some(message));
-        }
-        return;
-    };
-    // The reader lives in the modal top layer. A later, closed sibling
-    // dialog must not route its notifications behind that layer.
-    let parent = if let Some(dialog) = doc.query_selector("#paper-reader[open]").ok().flatten() {
-        dialog
-            .query_selector(".reader-toasts")
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| {
-                let notices = child(&dialog, "div", "reader-toasts", "");
-                attr(&notices, "role", "status");
-                notices.into()
-            })
-    } else {
-        container
-    };
-    while parent.child_element_count() >= 4 {
-        let Some(first) = parent.first_element_child() else {
-            break;
-        };
-        first.remove();
-    }
-    let entry = child(
-        &parent,
-        "button",
-        if error { "toast error" } else { "toast" },
-        message,
-    );
-    attr(&entry, "type", "button");
-    attr(&entry, "title", "点击关闭");
-    if error {
-        attr(&entry, "role", "alert");
-    }
-    parent.set_scroll_top(parent.scroll_height());
-    delay(if error { 7500 } else { 3800 }, move || entry.remove());
-}
+mod notices;
+pub use notices::activate as notice_action;
+use notices::show as toast;
 
 pub fn download(name: &str, mime: &str, bytes: &[u8]) -> Ui {
     let parts = Array::new();

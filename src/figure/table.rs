@@ -30,6 +30,12 @@ fn detect(text: &str) -> &'static str {
 }
 
 impl Table {
+    /// Only chart measurements support gaps. Keep axes and statistical
+    /// samples on their own required-value validation paths.
+    pub(super) fn chart_gap(text: &str) -> bool {
+        text.is_empty() || text.eq_ignore_ascii_case("NA") || text.eq_ignore_ascii_case("null")
+    }
+
     pub fn read(source: &str, delimiter: &str, header: bool) -> Result<Self, String> {
         if source.len() > LIMIT {
             return Err("数据超过 1.5 MB，请分批处理。".into());
