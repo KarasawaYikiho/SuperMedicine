@@ -256,6 +256,13 @@ fn edit_branches(page: &mut Page, second: &str) -> Result<()> {
     page.fill("#chat-input", "")?;
     page.until("#chat-editing", "e?.getClientRects().length")?;
     page.text("#chat-edit-label", "第 1 轮")?;
+    page.text("#chat-context .context-count", "约 0 / 1024")?;
+    page.text("#chat-context .context-turns", "暂无历史问答")?;
+    page.until("#chat-context [data-chat=compact]", "e.disabled")?;
+    page.fill("#chat-input", "/compact")?;
+    page.key("Enter", 0)?;
+    page.text("#chat-hint", "请先退出编辑")?;
+    page.text("#chat-edit-label", "第 1 轮")?;
     page.until("#send-btn", "e?.disabled")?;
 
     // A rejected request must leave both the draft and its original parent intact.
@@ -276,6 +283,8 @@ fn edit_branches(page: &mut Page, second: &str) -> Result<()> {
     // Choosing a branch while editing overrides the edit parent, not the draft.
     page.click("#messages [data-turn='1'] .chat-extra > summary")?;
     page.click("#messages [data-turn='1'] [data-chat=edit]")?;
+    page.text("#chat-context .context-turns", "1 轮 · 保留 0")?;
+    page.text("#chat-context .context-preview p", SUMMARY)?;
     page.fill("#chat-input", "quartzprobe fork")?;
     page.click("#messages [data-turn='1'] [data-chat=branch]")?;
     page.text("#chat-edit-label", "从第 2 轮继续")?;
@@ -300,6 +309,14 @@ fn reader_chat(page: &mut Page) -> Result<()> {
     page.click(".reader-link")?;
     page.text("#reader-text", "quartzprobe")?;
     page.value("#reader-question", "")?;
+    page.fill("#reader-question", "这份草稿不应被覆盖")?;
+    page.click("#reader-start button")?;
+    page.click(".app-dialog .btn-secondary")?;
+    page.value("#reader-question", "这份草稿不应被覆盖")?;
+    page.click("#reader-start button")?;
+    page.click(".app-dialog .btn-danger")?;
+    page.value("#reader-question", "概括研究问题和主要发现")?;
+    page.fill("#reader-question", "")?;
     page.select_text("#reader-text")?;
     page.click("#reader-quote")?;
     page.text("#reader-scope", "选文")?;
@@ -521,7 +538,13 @@ fn recreate(page: &mut Page) -> Result<()> {
 pub(super) fn check(page: &mut Page, dir: &Path, downloads: &Path, model: &Model) -> Result<()> {
     page.text("#status-text", "已连接")?;
     page.text("#project-count", "0")?;
+    page.click("[data-tab=chat]")?;
+    page.until(
+        "#chat-input",
+        "e.disabled && e.placeholder.includes('选择工作区')",
+    )?;
     create(page, "demo", "样本工作区")?;
+    page.until("#chat-input", "!e.disabled && !e.value")?;
     theme_and_records(page, downloads)?;
     println!(
         "[INFO]BROWSER_SCENARIO_PASSED: workspace, record revisions, export, theme persistence"

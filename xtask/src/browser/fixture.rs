@@ -16,11 +16,13 @@ use std::{
 pub(super) const SUMMARY: &str = "这份样本报告发布于五月。";
 const ENDPOINT: &str = "/proxy/v1/chat/completions";
 const OLLAMA: &str = "/proxy/api/chat";
+const TAGS: &str = "/proxy/api/tags";
 
 #[derive(Default)]
 struct Calls {
     // (summary request, includes previous summary)
     log: Vec<(bool, bool)>,
+    inventories: usize,
     error: Option<String>,
 }
 
@@ -67,6 +69,20 @@ impl Model {
     pub(super) fn ollama(&self) -> String {
         format!("http://{LOCAL}:{}{OLLAMA}", self.port)
     }
+    pub(super) fn inventories(&self, expected: usize) -> Result<()> {
+        let observed = self
+            .state
+            .lock()
+            .map_err(|_| "model worker failed")?
+            .inventories;
+        if observed != expected {
+            return Err(format!(
+                "Expected {expected} explicit inventory reads, observed {observed}"
+            )
+            .into());
+        }
+        Ok(())
+    }
     pub(super) fn verify(&self) -> Result<()> {
         let state = self.state.lock().map_err(|_| "model worker failed")?;
         if let Some(e) = &state.error {
@@ -99,7 +115,12 @@ impl Drop for Model {
     }
 }
 
-fn read_request(stream: &mut TcpStream) -> Result<(bool, Value)> {
+enum Request {
+    Inventory,
+    Chat { native: bool, body: Value },
+}
+
+fn read_request(stream: &mut TcpStream) -> Result<Request> {
     let mut buffer = Vec::new();
     let mut chunk = [0; 8192];
     let (start, len, native) = loop {
@@ -114,14 +135,26 @@ fn read_request(stream: &mut TcpStream) -> Result<(bool, Value)> {
         let mut headers = [httparse::EMPTY_HEADER; 64];
         let mut req = httparse::Request::new(&mut headers);
         if let httparse::Status::Complete(offset) = req.parse(&buffer)? {
-            if req.method != Some("POST")
-                || !matches!(req.path, Some(ENDPOINT | OLLAMA))
-                || req.headers.iter().any(|h| {
-                    h.name.eq_ignore_ascii_case("Authorization")
-                        || h.name.eq_ignore_ascii_case("x-api-key")
-                })
-            {
-                return Err("Unexpected model route, method or credential".into());
+            if req.headers.iter().any(|h| {
+                h.name.eq_ignore_ascii_case("Authorization")
+                    || h.name.eq_ignore_ascii_case("x-api-key")
+                    || h.name.eq_ignore_ascii_case("Cookie")
+            }) {
+                return Err("Unexpected credential sent to model fixture".into());
+            }
+            if req.method == Some("GET") && req.path == Some(TAGS) {
+                if buffer.len() != offset
+                    || req.headers.iter().any(|h| {
+                        h.name.eq_ignore_ascii_case("transfer-encoding")
+                            || (h.name.eq_ignore_ascii_case("content-length") && h.value != b"0")
+                    })
+                {
+                    return Err("Inventory request included a body".into());
+                }
+                return Ok(Request::Inventory);
+            }
+            if req.method != Some("POST") || !matches!(req.path, Some(ENDPOINT | OLLAMA)) {
+                return Err("Unexpected model route or method".into());
             }
             let header = req
                 .headers
@@ -141,7 +174,10 @@ fn read_request(stream: &mut TcpStream) -> Result<(bool, Value)> {
     if buffer.len() != start + len {
         return Err("Model request has the wrong length".into());
     }
-    Ok((native, serde_json::from_slice(&buffer[start..])?))
+    Ok(Request::Chat {
+        native,
+        body: serde_json::from_slice(&buffer[start..])?,
+    })
 }
 
 fn reply(mut stream: TcpStream, state: &Mutex<Calls>) -> Result<()> {
@@ -150,7 +186,19 @@ fn reply(mut stream: TcpStream, state: &Mutex<Calls>) -> Result<()> {
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
-    let (native, request) = read_request(&mut stream)?;
+    let Request::Chat {
+        native,
+        body: request,
+    } = read_request(&mut stream)?
+    else {
+        state.lock().map_err(|_| "model worker failed")?.inventories += 1;
+        let data = serde_json::to_vec(&json!({"models":[
+            {"name":"sample:local", "size":1610612736, "digest":"private-fixture"},
+            {"name":"sample:local"}, {"name":"alpha:small"},
+            {"name":"sample:cloud"},{"name":"bridge","remote_host":"private-fixture"}
+        ]}))?;
+        return respond(&mut stream, "application/json", &data);
+    };
     if native != (request["model"] == "sample:local") || (native && request["stream"] != false) {
         return Err("Model format did not match its configured endpoint".into());
     }
@@ -201,12 +249,16 @@ fn reply(mut stream: TcpStream, state: &Mutex<Calls>) -> Result<()> {
             )?,
         )
     };
+    respond(&mut stream, mime, &data)
+}
+
+fn respond(stream: &mut TcpStream, mime: &str, data: &[u8]) -> Result<()> {
     write!(
         stream,
         "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         data.len()
     )?;
-    stream.write_all(&data)?;
+    stream.write_all(data)?;
     Ok(())
 }
 

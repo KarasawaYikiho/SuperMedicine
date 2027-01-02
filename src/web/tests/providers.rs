@@ -4,6 +4,92 @@ fn edit(id: &str, model: &str) -> Value {
     json!({"provider":id,"model":model,"api_format":"openai","base_url":"http://127.0.0.1:11434/v1"})
 }
 
+#[tokio::test]
+async fn installed_models_are_scoped_to_one_saved_route_and_never_select_or_disclose_a_model() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let count = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::clone(&count);
+    let daemon = Router::new().route(
+        "/team/api/tags",
+        get(move |headers: HeaderMap| async move {
+            calls.fetch_add(1, Ordering::SeqCst);
+            assert!(headers.get("authorization").is_none());
+            assert!(headers.get("x-api-key").is_none());
+            Json(json!({"models":[
+                {"name":"sample:local","size":42,"digest":"synthetic-private-digest"},
+                {"name":"sample:cloud"},
+                {"name":"hosted","remote_host":"synthetic-private-server"}
+            ]}))
+        }),
+    );
+    let listener = listen(0).await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let mock = tokio::spawn(async move { axum::serve(listener, daemon).await.unwrap() });
+    let root = tempfile::tempdir().unwrap();
+    let server = router(App::isolated(root.path()).unwrap(), 8421);
+    let provider = json!({"provider":"local","model":"original","api_format":"ollama",
+        "base_url":format!("http://{address}/team/api/chat")});
+    let saved = request(&server, "POST", "/llm/providers", provider, 200).await;
+    let revision = saved["revision"].as_str().unwrap();
+    let other = request(
+        &server,
+        "POST",
+        "/llm/providers",
+        edit("other", "other-model"),
+        200,
+    )
+    .await;
+    let list = "/llm/providers/local/models";
+    for query in ["", "?expected_revision=", "?expected_revision=%20"] {
+        let invalid = request(&server, "GET", &format!("{list}{query}"), Value::Null, 422).await;
+        assert_eq!(invalid["error"]["code"], "invalid_input");
+    }
+    for path in [
+        "/llm/ollama/models?base_url=synthetic-private-url",
+        "/llm/providers/local/models?expected_revision=old&url=synthetic-private-url",
+        "/llm/providers/local/models?expected_revision=old&expected_revision=fake",
+    ] {
+        request(&server, "GET", path, Value::Null, 400).await;
+    }
+    request(
+        &server,
+        "GET",
+        &format!("{list}?expected_revision=old"),
+        Value::Null,
+        409,
+    )
+    .await;
+    let incompatible = format!(
+        "/llm/providers/other/models?expected_revision={}",
+        other["revision"].as_str().unwrap()
+    );
+    let invalid = request(&server, "GET", &incompatible, Value::Null, 422).await;
+    assert_eq!(invalid["error"]["code"], "invalid_provider_options");
+    assert_eq!(count.load(Ordering::SeqCst), 0);
+    let results = request(
+        &server,
+        "GET",
+        &format!("{list}?expected_revision={revision}"),
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(
+        results,
+        json!({"revision":revision,"models":[{"name":"sample:local","size":42}]})
+    );
+    let current = request(&server, "GET", "/llm/current", Value::Null, 200).await;
+    assert_eq!(current["provider"], "other");
+    let local = request(&server, "GET", "/llm/providers/local", Value::Null, 200).await;
+    assert_eq!(local["model"], "original");
+    assert_eq!(local["revision"], revision);
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    mock.abort();
+}
+
 async fn request(server: &Router, verb: &str, path: &str, body: Value, expected: u16) -> Value {
     let (code, data) = send(server, verb, path, body, None).await;
     assert_eq!(code, expected, "{verb} {path}");

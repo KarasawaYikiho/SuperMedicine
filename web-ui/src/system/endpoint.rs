@@ -2,7 +2,7 @@
 //! The service rechecks the exact request URL before binding any credential.
 #[path = "../../../shared/endpoint.rs"]
 mod common;
-pub(super) use common::{Endpoint, format_label, ollama_cloud, sensitive};
+pub(super) use common::{Endpoint, format_label, ollama, ollama_cloud, sensitive};
 
 pub(super) fn parse(raw: &str, format: &str) -> Result<Endpoint, &'static str> {
     let parsed = common::parse(raw, format)?;

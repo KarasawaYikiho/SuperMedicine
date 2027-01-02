@@ -7,6 +7,7 @@ mod guard;
 mod harness;
 mod model;
 mod monitor;
+mod ollama;
 pub(crate) mod progress;
 mod settings;
 
@@ -22,6 +23,8 @@ use thiserror::Error;
 use guard::{Excerpt, review};
 use harness::Run;
 pub use harness::RunInfo;
+pub use ollama::{OllamaModel, OllamaModels};
+pub(crate) use settings::ollama::DEFAULT_ORIGIN as OLLAMA_DEFAULT;
 use settings::{External, Profile};
 pub use settings::{ModelStatus, ProviderEdit, ProviderInfo};
 pub(crate) use settings::{format_label, ollama_cloud, protocol, validated_base};
@@ -74,6 +77,8 @@ pub enum ResearchError {
     Timeout,
     #[error("模型未返回完整文本，本次结果已丢弃。")]
     Incomplete,
+    #[error("Ollama 返回的本机模型列表无效或过大，请检查服务后重试。")]
+    InvalidModelList,
     #[error("模型未通过原文摘录或引用核对，本次结果已丢弃。")]
     Citation,
     #[error("复核认为证据不足，已停止撰写。请补充文献或调整问题。")]
@@ -107,6 +112,7 @@ impl ResearchError {
             Self::Transport => "request_error",
             Self::Timeout => "timeout",
             Self::Incomplete => "incomplete_response",
+            Self::InvalidModelList => "invalid_model_list",
             Self::Citation => "invalid_citation",
             Self::Rejected => "review_rejected",
             Self::Storage => "harness_unavailable",

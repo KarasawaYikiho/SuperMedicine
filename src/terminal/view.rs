@@ -267,26 +267,34 @@ pub(super) fn render(frame: &mut Frame, state: &mut Screen) {
     let inner = block.inner(doc);
     state.body_area = inner;
     frame.render_widget(block, doc);
-    let mut text = clean(state.visible_body());
-    if let Some(steps) = state.active_steps() {
-        text.insert_str(0, &format!("{steps}\n\n"));
+    if state.draw_models(frame, inner) {
+        state.max_scroll = 0;
+        state.scroll = 0;
+    } else {
+        let mut text = clean(state.visible_body());
+        if let Some(steps) = state.active_steps() {
+            text.insert_str(0, &format!("{steps}\n\n"));
+        }
+        let body = Paragraph::new(text)
+            .wrap(Wrap { trim: false })
+            .fg(colors.ink);
+        state.max_scroll = body
+            .line_count(inner.width)
+            .saturating_sub(inner.height as usize)
+            .min(u16::MAX as usize) as u16;
+        state.scroll = state.scroll.min(state.max_scroll);
+        frame.render_widget(body.scroll((state.scroll, 0)), inner);
     }
-    let body = Paragraph::new(text)
-        .wrap(Wrap { trim: false })
-        .fg(colors.ink);
-    state.max_scroll = body
-        .line_count(inner.width)
-        .saturating_sub(inner.height as usize)
-        .min(u16::MAX as usize) as u16;
-    state.scroll = state.scroll.min(state.max_scroll);
-    frame.render_widget(body.scroll((state.scroll, 0)), inner);
 
     state.editor_y = entry.y + 1;
     state.editor_height = entry.height.saturating_sub(2);
     if show_editor {
-        let active = state.focus != Focus::Nav && state.task.is_none();
+        let browsing = state.picking_model() && state.focus == Focus::Editor;
+        let active = !browsing && state.focus != Focus::Nav && state.task.is_none();
         let hint = match state.focus {
             Focus::Palette => "搜索页面",
+            Focus::Consent if state.picking_model() => "输入 YES 保存并选用",
+            _ if browsing => "原输入 · Esc 返回编辑",
             _ if let Some(form) = &state.provider => form.hint(),
             Focus::Consent if state.page == 1 => "确认永久删除 · 手动输入完整 ID",
             Focus::Consent if state.page == super::SETTINGS => "确认调整日志上限",
@@ -344,6 +352,10 @@ pub(super) fn render(frame: &mut Frame, state: &mut Screen) {
     let message = if state.notice.is_empty() {
         if state.revealing() {
             " 引用已校验，仍需人工复核   空格显示全文"
+        } else if state.picking_model() && state.focus == Focus::Editor {
+            " ↑↓ 选择  Enter 核对  Esc 返回"
+        } else if state.picking_model() {
+            " Enter 确认  Esc 返回原输入"
         } else if state.provider.is_some() {
             " Enter 确认   Esc 取消本次修改"
         } else if chat && state.focus == Focus::Editor {

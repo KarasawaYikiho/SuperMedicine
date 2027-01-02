@@ -321,6 +321,13 @@ impl Page {
         if payload["conversation"].get("cursor") != Some(&json!(parent)) {
             return Err(format!("Chat stream {expected_count} followed the wrong branch").into());
         }
+        if payload.get("page").is_some()
+            && payload["conversation"]["imported_at"]
+                .as_str()
+                .is_none_or(str::is_empty)
+        {
+            return Err("Reader request did not identify the open paper import".into());
+        }
         let data = self.call(
             "Network.getResponseBody",
             json!({"requestId":self.finished.last()}),

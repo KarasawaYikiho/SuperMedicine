@@ -294,6 +294,7 @@ fn replay(surface: Surface, index: usize, edit: bool) {
         session.borrow_mut().editing = Some(index);
         set(surface.editor(), &q.text);
         surface.update_draft();
+        panel::update(surface);
         surface.feedback("", false);
         surface.focus();
     } else {
@@ -307,9 +308,23 @@ fn action(surface: Surface, trigger: Element, index: usize) -> Ui {
     let key = data(&trigger, "chat");
     if matches!(key.as_str(), "retry" | "edit") {
         let draft = value(surface.editor());
-        if key == "edit" && !draft.trim().is_empty() {
+        let replaces_quote =
+            key == "edit"
+                && surface == Paper
+                && reader::question_scope().is_some_and(|(_, page, quote)| {
+                    quote.is_some()
+                        && session.borrow().history.log.get(index).is_some_and(|t| {
+                            t.question.page != Some(page) || t.question.quote != quote
+                        })
+                });
+        if key == "edit" && (!draft.trim().is_empty() || replaces_quote) {
             task(async move {
-                if crate::confirm("编辑问题", "替换当前输入框中的草稿？").await
+                let message = if replaces_quote {
+                    "将恢复原问题并替换当前选文和输入内容。继续吗？"
+                } else {
+                    "替换当前输入框中的草稿？"
+                };
+                if crate::confirm("编辑问题", message).await
                     && surface.owns(&session)
                     && value(surface.editor()) == draft
                 {

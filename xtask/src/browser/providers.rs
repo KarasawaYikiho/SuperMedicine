@@ -1,5 +1,6 @@
 //! The fixture owns both compatibility and native routes on an ephemeral port.
-//! A preset only fills the form. The app must wait for a user question to call it.
+//! A preset only fills the form. Listing models and asking questions are
+//! separate user actions.
 use super::{cdp::Page, fixture::Model};
 use crate::Result;
 use std::path::Path;
@@ -39,6 +40,40 @@ pub(super) fn conflict(page: &mut Page, app: &Path, dir: &Path, model: &Model) -
         return Err("A stale browser edit overwrote the CLI update".into());
     }
     page.click("#btn-cancel-llm")?;
+    let available = super::cli(app, dir, "llm", &["models", "concurrent"])?;
+    if available["models"]
+        != serde_json::json!([
+            {"name":"alpha:small"}, {"name":"sample:local","size":1610612736}
+        ])
+    {
+        return Err("CLI inventory contained missing or private model details".into());
+    }
+    let revision = available["revision"]
+        .as_str()
+        .ok_or("Missing provider revision")?;
+    let select = [
+        "models",
+        "concurrent",
+        "--select",
+        "alpha:small",
+        "--revision",
+        revision,
+        "--confirm",
+        "concurrent",
+    ];
+    let changed = super::cli(app, dir, "llm", &select)?;
+    if changed["model"] != "alpha:small"
+        || changed["revision"] == revision
+        || changed["selected"] != true
+    {
+        return Err("Confirmed CLI model choice was not applied".into());
+    }
+    if super::cli(app, dir, "llm", &select).is_ok() {
+        return Err("An outdated CLI selection reused its old provider revision".into());
+    }
+    model.inventories(3)?;
+    page.click("#btn-refresh-llm")?;
+    page.text("#llm-current-info", "concurrent · alpha:small")?;
     page.click("[data-provider=demo][data-action=switch-llm]")?;
     page.text("#llm-current-info", "demo · local")?;
     page.click("[data-provider=concurrent][data-action=delete-llm]")?;
@@ -60,19 +95,21 @@ pub(super) fn check(page: &mut Page, model: &Model) -> Result<()> {
     page.fill("#llm-api-key", "temporary-input")?;
     page.click("#llm-local-presets [data-format=ollama]")?;
     page.value("#llm-api-format", "ollama")?;
+    page.until("#llm-installed", "!e.hidden")?;
     page.value("#llm-base-url", "http://127.0.0.1:11434")?;
     page.value("#llm-api-key", "")?;
     page.until("#llm-api-key", "e.disabled && !e.getClientRects().length")?;
     page.text("#llm-endpoint-help", "11434/api/chat")?;
     page.fill("#llm-base-url", "https://example.invalid/api")?;
     page.text("#llm-endpoint-help", "本机回环")?;
+    page.until("#llm-installed", "e.hidden")?;
     page.click("#llm-local-presets [data-endpoint='http://127.0.0.1:11434/v1']")?;
     page.value("#llm-api-format", "openai")?;
     page.text("#llm-endpoint-help", "11434/v1/chat/completions")?;
-    page.fill("#llm-model", "sample:local")?;
+    page.fill("#llm-model", "sample:initial")?;
     page.fill("#llm-api-key", "synthetic-credential")?;
     page.click("#btn-save-llm")?;
-    page.text("#llm-current-info", "local-service · sample:local")?;
+    page.text("#llm-current-info", "local-service · sample:initial")?;
     page.click("[data-provider=local-service][data-action=edit-llm]")?;
     page.until("#llm-clear-key", "e.getClientRects().length && !e.checked")?;
     page.value("#llm-api-key", "")?;
@@ -92,6 +129,31 @@ pub(super) fn check(page: &mut Page, model: &Model) -> Result<()> {
     page.click("#btn-save-llm")?;
     page.click(".app-dialog .btn-danger")?;
     page.until("#llm-form", "!e.getClientRects().length")?;
+    page.click("[data-provider=local-service][data-action=edit-llm]")?;
+    page.value("#llm-model", "sample:initial")?;
+    page.until("#llm-installed", "!e.hidden")?;
+    model.inventories(0)?;
+    page.click("#btn-llm-installed")?;
+    page.count("#llm-installed-list option", 3)?;
+    page.text("#llm-installed-list", "sample:local · 1.5 GiB")?;
+    page.until(
+        "#llm-installed-list",
+        "!e.hidden && !/cloud|private-fixture|bridge/.test(e.textContent)",
+    )?;
+    page.value("#llm-model", "sample:initial")?;
+    page.fill("#llm-installed-list", "sample:local")?;
+    page.value("#llm-model", "sample:local")?;
+    page.text("#llm-current-info", "local-service · sample:initial")?;
+    page.fill("#llm-base-url", "http://127.0.0.1:11434/other")?;
+    page.until("#llm-installed", "e.hidden")?;
+    page.count("#llm-installed-list option", 0)?;
+    page.fill("#llm-base-url", &model.ollama())?;
+    page.click("#btn-save-llm")?;
+    page.text("#llm-current-info", "local-service · sample:local")?;
+    model.inventories(1)?;
+    println!(
+        "[INFO]BROWSER_SCENARIO_PASSED: explicit Ollama inventory, saved proxy prefix and draft-only model choice"
+    );
     page.click("[data-provider=local-service][data-action=show-llm]")?;
     page.text(".app-dialog", "Ollama")?;
     page.text(".app-dialog", "未配置")?;

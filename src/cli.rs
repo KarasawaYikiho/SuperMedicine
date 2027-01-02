@@ -3,6 +3,7 @@ mod external;
 mod figure;
 mod harness;
 mod logs;
+mod ollama;
 mod output;
 mod studies;
 mod tools;
@@ -444,6 +445,9 @@ enum Switch {
 }
 #[derive(Subcommand)]
 enum Models {
+    /// 列出本机 Ollama 已安装模型。省略提供商时只读默认服务
+    #[command(name = "models")]
+    Installed(ollama::Options),
     Show {
         provider: String,
     },
@@ -766,7 +770,7 @@ pub fn run() -> Result<()> {
             }
             print_data(json!({"enabled":library.multi_agent()?}))
         }
-        Command::Llm(cmd) => models(&app, cmd),
+        Command::Llm(cmd) => models(&app, cmd, &rt),
         Command::Permission(cmd) => print_data(match cmd {
             Permissions::Roots => app.permission_status()?["authorized_external_roots"].take(),
             Permissions::Status => app.permission_status()?,
@@ -932,9 +936,10 @@ fn log_limit(library: &Library, bytes: Option<i64>) -> Result<()> {
     }
     print_data(library.log_limit()?)
 }
-fn models(app: &App, cmd: Models) -> Result<()> {
+fn models(app: &App, cmd: Models, rt: &tokio::runtime::Runtime) -> Result<()> {
     let models = &app.research;
     match cmd {
+        Models::Installed(options) => rt.block_on(ollama::run(models, options)),
         Models::Show { provider } => print_data(
             models
                 .providers()?

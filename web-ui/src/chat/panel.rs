@@ -112,7 +112,8 @@ pub(super) fn update(view: Surface) {
     let history = session.as_ref().map(|s| &s.history);
     let busy = session.as_ref().is_some_and(|s| s.active.is_some());
     let current = history.and_then(|h| h.current());
-    let info = current.map(|turn| &turn.after);
+    let editing = session.as_ref().and_then(|s| s.editing);
+    let info = history.and_then(|h| h.context_for(editing));
     let used = info.map_or(0, |i| i.used);
     let budget = history.map_or(4096, |h| h.budget);
     let pct = used.saturating_mul(100) / budget;
@@ -162,7 +163,11 @@ pub(super) fn update(view: Surface) {
         },
     );
     put(view, ".context-turns", &turns);
-    let usage = current.map(|turn| turn.usage()).unwrap_or_default();
+    let usage = if editing.is_some() {
+        "用量按原问题之前的上下文计算。退出编辑后可手动压缩。".to_owned()
+    } else {
+        current.map(|turn| turn.usage()).unwrap_or_default()
+    };
     put(view, ".context-usage", &usage);
     if let Some(preview) = part(view, ".context-preview") {
         preview.set_hidden(info.is_none_or(|i| i.summary.is_empty()));
@@ -183,7 +188,10 @@ pub(super) fn update(view: Surface) {
         checkbox.set_disabled(busy || session.is_none());
     }
     for (name, disabled) in [
-        ("compact", busy || history.is_none_or(|h| !h.can_compact())),
+        (
+            "compact",
+            busy || editing.is_some() || history.is_none_or(|h| !h.can_compact()),
+        ),
         ("export", current.is_none()),
         ("clear", busy || current.is_none()),
     ] {

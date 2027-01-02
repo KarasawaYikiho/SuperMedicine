@@ -95,7 +95,7 @@ fn name(raw: &str) -> Result<String> {
 
 #[path = "../../shared/endpoint.rs"]
 mod endpoint;
-pub(crate) use endpoint::{format_label, ollama_cloud, protocol};
+pub(crate) use endpoint::{format_label, ollama, ollama_cloud, protocol};
 
 pub(crate) fn validated_base(raw: &str, format: &str) -> Result<String> {
     Ok(destination(raw, format)?.base)
@@ -539,6 +539,43 @@ impl Research {
 
     pub fn save_provider(&self, edit: ProviderEdit) -> Result<ProviderInfo> {
         self.write_provider(edit, |_| true)
+    }
+
+    /// Read only the named native route. SQL checks whether a credential is
+    /// present without returning any key or ciphertext to the caller.
+    pub fn ollama_provider(&self, provider: &str) -> Result<ProviderInfo> {
+        let id = name(provider)?;
+        if self.external.profiles.contains_key(&id) {
+            return Err(E::ReadOnly);
+        }
+        let mut db = connect(&self.db)?;
+        let tx = db.transaction()?;
+        let mut stmt =
+            tx.prepare("SELECT model,format,url,revision,key='' FROM providers WHERE name=?1")?;
+        let mut rows = stmt.query([&id])?;
+        let row = rows.next()?.ok_or(E::ModelChanged)?;
+        let text =
+            |index: usize| -> Result<&str> { row.get_ref(index)?.as_str().map_err(|_| E::Config) };
+        if !row.get::<_, bool>(4)? || protocol(text(1)?).map_err(|_| E::Config)?.0 != "ollama" {
+            return Err(E::Config);
+        }
+        let revision = text(3)?;
+        if !Uuid::parse_str(revision).is_ok_and(|v| !v.is_nil()) {
+            return Err(E::Config);
+        }
+        let edit = ProviderEdit {
+            provider: id.clone(),
+            model: text(0)?.into(),
+            api_format: "ollama".into(),
+            base_url: text(2)?.into(),
+            ..Default::default()
+        };
+        let mut profile = Profile::new(&edit, String::new(), revision.into())?;
+        if profile.remote || !profile.ready() {
+            return Err(E::Config);
+        }
+        External::bind_revision(&mut profile)?;
+        Ok(profile.info(self.selected(&tx)?.as_ref() == Some(&id), false))
     }
 
     /// The terminal form can stay open while another client edits a provider.

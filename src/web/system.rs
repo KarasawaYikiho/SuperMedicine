@@ -20,6 +20,8 @@ pub(super) fn routes() -> Router<App> {
             get(|State(app): State<App>| async move { payload(app.research.status()) }),
         )
         .route("/llm/providers", get(providers).post(save_provider))
+        .route("/llm/ollama/models", get(default_ollama_models))
+        .route("/llm/providers/{name}/models", get(ollama_models))
         .route(
             "/llm/providers/{name}",
             get(provider).delete(remove_provider),
@@ -92,6 +94,29 @@ fn checked_revision(value: Option<&str>) -> Result<Option<&str>, Error> {
         return Err(Error::Invalid("模型配置版本不能为空，请刷新后重试。"));
     }
     Ok(value)
+}
+
+// A first-time setup may read only the built-in loopback preset. A proxy
+// prefix is taken exclusively from an existing, revision-bound profile.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DefaultModelsQuery {}
+
+async fn default_ollama_models(
+    State(app): State<App>,
+    Query(_): Query<DefaultModelsQuery>,
+) -> Reply {
+    payload(json!({"models": app.research.default_ollama_models().await?}))
+}
+
+async fn ollama_models(
+    State(app): State<App>,
+    Path(name): Path<String>,
+    Query(query): Query<RevisionQuery>,
+) -> Reply {
+    let revision = checked_revision(query.expected_revision.as_deref())?
+        .ok_or(Error::Invalid("请刷新提供商列表后再读取模型。"))?;
+    payload(app.research.ollama_models(&name, revision).await?)
 }
 
 async fn save_provider(

@@ -2,9 +2,11 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeSet, VecDeque},
     fmt::Write,
 };
+#[path = "../../../shared/conversation_window.rs"]
+mod window;
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Context {
@@ -47,9 +49,14 @@ pub struct Question {
 }
 #[derive(Clone)]
 pub struct Start {
-    pub prior: Option<String>,
-    pub compacted: usize,
-    root: Option<String>,
+    // A later manual compaction may replace the parent's displayed cursor.
+    // Keep the exact input snapshot used by this turn for edits and retries.
+    prior: Option<Context>,
+}
+impl Start {
+    pub fn cursor(&self) -> Option<&str> {
+        self.prior.as_ref().map(|c| c.cursor.as_str())
+    }
 }
 pub struct Turn {
     pub question: Question,
@@ -61,7 +68,6 @@ pub struct Turn {
     pub regenerated: bool,
     pub checkpoints: Vec<Context>,
     pub searchable: String,
-    root: String,
 }
 impl Turn {
     pub fn answer(&self) -> &str {
@@ -96,6 +102,10 @@ pub struct History {
     pub active: Option<usize>,
     // Expiration belongs to a snapshot. A different branch can still be used.
     pub(super) expired: BTreeSet<String>,
+    // Every accepted answer or manual compaction is one new server snapshot.
+    // A thread serializes these requests and only ever revokes them together.
+    // Other threads and expiry can evict our snapshots sooner, never later.
+    pub(super) cursors: VecDeque<String>,
 }
 impl Default for History {
     fn default() -> Self {
@@ -105,6 +115,7 @@ impl Default for History {
             auto: true,
             active: None,
             expired: BTreeSet::new(),
+            cursors: VecDeque::new(),
         }
     }
 }
@@ -112,15 +123,18 @@ impl History {
     pub fn current(&self) -> Option<&Turn> {
         self.active.and_then(|index| self.log.get(index))
     }
+    pub fn context_for(&self, editing: Option<usize>) -> Option<&Context> {
+        match editing {
+            Some(i) => self.log.get(i)?.start.prior.as_ref(),
+            None => self.current().map(|t| &t.after),
+        }
+    }
     pub fn needs_restart(&self, editing: Option<usize>) -> bool {
         if self.expired.is_empty() {
             return false;
         }
-        let parent = match editing {
-            Some(i) => self.log.get(i).and_then(|t| t.start.prior.as_deref()),
-            None => self.current().map(|t| t.after.cursor.as_str()),
-        };
-        parent.is_some_and(|cursor| self.expired.contains(cursor))
+        self.context_for(editing)
+            .is_some_and(|context| self.expired.contains(&context.cursor))
     }
     pub fn can_compact(&self) -> bool {
         self.current().is_some_and(|turn| {
@@ -134,9 +148,7 @@ impl History {
         }
         let turn = self.current();
         Start {
-            prior: turn.map(|t| t.after.cursor.clone()),
-            compacted: turn.map_or(0, |t| t.after.compacted),
-            root: turn.map(|t| t.root.clone()),
+            prior: turn.map(|t| t.after.clone()),
         }
     }
     pub fn payload(&self, prior: Option<&str>) -> Value {
@@ -157,11 +169,11 @@ impl History {
         {
             return Err("回答不完整，请重试。");
         }
-        let root = start.root.clone().unwrap_or_else(|| info.cursor.clone());
-        if let Some(parent) = &start.prior {
+        window::publish(&mut self.cursors, info.cursor.clone());
+        if let Some(parent) = start.cursor() {
             self.expired.remove(parent);
         }
-        let checkpoints = if info.compacted > start.compacted {
+        let checkpoints = if info.compacted > start.prior.as_ref().map_or(0, |i| i.compacted) {
             vec![info.clone()]
         } else {
             Vec::new()
@@ -178,7 +190,6 @@ impl History {
             starred: false,
             regenerated,
             checkpoints,
-            root,
             searchable,
         });
         Ok(())
@@ -194,25 +205,16 @@ impl History {
         }
         self.budget = info.budget;
         self.expired.remove(&turn.after.cursor);
+        window::publish(&mut self.cursors, info.cursor.clone());
         turn.checkpoints.push(info.clone());
         turn.after = info;
         Ok(())
     }
-    pub fn groups(&self) -> Vec<Vec<String>> {
-        let mut roots: BTreeMap<&str, Vec<String>> = BTreeMap::new();
-        for turn in self.log.iter().rev() {
-            roots
-                .entry(&turn.root)
-                .or_default()
-                .push(turn.after.cursor.clone());
-        }
-        if let Some(turn) = self.current()
-            && let Some(list) = roots.get_mut(turn.root.as_str())
-        {
-            list.retain(|s| s != &turn.after.cursor);
-            list.insert(0, turn.after.cursor.clone());
-        }
-        roots.into_values().collect()
+    pub fn clear(&mut self) {
+        self.log.clear();
+        self.active = None;
+        self.expired.clear();
+        self.cursors.clear();
     }
     pub fn export(&self, title: &str) -> String {
         let mut md = format!("# {title}\n\n");
@@ -338,20 +340,77 @@ mod tests {
             )
             .unwrap();
         }
-        assert_eq!(h.log[3].start.prior.as_deref(), Some("0"));
-        assert_eq!(h.groups(), vec![vec!["3", "1", "0"], vec!["2"]]);
+        assert_eq!(h.log[3].start.cursor(), Some("0"));
+        assert_eq!(h.cursors, ["0", "1", "2", "3"]);
         h.active = Some(0);
-        assert_eq!(h.start(None).prior.as_deref(), Some("0"));
+        assert_eq!(h.start(None).cursor(), Some("0"));
         let mut compact = result("manual");
         compact["context"]["retained"] = json!(0);
         compact["context"]["compacted"] = json!(1);
         compact["context"]["method"] = json!("local");
         compact["context"]["summary"] = json!("已核对");
         h.compact(&compact).unwrap();
-        assert_eq!(h.groups()[0][0], "manual");
+        assert_eq!(h.cursors.back().unwrap(), "manual");
+        assert_eq!(h.context_for(None).unwrap().cursor, "manual");
+        assert!(h.context_for(Some(0)).is_none());
+        assert!(h.context_for(Some(2)).is_none());
+        for index in [1, 3] {
+            let original = h.context_for(Some(index)).unwrap();
+            assert_eq!(original.cursor, "0");
+            assert!(original.summary.is_empty());
+            assert_eq!(
+                h.start(Some(index)).cursor(),
+                Some(original.cursor.as_str())
+            );
+        }
         assert!(h.export("对话").contains("示例 · 第 3 页"));
         assert!(h.export("对话").contains("本地摘要"));
         assert!(!h.export("对话").contains("manual"));
+    }
+    #[test]
+    fn one_clear_includes_recent_roots_and_late_compactions_of_older_branches() {
+        let mut h = History::default();
+        for n in 0..window::CAPACITY + 4 {
+            let start = h.start((n > 0).then_some(0));
+            h.record(
+                Question::default(),
+                start,
+                result(&n.to_string()),
+                vec![],
+                n > 0,
+            )
+            .unwrap();
+        }
+        let anchor = window::CAPACITY / 2;
+        h.active = Some(anchor);
+        let mut manual = result("manual");
+        manual["context"]["retained"] = json!(0);
+        manual["context"]["compacted"] = json!(1);
+        manual["context"]["method"] = json!("local");
+        manual["context"]["summary"] = json!("历史摘要");
+        h.compact(&manual).unwrap();
+        h.record(
+            Question::default(),
+            h.start(None),
+            result("child"),
+            vec![],
+            false,
+        )
+        .unwrap();
+        assert_eq!(h.cursors.len(), window::CAPACITY);
+        assert_eq!(h.cursors.front().unwrap(), "6");
+        assert!(h.cursors.contains(&anchor.to_string()));
+        assert!(h.cursors.contains(&"manual".to_string()));
+        assert_eq!(h.cursors.back().unwrap(), "child");
+        assert_eq!(h.current().unwrap().start.cursor(), Some("manual"));
+        h.expired.insert("old".into());
+        h.auto = false;
+        h.budget = 2048;
+        h.clear();
+        assert!(h.cursors.is_empty() && h.expired.is_empty() && h.log.is_empty());
+        assert!(h.active.is_none());
+        assert!(!h.auto);
+        assert_eq!(h.budget, 2048);
     }
     #[test]
     fn malformed_usage_never_overwrites_a_valid_cursor() {
@@ -367,6 +426,7 @@ mod tests {
         let mut bad = result("malformed");
         bad["context"]["retained"] = json!(3);
         assert!(h.compact(&bad).is_err());
+        assert_eq!(h.cursors, ["valid"]);
         assert_eq!(h.current().unwrap().after.cursor, "valid");
         assert!(h.log[0].matches("原文", false));
         assert!(!h.log[0].matches("原文", true));

@@ -7,6 +7,9 @@ use std::{
     sync::LazyLock,
 };
 
+#[path = "ollama.rs"]
+pub(crate) mod ollama;
+
 pub(crate) const INVALID: &str = "请检查 BaseURL。请勿在地址中填写密钥、登录信息、查询参数或片段。";
 const OLLAMA: &str = "/api/chat";
 const ROUTES: [&str; 3] = ["/chat/completions", "/messages", "/responses"];

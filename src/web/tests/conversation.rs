@@ -938,6 +938,32 @@ async fn legacy_reader_rechecks_the_import_while_a_follow_up_is_in_flight() {
 }
 
 #[tokio::test]
+async fn reader_retries_without_a_parent_stay_bound_to_the_open_import() {
+    let mut client = Client::new(&["Before [1]", "After [1]"]).await;
+    let path = format!("/workspaces/a/papers/{}/ask", client.paper);
+    let library = &client.app.library;
+    let before = library.paper("a", &client.paper).unwrap().imported_at;
+    let mut retry = json!({"message":"Explain","page":1,"selection":"Verified passage",
+        "expected_revision":client.app.research.status().revision,
+        "conversation":{"cursor":null,"imported_at":before}});
+    client.post(&path, retry.clone(), 200).await;
+    library
+        .delete_paper("a", &client.paper, &client.paper)
+        .unwrap();
+    let id = import(&client.app, "a", b"quartzprobe. Verified passage.");
+    assert_eq!(id, client.paper);
+    let after = library.paper("a", &id).unwrap().imported_at;
+    assert_ne!(before, after);
+    let blocked = client.post(&path, retry.clone(), 409).await;
+    assert_eq!(blocked["error"]["code"], "paper_changed");
+    assert_eq!(client.received.len(), 1);
+    retry["conversation"]["imported_at"] = json!(after);
+    client.post(&path, retry, 200).await;
+    client.input();
+    assert_eq!(client.input()["passages"][0]["text"], "Verified passage");
+}
+
+#[tokio::test]
 async fn reader_cursor_is_bound_to_paper_model_and_server_history() {
     let mut client = Client::new(&["First [1]", "Reader memory", "Second [1]"]).await;
     let id = &client.paper;
@@ -1047,6 +1073,7 @@ async fn clearing_revokes_all_branches_and_blocks_late_summary_publication() {
 async fn forged_context_fields_and_invalid_budgets_are_rejected_before_generation() {
     let mut client = Client::new(&[]).await;
     for invalid in [
+        json!({"imported_at":"reader only"}),
         json!({"budget":1023}),
         json!({"budget":8193}),
         json!({"auto":"true"}),

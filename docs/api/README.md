@@ -58,6 +58,13 @@ Invoke-RestMethod -Uri "$api/workspaces/demo/papers" -Headers $headers
 
 `api_format` 支持 `openai`、`responses`、`openrouter`、`anthropic` 和 `ollama`。原生 Ollama 接受回环地址，路由为 `/api/chat`，不接受密钥。更换带密钥的服务地址或协议时，必须提交新密钥或指定 `clear_api_key: true`。`invalid_config: true` 表示原配置需重填，地址和模型不会回显。
 
+| 读取 Ollama 已安装模型 | 目标 |
+| --- | --- |
+| `GET /llm/ollama/models` | 固定请求 `http://127.0.0.1:11434/api/tags`，不接受地址参数 |
+| `GET /llm/providers/{name}/models?expected_revision={revision}` | 使用已保存的本机 Ollama 配置和代理路径，读取前后核实修订号 |
+
+响应中的 `models` 是数组。每项包含 `name` 和可选的字节数 `size`。指定提供商时还会返回顶层 `revision`。读取操作不发送密钥、不切换服务。只在用户主动打开列表时请求。
+
 ## 流式问答
 
 `POST /chat` 使用 JSON 字段 `workspace_id`、`message`、`expected_revision`。最后一项来自当前模型状态。`agent_mode` 可取 `single` 或 `multi`。远程模型需要当次明确同意 `allow_remote`。阅读器额外绑定文献、页码和选文。
@@ -74,6 +81,8 @@ Invoke-RestMethod -Uri "$api/workspaces/demo/papers" -Headers $headers
 连接提前结束时保留草稿，等待用户重试。只有收到 `done` 后再更新游标。普通 JSON 响应直接包含完整正文。
 
 为每个对话分支单独保留 `result.context.cursor`。首轮传 `"conversation":{"cursor":null,"budget":4096,"auto":true}`，续问时使用所选分支的游标。历史预算为 1,024 至 8,192 Token。服务在内存中最多保留 128 个快照，每个最多两小时。
+
+阅读器在 `conversation.imported_at` 传入打开论文时的导入时间，首轮、编辑和重试都沿用原值。论文已删除再导入时返回 `409 paper_changed`，重新打开论文后再提问。工作区问答省略此字段。
 
 `POST /chat/context` 使用 `action` 值 `compact` 压缩当前分支。`POST /chat/context/clear` 接收 `workspace_id`、可选的 `paper_id` 和 1 至 128 个 `cursors`，撤销同范围内对应的分支族。遇到 `context_expired` 时保留草稿，待用户选定新对话后重新检索。
 

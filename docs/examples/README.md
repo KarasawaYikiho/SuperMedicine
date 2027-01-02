@@ -30,14 +30,22 @@ supermedicine -w demo run "Where is the quartz marker mentioned?"
 supermedicine -w demo history --runs
 ```
 
-使用 Ollama 原生接口时，将 `local-model` 替换成 `ollama list` 列出的本机模型名。
+运行 `llm models` 查看默认 Ollama 服务的已安装模型。将 `local-model` 替换成列表里的完整模型名。
 
 ```powershell
+supermedicine llm models
 supermedicine llm add local-ollama --api-format ollama --base-url http://127.0.0.1:11434 --model local-model
+supermedicine llm models local-ollama
 supermedicine llm status
 ```
 
 Ollama 原生接口使用本机回环地址，支持自定义端口和代理前缀。已有 OpenAI 兼容配置可以继续使用 `http://127.0.0.1:11434/v1`。如果代理需要密钥，请选择它支持的兼容协议并核对上游。
+
+要切换已保存服务的模型，先运行 `supermedicine llm models local-ollama`，再把模型全名和返回的修订号填入以下命令。保存前会再次核对列表。
+
+```sh
+supermedicine llm models local-ollama --select MODEL --revision REVISION --confirm local-ollama
+```
 
 远程服务使用 HTTPS。添加密钥时使用 `--key-stdin`，提问时需要明确授权 `--allow-remote`。可用 `--agents multi` 为一次请求开启多角色复核。若一次请求中断，用原问题和相同配置加 `--resume` 请求恢复。
 
@@ -135,6 +143,8 @@ $body | supermedicine -w demo external run python python-data-analysis --approva
 ## 在终端工作台操作
 
 运行 `supermedicine tui`。按 Ctrl+K 搜索页面。在「模型配置」输入 `+名称` 新建，或输入 `edit 名称` 修改。需要设置密钥时先输入 `set`，等隐藏输入框出现再粘贴密钥。保存前核对服务地址。
+
+输入 `ollama 名称` 新建默认本机服务，或用 `edit 名称` 编辑已保存的 Ollama 配置。在模型名称一栏按 F3，使用 ↑、↓ 或翻页键浏览。按 Enter 核对模型和地址，输入 `YES` 保存并选用。Esc 返回原输入。
 
 在「工具清单」输入 `list rust`、`list python` 或 `list r`。输入 `inspect 目录` 预览本机脚本，核对摘要后手动输入 `YES` 导入。按 Esc 取消。运行脚本仍需通过本机命令行单独授权。
 

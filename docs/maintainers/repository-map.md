@@ -4,7 +4,7 @@
 | --- | --- |
 | `Cargo.toml`、`Cargo.lock`、`rust-toolchain.toml` | 工作区、依赖解析和编译目标 |
 | `build.rs`、`web-ui/` | 构建 WebAssembly，维护交互、样式和表单数据 |
-| `shared/endpoint.rs` | 原生和 WebAssembly 共用的接口格式、回环地址、代理路径与凭据检查 |
+| `shared/` | 原生与 WebAssembly 共用的模型地址校验、Ollama 列表格式和上下文快照上限 |
 | `src/cli.rs`、`src/terminal/`、`src/desktop.rs`、`src/web/` | 四类客户端和协议边界 |
 | `src/app/`、`src/research/` | 问答、上下文、权限、模型、检查点和监控 |
 | `src/library/`、`src/journal.rs` | 论文、来源、迁移、笔记与持久化 |

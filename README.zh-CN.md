@@ -3,7 +3,7 @@
 [English](README.md) · [安装与迁移](docs/guides/INSTALL.md) · [版本记录](CHANGELOG.md)
 
 <!-- BEGIN GENERATED: release-metadata -->
-源码版本 **Beta0.6.5** · [下载发布包](https://github.com/KarasawaYikiho/SuperMedicine/releases)
+源码版本 **Beta0.6.6** · [下载发布包](https://github.com/KarasawaYikiho/SuperMedicine/releases)
 <!-- END GENERATED: release-metadata -->
 
 <a id="product"></a>
@@ -31,7 +31,7 @@
 
 1. 在「工作区」新建项目。在「论文库」导入有文字层的 PDF、UTF-8 文本或 Markdown。
 2. 打开论文。按 Ctrl+F 搜本页，按 Ctrl+Shift+F 搜全文，按 Ctrl+D 收藏选文或当前页。检索、书签、笔记和证据集均可离线使用。
-3. 在「设置 → 模型服务」选择本机 Ollama、LM Studio 或其他模型服务。反向代理的 BaseURL 可保留端口和路径。
+3. 在「设置 → 模型服务」配置 Ollama、LM Studio 或其他服务。使用默认 Ollama 地址时，点击「选择已安装模型」即可填入名称。反向代理的 BaseURL 可保留端口和路径。
 4. 选中文字，点击「引用选文」，询问“作者在这里给出了哪些依据？”逐条点开引用核对，再将结论保存为笔记。
 
 点击对话标题或输入 `/chats` 查找并切换对话。用 `/new` 单独讨论另一个问题，原来的草稿和阅读位置会保留在当前窗口。关闭前可用 `/export` 导出全文和引用。

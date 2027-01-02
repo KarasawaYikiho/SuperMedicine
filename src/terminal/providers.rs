@@ -2,9 +2,11 @@
 //! Only the credential field accepts secrets. It has its own masked input.
 use super::{App, Error, Focus, Result, Screen};
 use crate::research::{
-    ProviderEdit, format_label, ollama_cloud, protocol, sensitive_input, validated_base,
+    OLLAMA_DEFAULT, ProviderEdit, format_label, ollama_cloud, protocol, sensitive_input,
+    validated_base,
 };
 
+mod installed;
 #[cfg(test)]
 mod tests;
 
@@ -31,6 +33,7 @@ pub(super) struct Form {
     revision: Option<String>,
     step: Step,
     key_status: StoredKey,
+    picker: Option<installed::Picker>,
     pub(super) input: String,
 }
 
@@ -76,6 +79,7 @@ impl Form {
             revision,
             step: Step::Model,
             key_status,
+            picker: None,
             input: String::new(),
         })
     }
@@ -86,6 +90,7 @@ impl Form {
 
     pub(super) fn hint(&self) -> &'static str {
         match self.step {
+            Step::Model if self.can_browse() => "模型名称 · F3 已安装模型",
             Step::Model => "模型名称",
             Step::Format => "接口类型",
             Step::Address => "服务地址",
@@ -110,6 +115,12 @@ impl Form {
             }
         };
         let instruction = match self.step {
+            Step::Model if self.can_browse() && self.revision.is_none() => {
+                "输入模型名称，或按 F3 读取默认本机 Ollama 服务的已安装模型。"
+            }
+            Step::Model if self.can_browse() => {
+                "输入名称或按 F3 读取本机已安装模型。留空保留原值。"
+            }
             Step::Model => "输入模型名称。修改时留空保留原值。",
             Step::Format => {
                 "输入 openai、responses、openrouter、anthropic 或 ollama。留空沿用当前类型。"
@@ -207,7 +218,7 @@ impl Form {
 
 pub(super) fn list(app: &App) -> Result<String> {
     let mut lines = vec![
-        "输入 +名称 新建，edit 名称 编辑。直接输入名称即可切换。\n只在隐藏输入框粘贴密钥。\n"
+        "输入 +名称 新建，edit 名称 编辑。直接输入名称即可切换。\n输入 ollama 名称 新建本机配置。新增或编辑本机 Ollama 时按 F3 选模型。\n只在隐藏输入框粘贴密钥。\n"
             .to_owned(),
     ];
     for p in app.research.providers()? {
@@ -284,11 +295,16 @@ impl Screen {
     }
 
     pub(super) fn provider_command(&mut self, app: &App, command: &str) -> Result<()> {
-        let add = command
-            .strip_prefix('+')
+        let local = command.strip_prefix("ollama ");
+        let add = local
+            .or_else(|| command.strip_prefix('+'))
             .or_else(|| command.strip_prefix("add "));
         if let Some(id) = add.or_else(|| command.strip_prefix("edit ")) {
-            let form = Form::start(app, id, add.is_some())?;
+            let mut form = Form::start(app, id, add.is_some())?;
+            if local.is_some() {
+                form.edit.api_format = "ollama".into();
+                form.edit.base_url = OLLAMA_DEFAULT.into();
+            }
             self.body = form.describe();
             self.drafts[7].clear();
             self.provider = Some(form);
@@ -301,6 +317,9 @@ impl Screen {
     }
 
     pub(super) fn submit_provider(&mut self, app: &App) -> Result<()> {
+        if self.picking_model() {
+            return self.confirm_model(app);
+        }
         if self.focus == Focus::Consent {
             if self.query != "YES" {
                 return Err(Error::Invalid("请输入 YES 确认保存，或按 Esc 取消。"));

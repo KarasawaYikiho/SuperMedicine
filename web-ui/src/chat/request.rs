@@ -145,10 +145,11 @@ impl Operation {
         let (start, path) = {
             let session = self.session.borrow();
             let start = session.history.start(replay);
-            body["conversation"] = session.history.payload(start.prior.as_deref());
+            body["conversation"] = session.history.payload(start.cursor());
             body["message"] = json!(question.text);
             let owner = &session.owner;
             let path = if let Some(paper) = &owner.paper {
+                body["conversation"]["imported_at"] = json!(owner.imported);
                 body["page"] = json!(question.page);
                 body["selection"] = json!(question.quote);
                 format!("/api/v1/workspaces/{}/papers/{paper}/ask", owner.ws)
@@ -170,7 +171,7 @@ impl Operation {
             }
         })
         .await
-        .inspect_err(|e| self.note_expiration(e, start.prior.as_deref()))?;
+        .inspect_err(|e| self.note_expiration(e, start.cursor()))?;
         if !self.current() {
             return Ok(());
         }
@@ -204,30 +205,23 @@ impl Operation {
         Ok(())
     }
     async fn revoke(&self, target: &Thread) -> Ui {
-        let (ws, paper, cursors) = {
+        let body = {
             let s = target.borrow();
             if s.owner != self.session.borrow().owner {
                 return Err("当前工作区或论文已更换。".into());
             }
-            (
-                s.owner.ws.clone(),
-                s.owner.paper.clone(),
-                s.history.groups().into_iter().flatten().collect::<Vec<_>>(),
-            )
-        };
-        for batch in cursors.chunks(128) {
-            if !self.current() {
+            if s.history.cursors.is_empty() || !self.current() {
                 return Ok(());
             }
-            let body = json!({"workspace_id":ws,"paper_id":paper,"cursors":batch});
-            api::controlled(
-                "POST",
-                "/api/v1/chat/context/clear",
-                Some(&body),
-                Some(&self.signal),
-            )
-            .await?;
-        }
+            json!({"workspace_id":s.owner.ws,"paper_id":s.owner.paper,"cursors":s.history.cursors})
+        };
+        api::controlled(
+            "POST",
+            "/api/v1/chat/context/clear",
+            Some(&body),
+            Some(&self.signal),
+        )
+        .await?;
         Ok(())
     }
     async fn clear(&self) -> Ui {
@@ -237,9 +231,7 @@ impl Operation {
         }
         {
             let mut s = self.session.borrow_mut();
-            s.history.active = None;
-            s.history.log.clear();
-            s.history.expired.clear();
+            s.history.clear();
             s.editing = None;
             s.scroll_top = None;
         }
@@ -343,6 +335,13 @@ pub(super) fn manage(view: Surface, clear: bool) {
         return;
     };
     if view.busy() {
+        return;
+    }
+    if !clear && session.borrow().editing.is_some() {
+        view.feedback(
+            "请先退出编辑再手动压缩。编辑时可增加预算或开启自动压缩。",
+            false,
+        );
         return;
     }
     if !clear && !session.borrow().history.can_compact() {

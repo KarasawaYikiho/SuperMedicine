@@ -157,7 +157,7 @@
                     <button type="button" class="text-button" id="chat-restart" hidden>带草稿新建</button>
                     <button type="button" class="text-button" id="chat-cancel-edit">取消编辑</button>
                 </div>
-                <textarea id="chat-input" placeholder="输入问题…" rows="3" aria-label="对话输入"></textarea>
+                <textarea id="chat-input" placeholder="请先选择工作区" rows="3" aria-label="对话输入" disabled></textarea>
                 <div class="composer-actions">
                     <span id="chat-hint" role="status" hidden></span>
                     <div class="context-control" id="chat-context"></div>
@@ -612,7 +612,12 @@
                 </div>
                 <div class="form-group">
                     <label for="llm-model">模型</label>
-                    <input type="text" id="llm-model" placeholder="服务提供的模型名称">
+                    <input type="text" id="llm-model" placeholder="服务提供的模型名称" autocomplete="off" spellcheck="false">
+                    <div id="llm-installed" hidden>
+                        <button type="button" class="btn btn-sm btn-secondary" id="btn-llm-installed" aria-controls="llm-installed-list">选择已安装模型</button>
+                        <span class="field-help" role="status" id="llm-installed-status"></span>
+                        <select id="llm-installed-list" aria-label="已安装的 Ollama 模型" hidden></select>
+                    </div>
                 </div>
                 <div class="form-group" id="llm-secret-field">
                     <label for="llm-api-key">API 密钥</label>

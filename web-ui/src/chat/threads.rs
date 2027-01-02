@@ -207,7 +207,7 @@ mod tests {
             assert!(next.fresh());
             assert_eq!(next.history.budget, 2048);
             assert!(!next.history.auto);
-            assert!(next.history.start(None).prior.is_none());
+            assert!(next.history.start(None).cursor().is_none());
             assert!(next.mode.is_empty());
             assert_eq!(next.id, 2);
         }
@@ -219,7 +219,7 @@ mod tests {
         assert!(Rc::ptr_eq(&book.current(), &other));
         assert!(Rc::ptr_eq(&book.select(1).unwrap(), &original));
         assert_eq!(
-            original.borrow().history.start(None).prior.as_deref(),
+            original.borrow().history.start(None).cursor(),
             Some("accepted")
         );
         assert_eq!(original.borrow().editing, Some(0));

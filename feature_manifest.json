@@ -4695,6 +4695,34 @@
       }
     },
     {
+      "feature_id": "llm:installed-models",
+      "category": "llm",
+      "entrypoint": "Web / Desktop > 选择已安装模型 | Terminal > ollama NAME > F3 | supermedicine llm models [NAME]",
+      "expected_result": "List local Ollama models on request using the default preset or a saved versioned endpoint. Filter cloud entries and credentials. Keep the draft and active model until the user chooses a name and confirms saving.",
+      "rust": {
+        "status": "implemented",
+        "evidence": [
+          "inventory",
+          "models",
+          "browser"
+        ]
+      }
+    },
+    {
+      "feature_id": "conversation:branch-editing",
+      "category": "conversation",
+      "entrypoint": "Web / Desktop > 编辑问题 | 快捷提问 | 清空对话",
+      "expected_result": "Inspect the original parent context while editing. Preserve drafts until a replacement is confirmed. Pin root paper retries to the opened import and revoke surviving branches of a thread in a single request.",
+      "rust": {
+        "status": "implemented",
+        "evidence": [
+          "conversation",
+          "reader",
+          "browser"
+        ]
+      }
+    },
+    {
       "feature_id": "llm:gateway-stream",
       "category": "llm",
       "entrypoint": "Model request and summary responses via configured gateways",
@@ -4841,6 +4869,17 @@
           "src/web/system.rs"
         ],
         "verify": "Revoke a path policy and check that no pending operation gains access through an invalid or missing policy."
+      },
+      "inventory": {
+        "files": [
+          "shared/ollama.rs",
+          "src/research/ollama.rs",
+          "src/web/system.rs",
+          "src/cli/ollama.rs",
+          "src/terminal/providers/installed.rs",
+          "web-ui/src/system/providers/inventory.rs"
+        ],
+        "verify": "List models through a loopback proxy. Check the GET path and credentials, select a name and cancel, then confirm the selection. A changed profile must invalidate the previous list without overwriting the newer edit."
       },
       "models": {
         "files": [

@@ -24,6 +24,8 @@ The gateway reader accepts complete JSON and validated sequences of SSE or NDJSO
 
 Native analytics consume structured values. The same implementations serve CLI, Web and desktop requests. A registered tool has a fixed identifier and a typed input contract. External tools are reviewed and imported as manifest and script snapshots. Execution is a separate local CLI decision tied to a specific invocation.
 
+The Ollama model list loads on request. Initial setup uses the standard loopback address. A saved service supplies its own address and revision. The request carries no credentials and follows no redirects. The server rechecks the profile and permissions before returning names. The browser and terminal share model name validation and size labels.
+
 ## Local state
 
 | Store | Contents and checks |

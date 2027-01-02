@@ -12,13 +12,18 @@ use std::{
 };
 use uuid::Uuid;
 
-const CAPACITY: usize = 128;
+#[path = "../../shared/conversation_window.rs"]
+mod window;
+use window::CAPACITY;
 const LIFETIME: Duration = Duration::from_secs(2 * 60 * 60);
 
 #[derive(Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Conversation {
     pub cursor: Option<String>,
+    /// Reader clients also bind a first turn or root retry to the import
+    /// they actually opened. A file's content identifier survives reimport.
+    pub imported_at: Option<String>,
     pub budget: usize,
     pub auto: bool,
 }
@@ -27,6 +32,7 @@ impl Default for Conversation {
     fn default() -> Self {
         Self {
             cursor: None,
+            imported_at: None,
             budget: 4096,
             auto: true,
         }
@@ -224,7 +230,19 @@ impl Store {
                 method: "none",
             }
         };
-        let session = Session { request, state };
+        let mut session = Session { request, state };
+        if let Some(stamp) = session.request.imported_at.take() {
+            let id = paper.ok_or(Error::Invalid("仅论文问答可指定导入时间。"))?;
+            session.pin_origin(app, id)?;
+            if session
+                .state
+                .origins
+                .get(id)
+                .is_none_or(|(imported, _)| *imported != stamp)
+            {
+                return Err(crate::library::LibraryError::StalePaper.into());
+            }
+        }
         if !session.current(app) {
             return Err(Error::ContextExpired);
         }
@@ -380,14 +398,14 @@ impl Session {
             let scoped = app.library.for_workspace(&s.workspace, &s.instance);
             App::record_answer(&scoped, &s.workspace, sources, answer)?;
         }
-        if queue.len() == CAPACITY {
-            queue.pop_front();
-        }
-        queue.push_back(Entry {
-            cursor: context.cursor.clone(),
-            snapshot: self.state,
-            created: Instant::now(),
-        });
+        window::publish(
+            &mut queue,
+            Entry {
+                cursor: context.cursor.clone(),
+                snapshot: self.state,
+                created: Instant::now(),
+            },
+        );
         Ok(context)
     }
 
@@ -606,6 +624,55 @@ mod tests {
         assert_eq!(app.conversations.entries().unwrap().len(), CAPACITY);
     }
 
+    #[test]
+    fn clearing_the_published_window_revokes_surviving_children_but_not_another_thread() {
+        let root = tempfile::tempdir().unwrap();
+        let app = App::isolated(root.path()).unwrap();
+        let instance = app.library.create_workspace("a", None).unwrap().instance_id;
+        let open = |cursor: Option<String>| {
+            app.conversations.open(
+                &app,
+                "a",
+                &instance,
+                None,
+                Conversation {
+                    cursor,
+                    ..Default::default()
+                },
+            )
+        };
+        let publish = |parent| open(parent).unwrap().publish(&app, None).unwrap().cursor;
+        let mut owned = VecDeque::new();
+        let first = publish(None);
+        window::publish(&mut owned, first.clone());
+        for _ in 0..CAPACITY - 3 {
+            window::publish(&mut owned, publish(None));
+        }
+        let child = publish(Some(first.clone()));
+        window::publish(&mut owned, child.clone());
+        let sibling = publish(Some(first.clone()));
+        window::publish(&mut owned, sibling.clone());
+        let other = publish(None);
+        for _ in 0..3 {
+            window::publish(&mut owned, publish(None));
+        }
+        assert!(matches!(open(Some(first)), Err(Error::ContextExpired)));
+        let pending = open(Some(child.clone())).unwrap();
+        assert!(open(Some(sibling.clone())).is_ok());
+        assert_eq!(owned.len(), CAPACITY);
+        app.clear_branches("a", &instance, None, owned.make_contiguous())
+            .unwrap();
+        for key in [child, sibling] {
+            assert!(matches!(open(Some(key)), Err(Error::ContextExpired)));
+        }
+        assert!(matches!(
+            pending.publish(&app, None),
+            Err(Error::ContextExpired)
+        ));
+        assert_eq!(app.conversations.entries().unwrap().len(), 1);
+        assert!(open(Some(other)).is_ok());
+    }
+
     #[tokio::test]
     async fn local_summary_reduction_includes_exact_capacity_and_never_needs_remote_consent() {
         let root = tempfile::tempdir().unwrap();
@@ -640,6 +707,7 @@ mod tests {
                 cursor: Some(context.cursor.clone()),
                 budget: 1024,
                 auto: false,
+                ..Default::default()
             };
             let result = app
                 .compact_conversation("a", &instance, None, options.clone(), action.clone())

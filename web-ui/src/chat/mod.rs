@@ -184,7 +184,15 @@ impl Surface {
         let stop = self.name("cancel-chat", "reader-stop");
         let field = el(self.editor()).unchecked_into::<HtmlTextAreaElement>();
         field.set_read_only(busy);
-        field.set_disabled(self == Paper && (self.current().is_none() || !reader::has_pages()));
+        let unbound = self.current().is_none();
+        field.set_disabled(unbound || (self == Paper && !reader::has_pages()));
+        if self == Workspace {
+            field.set_placeholder(if unbound {
+                "请先选择工作区"
+            } else {
+                "输入问题…"
+            });
+        }
         hide(send, busy);
         hide(stop, !busy);
         disable(
@@ -452,13 +460,26 @@ pub fn mount() -> Ui {
     }
     switcher::mount()?;
     on("reader-start", "click", |event| {
-        if let Some(trigger) = target(&event, "button") {
-            set(
-                "reader-question",
-                &trigger.text_content().unwrap_or_default(),
-            );
-            Paper.update_draft();
-            Paper.focus();
+        if let Some(trigger) = target(&event, "button")
+            && let Some(session) = Paper.current()
+            && !Paper.busy()
+        {
+            let prompt = trigger.text_content().unwrap_or_default();
+            let draft = value(Paper.editor());
+            task(async move {
+                if !draft.trim().is_empty()
+                    && draft != prompt
+                    && !crate::confirm("使用快捷问题", "要用这条问题替换当前草稿吗？").await
+                {
+                    return Ok(());
+                }
+                if Paper.owns(&session) && !Paper.busy() && value(Paper.editor()) == draft {
+                    set(Paper.editor(), &prompt);
+                    Paper.update_draft();
+                    Paper.focus();
+                }
+                Ok(())
+            });
         }
     })?;
     click("reader-settings", || {

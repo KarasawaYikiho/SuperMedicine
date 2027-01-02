@@ -110,6 +110,8 @@ const HELP: &str = concat!(
     "工具清单输入 list python、list r 或 list rust 筛选。输入 +ID 启用内置工具。\n",
     "inspect 工具目录 核对本机脚本，手动输入 YES 可导入，按 Esc 取消。\n",
     "模型配置输入 +名称 新建，edit 名称 编辑。密钥只在隐藏输入框填写。\n",
+    "输入 ollama 名称 新建本机配置，或 edit 名称 编辑。在模型名处按 F3 读取已安装模型。\n",
+    "↑↓ 选择，Enter 核对，手动输入 YES 保存并选用。Esc 返回原输入。\n",
     "Ctrl+K 搜索「实验会话」管理记录复核。"
 );
 const HINTS: [&str; PAGES.len()] = [
@@ -648,6 +650,7 @@ impl Screen {
         })
     }
     fn poll(&mut self, app: &App) {
+        self.poll_models();
         if self.page == 8 && self.logs.due() {
             self.refresh_page(app, false);
         }
@@ -1003,6 +1006,12 @@ impl Screen {
                 self.notice = "导入完成后退出，按 Esc 留在终端。".into();
             }
             Key::Char('c') if ctrl => return Ok(true),
+            Key::Esc if self.picking_model() => self.close_models(),
+            _ if self.picking_model() && self.focus == Focus::Editor => {
+                if self.editor_width > 0 {
+                    self.model_key(k.code, app)?;
+                }
+            }
             Key::Esc => {
                 if self.task.as_ref().is_some_and(|task| task.importing) {
                     self.quit_after_import = false;
@@ -1091,6 +1100,11 @@ impl Screen {
                     self.change_chat(Some(next), true)?;
                 }
             }
+            Key::F(3) if self.provider.is_some() && self.focus == Focus::Editor => {
+                if k.kind == KeyEventKind::Press && k.modifiers == Mod::NONE {
+                    self.request_models(app, rt)?;
+                }
+            }
             Key::F(3) if chat => {
                 self.scoped(app)?;
                 self.toggle_chats()?;
@@ -1166,6 +1180,7 @@ impl Screen {
         match event {
             Event::Key(key) => return self.key(key, app, rt),
             _ if self.editor_width == 0 => (),
+            _ if self.picking_model() && self.focus == Focus::Editor => (),
             Event::Paste(s)
                 if self.task.is_none() && matches!(self.focus, Focus::Editor | Focus::Palette) =>
             {
@@ -1496,7 +1511,7 @@ pub fn run(app: App, workspace: Option<&str>, rt: &Runtime) -> Result<()> {
             .map_err(fail)?;
         if !event::poll(Duration::from_millis(if state.revealing() {
             chat::REVEAL_MS
-        } else if state.task.is_some() {
+        } else if state.task.is_some() || state.loading_models() {
             80
         } else {
             500

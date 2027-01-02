@@ -371,3 +371,46 @@ fn empty_password_is_readable_but_encrypted_figures_are_not_certified() {
         }
     }
 }
+
+#[test]
+fn nested_and_indirect_chart_labels_keep_their_original_page() {
+    for (depth, indirect) in [(1, true), (12, false), (13, false), (16, false)] {
+        let (_dir, lib) = library();
+        let (mut doc, _, ids) = fixture(&[Some(FIRST), None, Some("/Plot Do\n")]);
+        let font = make_font(&mut doc);
+        let mut resources = dictionary! {"Font" => dictionary! {"F2" => font}};
+        for level in 0..depth {
+            let mut subtype = Object::Name(b"Form".to_vec());
+            if indirect && level == 0 {
+                subtype = Object::Reference(doc.add_object(subtype));
+            }
+            let content: &[u8] = if level == 0 {
+                b"BT /F2 12 Tf 40 30 Td <0001000200030004> Tj ET\n"
+            } else {
+                b"/Plot Do\n"
+            };
+            let form = doc.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject", "Subtype" => subtype, "Resources" => resources,
+                    "BBox" => vec![0.into(),0.into(),400.into(),100.into()]
+                },
+                content.to_vec(),
+            ));
+            resources = dictionary! {"XObject" => dictionary! {"Plot" => form}};
+        }
+        doc.get_dictionary_mut(ids[2])
+            .unwrap()
+            .set("Resources", resources);
+        doc.compress();
+        let saved = lib
+            .import_bytes("sample", "chart.pdf", &bytes(doc))
+            .unwrap();
+        assert_eq!(saved.paper.pages, 3);
+        assert_eq!(
+            lib.page("sample", &saved.paper.id, 3).unwrap().trim(),
+            "中文医学",
+            "depth {depth}, indirect subtype {indirect}"
+        );
+        assert_eq!(lib.search("sample", "医学", 1).unwrap()[0].page, 3);
+    }
+}

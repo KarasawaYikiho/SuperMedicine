@@ -1,3 +1,5 @@
+mod inventory;
+
 use super::{
     Gate,
     endpoint::{self, Endpoint, sensitive},
@@ -103,6 +105,7 @@ fn clear_key() {
 }
 pub(super) fn leave() {
     revision();
+    inventory::reset_lookup();
     clear_key();
 }
 
@@ -182,6 +185,7 @@ fn describe() {
         }
     };
     text("llm-endpoint-help", &help);
+    inventory::sync();
 }
 fn render(items: &[Provider]) {
     let table = reset("llm-tbody");
@@ -499,6 +503,7 @@ fn write(future: impl std::future::Future<Output = Ui> + 'static) {
 }
 
 pub(super) fn mount() -> Ui {
+    inventory::mount()?;
     action("btn-refresh-llm", refresh)?;
     click("btn-add-llm", || {
         let token = revision();
@@ -519,9 +524,13 @@ pub(super) fn mount() -> Ui {
         let Some(field) = target(&event, "input, select") else {
             return;
         };
+        if field.id() == "llm-installed-list" {
+            return;
+        }
         revision();
         DIRTY.set(true);
         match field.id().as_str() {
+            "llm-model" => inventory::reset_lookup(),
             "llm-provider-name" | "llm-api-format" | "llm-base-url" => {
                 clear_key();
                 if field.id() == "llm-provider-name" {
@@ -580,7 +589,7 @@ pub(super) fn mount() -> Ui {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn prior() -> Provider {
+    pub(super) fn prior() -> Provider {
         Provider {
             provider: "local".into(),
             revision: "a".repeat(64),
