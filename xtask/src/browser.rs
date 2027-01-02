@@ -2,6 +2,7 @@
 //! a private headless Chrome profile. No Python, WebDriver or model key needed.
 mod cdp;
 mod conversations;
+mod diagnostics;
 mod figures;
 mod fixture;
 mod lifecycle;
@@ -169,15 +170,20 @@ fn cli(app: &Path, dir: &Path, group: &str, args: &[&str]) -> Result<serde_json:
 pub fn run(root: &Path, args: &[String]) -> Result<()> {
     let (pairs, rest) = args.as_chunks::<2>();
     if !rest.is_empty()
-        || ["--bin", "--chrome"]
+        || ["--bin", "--chrome", "--scenario"]
             .iter()
             .any(|flag| pairs.iter().filter(|pair| pair[0] == *flag).count() > 1)
-        || pairs
-            .iter()
-            .any(|a| !matches!(a[0].as_str(), "--bin" | "--chrome") || a[1].is_empty())
+        || pairs.iter().any(|a| match a[0].as_str() {
+            "--bin" | "--chrome" => a[1].is_empty(),
+            "--scenario" => a[1] != "diagnostics",
+            _ => true,
+        })
     {
-        return Err("Expected browser [--bin PATH] [--chrome PATH]".into());
+        return Err(
+            "Expected browser [--bin PATH] [--chrome PATH] [--scenario diagnostics]".into(),
+        );
     }
+    let diagnostics_only = pairs.iter().any(|p| p[0] == "--scenario");
     let app = executable(
         root,
         args,
@@ -206,6 +212,9 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
         .env("SM_LLM_PROVIDER", "demo")
         .env("SM_LLM_MODEL", "local")
         .env("SM_LLM_API_FORMAT", "openai");
+    if diagnostics_only {
+        diagnostics::configure(&mut server, dir, &model.url())?;
+    }
     let mut server = Process::start(server, dir, "server.log")?;
     let port = server.wait_for("workbench server", || {
         let log = fs::read_to_string(dir.join("server.log")).ok()?;
@@ -219,17 +228,23 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
     })?;
     let origin = format!("http://{LOCAL}:{port}");
     let mut page = cdp::Page::launch(&chrome, dir, &downloads, &origin)?;
-    let outcome = permissions::check(&mut page, &app, dir)
-        .and_then(|()| lifecycle::editor(&mut page))
-        .and_then(|()| logs::check(&mut page, &app, dir))
-        .and_then(|()| scenario::check(&mut page, &app, dir, &downloads, &model))
-        .and_then(|()| providers::conflict(&mut page, &app, dir, &model))
-        .and_then(|()| navigation::check(&mut page))
-        .and_then(|()| figures::check(&mut page, &app, dir, &downloads))
-        .and_then(|()| lifecycle::stop(&mut page, &mut server));
+    let outcome = diagnostics::check(&mut page, diagnostics_only);
+    let outcome = if diagnostics_only {
+        outcome
+    } else {
+        outcome
+            .and_then(|()| permissions::check(&mut page, &app, dir))
+            .and_then(|()| lifecycle::editor(&mut page))
+            .and_then(|()| logs::check(&mut page, &app, dir))
+            .and_then(|()| scenario::check(&mut page, &app, dir, &downloads, &model))
+            .and_then(|()| providers::conflict(&mut page, &app, dir, &model))
+            .and_then(|()| navigation::check(&mut page))
+            .and_then(|()| figures::check(&mut page, &app, dir, &downloads))
+            .and_then(|()| lifecycle::stop(&mut page, &mut server))
+    };
     if outcome.is_err() {
         page.diagnostics();
-        if let Err(reason) = model.verify() {
+        if !diagnostics_only && let Err(reason) = model.verify() {
             crate::diagnostic::error("BROWSER_MODEL_FAILED", reason);
         }
     }
@@ -239,6 +254,9 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
         fixture::shutdown(port, &mut server);
     }
     outcome?;
+    if diagnostics_only {
+        return model.inventories(0);
+    }
     model.verify()?;
     println!(
         "[INFO]BROWSER_TESTS_PASSED: Headless Chrome checked workspace isolation, records, uploads, reader, chat, downloads, theme and statistics."

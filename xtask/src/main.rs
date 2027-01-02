@@ -18,7 +18,7 @@ use std::{
 use tempfile::NamedTempFile;
 
 pub(crate) type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-const USAGE: &str = "cargo run --locked -p supermedicine-xtask -- <verify | version [X.Y.Z] | notices [--check] | plot-check | browser [--bin PATH] [--chrome PATH] | release validate|build|verify|notes|publish>";
+const USAGE: &str = "cargo run --locked -p supermedicine-xtask -- <verify | version [X.Y.Z] | notices [--check] | plot-check | browser [--bin PATH] [--chrome PATH] [--scenario diagnostics] | release validate|build|verify|notes|publish>";
 
 fn main() -> ExitCode {
     match env::current_dir()

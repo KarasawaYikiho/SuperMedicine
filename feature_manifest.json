@@ -886,13 +886,14 @@
     {
       "feature_id": "config_env:SM_",
       "category": "config_env",
-      "entrypoint": "SM_DATA_DIR | SM_CONFIG | SM_LLM_*",
-      "expected_result": "Accepts explicit data directory, configuration and model overrides.",
+      "entrypoint": "SM_DATA_DIR | SM_CONFIG | SM_LLM_* | SM_RAG_* | SM_AGENTS_*",
+      "expected_result": "Resolve the data directory, model and supported restrictions. Report the origin of each setting and why a restriction was ignored.",
       "rust": {
         "status": "partial",
         "evidence": [
           "cli",
-          "settings"
+          "settings",
+          "config_sources"
         ],
         "gap": "There is no generic mapping for arbitrary configuration keys."
       }
@@ -1043,12 +1044,13 @@
     {
       "feature_id": "database_table:users",
       "category": "database_table",
-      "entrypoint": "Not available in the Rust application",
+      "entrypoint": "Read-only inspection with workspace inspect-legacy-db",
       "expected_result": "Historical expectation only. Persists user records and enforces unique usernames.",
       "rust": {
         "status": "missing",
         "evidence": [
-          "schema"
+          "schema",
+          "legacy_database"
         ],
         "gap": "The old schema and transaction tests defined unique usernames, with no account management entry point. The native application uses the operating system's local user profile and has no managed user records."
       }
@@ -4880,6 +4882,30 @@
       }
     },
     {
+      "feature_id": "diagnostics:configuration-sources",
+      "category": "diagnostics",
+      "entrypoint": "supermedicine diagnose config | Web / Desktop / Terminal > 系统诊断 > 配置来源",
+      "expected_result": "Explain the selected directory, provider, key binding and effective environment limits without disclosing local paths, endpoint values or credentials.",
+      "rust": {
+        "status": "implemented",
+        "evidence": [
+          "config_sources"
+        ]
+      }
+    },
+    {
+      "feature_id": "cli:workspace inspect-legacy-db",
+      "category": "cli",
+      "entrypoint": "supermedicine workspace inspect-legacy-db SOURCE [--backup NEW_FILE --confirm]",
+      "expected_result": "Check legacy SQLite structure, integrity and row counts in memory. Verify explicitly requested copies, distinguish unchecked recovery bytes and refuse live journals or existing targets.",
+      "rust": {
+        "status": "implemented",
+        "evidence": [
+          "legacy_database"
+        ]
+      }
+    },
+    {
       "feature_id": "llm:profile-repair",
       "category": "llm",
       "entrypoint": "Web / Desktop > 设置 > 模型服务 > 重新配置 | Terminal > edit",
@@ -5435,6 +5461,27 @@
           "web-ui/src/system/mod.rs"
         ],
         "verify": "Compare portable and installed layouts, then remove a component and check that diagnostics report it without claiming unrelated files."
+      },
+      "config_sources": {
+        "files": [
+          "src/app.rs",
+          "src/research/settings/environment.rs",
+          "src/research/settings/sources.rs",
+          "shared/config_sources.rs",
+          "web-ui/src/system/sources.rs",
+          "src/terminal/diagnostics.rs",
+          "xtask/src/browser/diagnostics.rs"
+        ],
+        "verify": "Compare the CLI, terminal and browser with environment overrides, rejected relaxations, a local proxy and a saved provider. Verify only recognized labels are shown."
+      },
+      "legacy_database": {
+        "files": [
+          "src/cli.rs",
+          "src/library/legacy/database.rs",
+          "src/library/legacy/database/schema.rs",
+          "src/library/legacy/source.rs"
+        ],
+        "verify": "Inspect a disposable five-table database and compare confirmed backup bytes. Repeat with a truncated file, mismatched schema, live WAL, aliased path or existing destination."
       },
       "chat_archives": {
         "files": [

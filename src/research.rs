@@ -46,6 +46,10 @@ pub enum ResearchError {
         "请检查 rag 检索配置。top_k 须为 1 到 32 的整数，max_context_chars 须为 0 到 65536 的整数，min_score 须为非负有限数。"
     )]
     RetrievalConfig,
+    #[error(
+        "请检查智能体环境限制。SM_AGENTS_MAX_STEPS 须为正整数，SM_AGENTS_MAX_RETRIES 须为非负整数。"
+    )]
+    AgentLimits,
     #[error("该配置由环境或外部配置文件提供，请在原处修改。")]
     ReadOnly,
     #[error("请选择已配置的模型，并为远程服务设置密钥。")]
@@ -97,6 +101,7 @@ impl ResearchError {
         match self {
             Self::Config => "invalid_provider_options",
             Self::RetrievalConfig => "invalid_retrieval_limits",
+            Self::AgentLimits => "invalid_agent_limits",
             Self::ReadOnly => "read_only_provider",
             Self::Unconfigured => "missing_provider",
             Self::KeyChange => "credential_change_required",

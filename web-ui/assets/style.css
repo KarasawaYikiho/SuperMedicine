@@ -305,6 +305,21 @@ select { text-overflow: ellipsis; }
 #paper-import-status:not(:empty), #evidence-results:not(:empty), .evidence-search { margin-bottom: 16px; }
 .info-card > div { margin: 9px 0; }
 .info-card p { margin-bottom: 8px; }
+#tab-diagnose .dashboard-cards { align-items: start; }
+.config-sources { border-top: 1px solid var(--border); margin-top: 10px; }
+.config-sources > summary {
+    padding: 9px 0; min-height: 40px; color: var(--accent); font-weight: 600;
+}
+.config-sources > summary:hover { color: var(--hover); }
+.config-sources h4 { margin: 8px 0 2px; font-size: 14px; }
+.config-sources dl { margin: 0 0 12px; }
+.config-sources dl > div {
+    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline;
+    gap: 2px 12px; padding: 5px 0; font-size: 13px; border-bottom: 1px solid var(--border);
+}
+.config-sources dt, .config-sources dd { max-width: 100%; min-width: 0; overflow-wrap: anywhere; }
+.config-sources dt { color: var(--muted); }
+.config-sources dd { margin: 0; }
 .log-viewer { padding: 20px; border: 1px solid var(--border); background: var(--surface); border-radius: 10px; max-height: 65vh; overflow: auto; }
 pre, code { font: 13px/1.75 Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 

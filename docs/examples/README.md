@@ -18,6 +18,20 @@ supermedicine -w demo collection export markers | Set-Content -Encoding utf8 .\m
 
 `--diagnostics` 返回当前工作区的索引段落数、检索词覆盖情况和截断前的命中数。不带该选项时直接返回段落列表。集合在当前工作区内按名称查找。重新导出时会核对原件和段落。删除集合需要 `collection list` 返回的集合 ID，来源论文会保留。
 
+## 核对配置来源
+
+运行 `supermedicine diagnose config` 查看当前配置。程序按 `--data-dir`、`SM_DATA_DIR`、系统默认目录的顺序选择数据目录。模型服务可从本机设置、`SM_CONFIG` 指向的 YAML 或进程环境读取。报告列出来源，隐藏实际路径、模型地址和密钥。
+
+以下选项可临时收紧配置文件或默认值中的限制。无效输入会报错。设置相同或更宽松的值时，报告的 `ignored_env` 会列出原因。
+
+| 环境变量 | 默认值 | 可调整方向 |
+| --- | --- | --- |
+| `SM_RAG_TOP_K` | 6 | 减少检索段落数，至少 1 条 |
+| `SM_RAG_MAX_CONTEXT_CHARS` | 12000 | 减少来源字符数，0 表示跳过摘录 |
+| `SM_RAG_MIN_SCORE` | 0 | 提高最低检索得分 |
+| `SM_AGENTS_MAX_STEPS` | 4 | 减少最大步骤数，至少 1 步 |
+| `SM_AGENTS_MAX_RETRIES` | 3 | 减少恢复重试次数，最低为 0 |
+
 ## 选择模型并提问
 
 如果已在本机启动兼容 OpenAI 的模型，请把 `local-model` 换成服务列出的实际名称。

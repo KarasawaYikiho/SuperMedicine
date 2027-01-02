@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 
 use serde_json::Value;
 
-use super::{E, External, Profile, ProviderEdit, Result, guard, name};
+use super::{E, External, Profile, ProviderEdit, Result, Route, guard, name};
 
 #[derive(Clone, Copy)]
 pub(crate) struct RetrievalLimits {
@@ -29,7 +29,7 @@ impl Default for RetrievalLimits {
 }
 
 impl RetrievalLimits {
-    fn parse(raw: &Value) -> Result<Self> {
+    pub(super) fn parse(raw: &Value) -> Result<Self> {
         if !raw.is_object() {
             return Err(E::RetrievalConfig);
         }
@@ -126,11 +126,19 @@ impl External {
             settings.import(guard::yaml(&path)?, lookup)?;
             settings.add_policy_root(path.parent().ok_or(E::Config)?.join("policies"))?;
         }
-        let provider = lookup("SM_LLM_PROVIDER")?;
-        let model = lookup("SM_LLM_MODEL")?;
-        let base_url = lookup("SM_LLM_BASE_URL")?;
-        let api_format = lookup("SM_LLM_API_FORMAT")?;
-        let api_key = lookup("SM_LLM_API_KEY")?;
+        settings.restrict(lookup)?;
+        let mut option = |name: &'static str| {
+            let value = lookup(name)?;
+            if value.is_some() {
+                settings.sources.variables.insert(name);
+            }
+            Ok::<_, E>(value)
+        };
+        let provider = option("SM_LLM_PROVIDER")?;
+        let model = option("SM_LLM_MODEL")?;
+        let base_url = option("SM_LLM_BASE_URL")?;
+        let api_format = option("SM_LLM_API_FORMAT")?;
+        let api_key = option("SM_LLM_API_KEY")?;
         let override_profile = model.is_some() || base_url.is_some() || api_format.is_some();
         if provider.is_none() && !override_profile && api_key.is_none() {
             return Ok(settings);
@@ -153,6 +161,16 @@ impl External {
             return Ok(settings);
         }
         let complete_route = prior.is_none() && base_url.is_some() && model.is_some();
+        let mut sources = prior.map_or(Route::uniform("default"), |p| p.sources);
+        if model.is_some() {
+            sources.model = "SM_LLM_MODEL";
+        }
+        if base_url.is_some() {
+            sources.base_url = "SM_LLM_BASE_URL";
+        }
+        if api_format.is_some() {
+            sources.api_format = "SM_LLM_API_FORMAT";
+        }
         let edit = ProviderEdit {
             provider: id.clone(),
             model: model
@@ -173,10 +191,25 @@ impl External {
         // A generic cloud credential is not an instruction to authenticate
         // to a local YAML proxy. Such proxies can bind api_key_env explicitly.
         // A complete environment-only route can supply its own local key.
-        let key = api_key
-            .filter(|_| profile.api_format != "ollama")
-            .filter(|_| (profile.remote && same_route.is_some()) || complete_route)
-            .or_else(|| same_route.map(|p| p.api_key.clone()));
+        let generic = api_key.filter(|_| {
+            let reason = if profile.api_format == "ollama" {
+                "ollama"
+            } else if (profile.remote && same_route.is_some()) || complete_route {
+                return true;
+            } else if same_route.is_none() {
+                "route_changed"
+            } else {
+                "local_proxy"
+            };
+            settings.sources.ignored.insert("SM_LLM_API_KEY", reason);
+            false
+        });
+        sources.api_key = if generic.is_some() {
+            "SM_LLM_API_KEY"
+        } else {
+            same_route.map_or("none", |p| p.sources.api_key)
+        };
+        let key = generic.or_else(|| same_route.map(|p| p.api_key.clone()));
         if let Some(key) = key {
             profile = Profile::new(&edit, key, String::new())?;
         }
@@ -185,6 +218,7 @@ impl External {
             profile.generation.clone_from(&previous.generation);
             profile.timeout = previous.timeout;
         }
+        profile.sources = sources;
         Self::bind_revision(&mut profile)?;
         settings.profiles.insert(id, profile);
         Ok(settings)
@@ -203,6 +237,7 @@ impl External {
         if !config.is_object() {
             return Err(E::Config);
         }
+        self.sources.file(&config);
         if let Some(rag) = config.get("rag") {
             self.retrieval = RetrievalLimits::parse(rag)?;
         }
@@ -248,6 +283,17 @@ impl External {
                 return Err(E::Config);
             }
             let id = name(&key)?;
+            let format = string(item, "api_format")?.or(string(item, "format")?);
+            let mut sources = Route::uniform("SM_CONFIG");
+            if item["model"].is_null() {
+                sources.model = "default";
+            }
+            if item["base_url"].is_null() && item["baseURL"].is_null() {
+                sources.base_url = "default";
+            }
+            if format.is_none() {
+                sources.api_format = "default";
+            }
             let edit = ProviderEdit {
                 provider: id.clone(),
                 model: string(item, "model")?
@@ -256,9 +302,7 @@ impl External {
                             .then(|| "anthropic/claude-3.5-sonnet".to_owned())
                     })
                     .ok_or(E::Config)?,
-                api_format: string(item, "api_format")?
-                    .or(string(item, "format")?)
-                    .unwrap_or_else(|| default_format(&id)),
+                api_format: format.unwrap_or_else(|| default_format(&id)),
                 base_url: string(item, "base_url")?
                     .or(string(item, "baseURL")?)
                     .or_else(|| {
@@ -280,9 +324,17 @@ impl External {
             }
             let valid_variable =
                 |key: &str| key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
-            let key = match (string(item, "api_key")?, env_name) {
-                (Some(key), _) => Some(key),
-                (None, Some(var)) if valid_variable(&var) => lookup(&var)?,
+            let (key, key_source) = match (string(item, "api_key")?, env_name) {
+                (Some(key), _) => (Some(key), "SM_CONFIG"),
+                (None, Some(var)) if valid_variable(&var) => {
+                    let key = lookup(&var)?;
+                    let label = match (key.is_some(), var.as_str()) {
+                        (false, _) => "missing_binding",
+                        (true, "SM_LLM_API_KEY") => "SM_LLM_API_KEY",
+                        (true, _) => "api_key_env",
+                    };
+                    (key, label)
+                }
                 (None, Some(_)) => return Err(E::Config),
                 // Even an explicit empty/null binding disables inference.
                 (None, None)
@@ -290,14 +342,22 @@ impl External {
                         && item.get("api_key_env").is_none()
                         && valid_variable(&id) =>
                 {
-                    lookup(&format!("{}_API_KEY", id.to_ascii_uppercase()))?
+                    let key = lookup(&format!("{}_API_KEY", id.to_ascii_uppercase()))?;
+                    let label = if key.is_some() {
+                        "provider_env"
+                    } else {
+                        "none"
+                    };
+                    (key, label)
                 }
-                _ => None,
+                _ => (None, "none"),
             };
             if let Some(key) = key {
                 profile = Profile::new(&edit, key, String::new())?;
             }
             profile.explicit_key_env = explicit_key_env;
+            sources.api_key = key_source;
+            profile.sources = sources;
             profile.options(item)?;
             Self::bind_revision(&mut profile)?;
             if self.profiles.insert(id, profile).is_some() {
@@ -308,6 +368,7 @@ impl External {
             .or(string(llm, "last_provider")?)
             .map(|s| name(&s))
             .transpose()?;
+        self.sources.selected_by_file = self.selected.is_some();
         Ok(())
     }
 }

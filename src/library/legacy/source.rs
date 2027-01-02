@@ -56,7 +56,7 @@ pub(super) fn exists(path: &Path) -> Result<bool> {
     }
 }
 
-fn checked_file(path: &Path) -> Result<File> {
+pub(super) fn checked_file(path: &Path) -> Result<File> {
     if !directory(path.parent().ok_or(InvalidLegacy)?)? {
         return Err(InvalidLegacy);
     }

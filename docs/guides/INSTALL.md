@@ -1,6 +1,6 @@
 # 安装、迁移和卸载
 
-SuperMedicine **Beta0.6.9**.
+SuperMedicine **Beta0.6.10**.
 
 [操作指南](WEB.md) · [First workspace](getting-started.md) · [排查启动问题](#troubleshooting)
 
@@ -61,6 +61,19 @@ Expand-Archive -LiteralPath $zip -DestinationPath .\SuperMedicineDownload
 ```
 
 请在新工作台重新选择模型、授权目录和导入可信工具。旧检查点与完整会话保留在原项目中。导入是一次性复制。
+
+### 检查旧版资料库
+
+退出旧版程序。若要检查旧项目的 `data.db`，可指定项目根目录、配置目录或文件本身。只需查看结构和记录数时，运行第一条命令。需要保存原始副本时，先准备好私有备份目录，再运行第二条。
+
+```powershell
+.\SuperMedicine.exe workspace inspect-legacy-db "D:\Research\Old"
+.\SuperMedicine.exe workspace inspect-legacy-db "D:\Research\Old" --backup "D:\Backup\legacy.db" --confirm
+```
+
+`checked` 为 `true` 表示 SQLite 完整性和五张旧表的结构均已核对。备份会核对原件与副本的 SHA-256，拒绝覆盖已有文件。副本可能包含账号资料和会话正文，保存在受限目录中。
+
+文件超过 64 MiB、疑似截断或损坏时，按原样保留的副本标为 `raw_unverified`。如发现 SQLite 日志文件，先用旧版程序正常关闭资料库，保留所有旁路文件。检查和备份不会向新工作区导入账号或会话。
 
 ## 从源码运行
 

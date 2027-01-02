@@ -42,8 +42,8 @@ fn help_color() -> clap::ColorChoice {
     about = "SuperMedicine · 文献、证据复核与统计"
 )]
 struct Cli {
-    /// 原生数据库目录
-    #[arg(long, global = true, env = "SM_DATA_DIR", hide_env_values = true)]
+    /// 数据目录，优先于 SM_DATA_DIR
+    #[arg(long, global = true)]
     data_dir: Option<PathBuf>,
     /// 目标工作区 ID
     #[arg(long, short = 'w', global = true)]
@@ -66,7 +66,11 @@ enum Command {
         verbose: bool,
     },
     /// 检查本地资源和配置，不调用模型
-    Diagnose,
+    Diagnose {
+        /// 只检查所选项目，config 显示生效来源和未采用的环境选项
+        #[arg(default_value = "all", value_parser = ["all", "config", "install", "llm"])]
+        topic: String,
+    },
     /// 用独立临时数据检查内置文献库、工具和审计服务
     Test,
     /// 初始化原生数据目录，检查现有数据库
@@ -290,6 +294,20 @@ enum Workspaces {
     /// 从旧项目导入文献、私有笔记和对话摘要，保留原目录
     Migrate {
         project: PathBuf,
+    },
+    /// 只读检查旧版 data.db 的结构与记录数，不导入账号、会话或模型状态
+    ///
+    /// 先关闭旧版程序。完整检查限 64 MiB。超限、截断或损坏时可保留原始副本。
+    /// 发现 SQLite 旁路日志时不复制。
+    InspectLegacyDb {
+        /// 旧项目目录、旧配置所在目录或指定的旧库文件
+        source: PathBuf,
+        /// 原样备份到新文件，可能包含个人资料及会话正文
+        #[arg(long, requires = "confirm", value_name = "NEW_FILE")]
+        backup: Option<PathBuf>,
+        /// 确认将完整原始资料写入指定的私有位置
+        #[arg(long, requires = "backup")]
+        confirm: bool,
     },
     /// 单独导入旧版通用笔记，所有工作区均可查看
     MigrateGeneral {
@@ -630,6 +648,15 @@ pub fn run() -> Result<()> {
                 .map_err(|_| Error::Internal);
         }
         Command::Test => return print_data(supermedicine::app::self_test()?),
+        Command::Workspace(Workspaces::InspectLegacyDb {
+            source,
+            backup,
+            confirm,
+        }) => {
+            let report = Library::inspect_legacy_database(&source, backup.as_deref(), confirm)
+                .map_err(Error::Invalid)?;
+            return print_outcome(report);
+        }
         Command::Harness(cmd) if cmd.offline() => {
             return harness::summarize(cmd, cli.workspace.as_deref());
         }
@@ -662,8 +689,7 @@ pub fn run() -> Result<()> {
         }
         other => other,
     };
-    let data_root = App::data_directory(cli.data_dir)?;
-    let app = App::open(&data_root)?;
+    let (app, data_root) = App::open_user(cli.data_dir)?;
     let rt = tokio::runtime::Runtime::new().map_err(|_| Error::Internal)?;
     let ws = cli.workspace.as_deref();
     let library = &app.library;
@@ -676,7 +702,7 @@ pub fn run() -> Result<()> {
                 print_data(status)
             }
         }
-        Command::Diagnose => print_data(app.diagnostics()?),
+        Command::Diagnose { topic } => print_data(app.diagnostics_for(&topic)?),
         Command::Init => {
             library.health()?;
             app.research.health()?;
@@ -722,6 +748,7 @@ pub fn run() -> Result<()> {
             Workspaces::Migrate { project } => {
                 print_data(library.import_legacy(&project, required(ws)?)?)
             }
+            Workspaces::InspectLegacyDb { .. } => unreachable!(),
             Workspaces::MigrateGeneral { file, confirm } => {
                 let imported = library.import_legacy_general(&file, confirm)?;
                 print_data(json!({"imported":imported,"scope":"general"}))
@@ -1149,6 +1176,21 @@ fn status_keeps_pipes_and_explicit_json_machine_readable() {
     assert!(line.contains("工作区 2 · 论文 9 · 模型 未配置 · Harness OK · RAG FAIL"));
     assert!(!line.contains("private-name"));
     assert_eq!(line.lines().count(), 1);
+}
+
+#[test]
+fn old_database_read_is_default_and_raw_copy_requires_both_options() {
+    let args = |extra: &[&str]| {
+        Cli::try_parse_from(
+            ["sm", "workspace", "inspect-legacy-db", "old"]
+                .into_iter()
+                .chain(extra.iter().copied()),
+        )
+    };
+    assert!(args(&[]).is_ok());
+    assert!(args(&["--backup", "new.db", "--confirm"]).is_ok());
+    assert!(args(&["--backup", "new.db"]).is_err());
+    assert!(args(&["--confirm"]).is_err());
 }
 
 #[test]

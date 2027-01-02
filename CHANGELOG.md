@@ -1,6 +1,14 @@
 # Changelog
 
-Source version **Beta0.6.9**.
+Source version **Beta0.6.10**.
+
+## [Beta0.6.10]
+
+- 「系统诊断」新增可展开的配置来源，解释数据目录、模型服务、密钥、检索和任务限制如何生效。终端按 F2 查看，命令行可用 `diagnose config`。
+- 新增五个环境选项，可临时收紧检索和任务限制。诊断会指出未采用的选项及原因。
+- 用 `workspace inspect-legacy-db` 检查旧版资料库，在确认后可将原始文件备份到新位置。检查和备份都保留原文件。
+
+[配置来源](docs/examples/README.md#核对配置来源) · [旧库检查](docs/guides/INSTALL.md#检查旧版资料库)
 
 ## [Beta0.6.9]
 

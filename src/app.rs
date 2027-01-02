@@ -130,13 +130,68 @@ pub struct App {
     pub library: Library,
     pub research: Research,
     data_root: std::path::PathBuf,
+    directory_source: DirectorySource,
     jobs: Arc<Semaphore>,
     preview_jobs: Arc<Semaphore>,
     reader_history: reader::History,
     conversations: conversation::Store,
 }
 
+#[derive(Clone, Copy)]
+enum DirectorySource {
+    Default,
+    Environment,
+    Argument { overrides_environment: bool },
+    ExplicitPath,
+}
+
+impl DirectorySource {
+    fn describe(self, config: &mut Value) -> Result<()> {
+        let label = match self {
+            Self::Default => "default",
+            Self::ExplicitPath => "explicit_path",
+            Self::Argument {
+                overrides_environment,
+            } => {
+                if overrides_environment {
+                    config["ignored_env"]
+                        .as_array_mut()
+                        .ok_or(Error::Internal)?
+                        .push(json!({"name":"SM_DATA_DIR","reason":"command_line"}));
+                }
+                "--data-dir"
+            }
+            Self::Environment => {
+                config["env_override_keys"]
+                    .as_array_mut()
+                    .ok_or(Error::Internal)?
+                    .push(json!("SM_DATA_DIR"));
+                "SM_DATA_DIR"
+            }
+        };
+        config["sources"]["data_dir"] = json!(label);
+        Ok(())
+    }
+}
+
 impl App {
+    /// Resolve once at startup. Every interface sees the same origin label
+    /// even if a launcher subsequently changes its process environment.
+    pub fn open_user(explicit: Option<std::path::PathBuf>) -> Result<(Self, std::path::PathBuf)> {
+        let env = std::env::var_os("SM_DATA_DIR");
+        let source = match (&explicit, &env) {
+            (Some(_), _) => DirectorySource::Argument {
+                overrides_environment: env.as_ref().is_some_and(|s| !s.is_empty()),
+            },
+            (None, Some(_)) => DirectorySource::Environment,
+            (None, None) => DirectorySource::Default,
+        };
+        let path = Self::data_directory(explicit.or_else(|| env.map(Into::into)))?;
+        let mut app = Self::open(&path)?;
+        app.directory_source = source;
+        Ok((app, path))
+    }
+
     /// Resolve the same user data location for every native entry point.
     pub fn data_directory(explicit: Option<std::path::PathBuf>) -> Result<std::path::PathBuf> {
         explicit
@@ -167,6 +222,7 @@ impl App {
             library,
             research,
             data_root: permissions::data_root(root)?,
+            directory_source: DirectorySource::ExplicitPath,
             jobs: Arc::new(Semaphore::new(4)),
             preview_jobs: Arc::new(Semaphore::new(1)),
             reader_history: reader::History::default(),
@@ -215,7 +271,7 @@ impl App {
     pub fn diagnostics(&self) -> Result<Value> {
         self.diagnostics_for("all")
     }
-    pub(crate) fn diagnostics_for(&self, topic: &str) -> Result<Value> {
+    pub fn diagnostics_for(&self, topic: &str) -> Result<Value> {
         if !matches!(topic, "all" | "install" | "config" | "llm") {
             return Err(Error::Missing);
         }
@@ -232,11 +288,13 @@ impl App {
             return check_install();
         }
         let config = || -> Result<Value> {
-            let providers = self.research.providers()?;
-            let logs = self.library.log_limit()?;
-            Ok(
-                json!({"ok":true,"exists":true,"checked_at":now,"providers":providers.len(),"log_limit":logs}),
-            )
+            let mut report = self.research.config_diagnostics()?;
+            self.directory_source.describe(&mut report)?;
+            report["ok"] = json!(true);
+            report["exists"] = json!(true);
+            report["checked_at"] = json!(now);
+            report["log_limit"] = json!(self.library.log_limit()?);
+            Ok(report)
         };
         if topic == "config" {
             return config();

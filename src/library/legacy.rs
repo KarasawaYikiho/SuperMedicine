@@ -1,5 +1,6 @@
 //! Explicit, one-way import. Never follow the stored_path from a portable
 //! backup, trust its cached RAG index, or write into the original project.
+mod database;
 mod entries;
 mod source;
 #[cfg(test)]

@@ -2,6 +2,7 @@
 //! work returns via a channel and never writes into the renderer directly.
 mod catalog;
 mod chat;
+mod diagnostics;
 mod logs;
 mod papers;
 mod providers;
@@ -40,6 +41,7 @@ use std::{
 };
 use tokio::{runtime::Runtime, task::JoinHandle};
 
+const DIAGNOSTICS: usize = 9;
 const TOOLS: usize = 11;
 const MONITOR: usize = 12;
 const TEMPLATES: usize = 13;
@@ -124,7 +126,7 @@ const HINTS: [&str; PAGES.len()] = [
     "Enter 刷新最近记录",
     "+名称 新建 · edit 名称 编辑 · 名称 切换",
     "写入消息，/help 查看筛选和跟随命令",
-    "Enter 重新检查",
+    "F2 配置来源 · Enter 重新检查",
     "Esc 返回",
     "list 语言 · +ID 启用 · inspect 工具目录 · 语言 ID 预检",
     "Enter 刷新运行监控",
@@ -169,6 +171,7 @@ impl Drop for Task {
 }
 struct Screen {
     logs: logs::Viewer,
+    diagnostic_details: bool,
     provider: Option<providers::Form>,
     tool_filter: catalog::Filter,
     tool_review: Option<catalog::Review>,
@@ -211,6 +214,7 @@ impl Screen {
     fn new(ws: Option<Workspace>) -> Self {
         Self {
             logs: logs::Viewer::default(),
+            diagnostic_details: false,
             provider: None,
             tool_filter: catalog::Filter::default(),
             tool_review: None,
@@ -384,6 +388,9 @@ impl Screen {
         self.focus(Focus::Nav);
     }
     fn select(&mut self, page: usize, app: &App) {
+        if page != DIAGNOSTICS {
+            self.diagnostic_details = false;
+        }
         if self.page == 7 && page != 7 {
             // A user may have pasted a key in the provider name by mistake.
             self.drafts[7].clear();
@@ -601,8 +608,8 @@ impl Screen {
                     field(&policy, "status")?,
                 ));
             }
-            9 => {
-                app.diagnostics()?;
+            DIAGNOSTICS => {
+                let config = app.diagnostics_for("config")?;
                 lines.push(format!(
                     "文献库    正常\n运行记录    正常\n模型配置    {}",
                     if model.key_locked {
@@ -613,6 +620,7 @@ impl Screen {
                         "需配置"
                     }
                 ));
+                diagnostics::append(&mut lines, &config, self.diagnostic_details);
             }
             _ => return Err(Error::Missing),
         }
@@ -1007,6 +1015,11 @@ impl Screen {
             }
             Key::Char('c') if ctrl => return Ok(true),
             Key::Esc if self.picking_model() => self.close_models(),
+            Key::Esc if nav && self.page == DIAGNOSTICS && self.diagnostic_details => {
+                self.diagnostic_details = false;
+                self.scroll = 0;
+                self.refresh_page(app, false);
+            }
             _ if self.picking_model() && self.focus == Focus::Editor => {
                 if self.editor_width > 0 {
                     self.model_key(k.code, app)?;
@@ -1064,6 +1077,11 @@ impl Screen {
                 self.toggle_steps();
             }
             _ if self.task.is_some() => (),
+            Key::F(2) if nav && self.page == DIAGNOSTICS && k.modifiers == Mod::NONE => {
+                self.diagnostic_details = !self.diagnostic_details;
+                self.scroll = 0;
+                self.refresh_page(app, false);
+            }
             Key::F(1) if matches!(self.focus, Focus::Nav | Focus::Editor) => {
                 self.select(
                     if self.page == 10 {

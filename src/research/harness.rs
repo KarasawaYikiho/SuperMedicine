@@ -352,7 +352,7 @@ impl Run {
         let (id, attempt, progress) = if options.resume {
             let (id, state, raw, attempt, _) = latest.ok_or(E::NoCheckpoint)?;
             if state == "completed"
-                || attempt > service.external.max_retries.unwrap_or(3)
+                || attempt > service.external.retry_limit()
                 || attempt == u32::MAX
             {
                 return Err(E::NoCheckpoint);

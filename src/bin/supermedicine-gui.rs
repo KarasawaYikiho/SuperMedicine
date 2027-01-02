@@ -17,7 +17,8 @@ struct Options {
     /// 在临时目录检查应用，不打开图形窗口。
     #[arg(long)]
     self_test: bool,
-    #[arg(long, env = "SM_DATA_DIR", hide_env_values = true)]
+    /// 数据目录，优先于 SM_DATA_DIR
+    #[arg(long)]
     data_dir: Option<PathBuf>,
 }
 
@@ -27,8 +28,7 @@ fn run(options: Options) -> Result<()> {
         let _ = writeln!(std::io::stdout().lock(), "{report}");
         return Ok(());
     }
-    let data = App::data_directory(options.data_dir)?;
-    let app = App::open(&data)?;
+    let (app, _) = App::open_user(options.data_dir)?;
     let runtime = tokio::runtime::Runtime::new().map_err(|_| Error::Internal)?;
     let result = desktop::run(app, &runtime);
     runtime.shutdown_timeout(Duration::from_secs(3));

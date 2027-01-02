@@ -5,6 +5,7 @@ use axum::{Json, Router, http::HeaderMap};
 use serde_json::json;
 
 mod ollama;
+mod sources;
 
 fn load(home: &Path, path: Option<&str>, vars: &[(&str, &str)]) -> Result<External> {
     External::load_with(path.map(Into::into), || Some(home.to_owned()), &|name| {

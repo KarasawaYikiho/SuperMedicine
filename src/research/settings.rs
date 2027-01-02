@@ -18,7 +18,9 @@ use super::{Research, ResearchError as E, Result};
 use super::{credentials::Binding, guard};
 
 mod environment;
+mod sources;
 use environment::{RetrievalLimits, finite, unsigned};
+use sources::{Route, Sources};
 
 #[cfg(test)]
 mod tests;
@@ -65,6 +67,7 @@ pub struct ProviderEdit {
 
 #[derive(Clone)]
 pub(super) struct Profile {
+    sources: Route,
     pub key_locked: bool,
     pub provider: String,
     pub model: String,
@@ -151,6 +154,7 @@ impl Profile {
             return Err(E::Config);
         }
         Ok(Self {
+            sources: Route::uniform("saved"),
             key_locked: false,
             provider,
             model,
@@ -254,6 +258,7 @@ impl Profile {
 
 #[derive(Clone, Default)]
 pub(super) struct External {
+    sources: Sources,
     profiles: BTreeMap<String, Profile>,
     selected: Option<String>,
     startup_selection: Arc<AtomicBool>,
@@ -264,6 +269,13 @@ pub(super) struct External {
 }
 
 impl External {
+    const DEFAULT_STEPS: u32 = 4;
+    const DEFAULT_RETRIES: u32 = 3;
+
+    pub(super) fn retry_limit(&self) -> u32 {
+        self.max_retries.unwrap_or(Self::DEFAULT_RETRIES)
+    }
+
     fn bind_revision(profile: &mut Profile) -> Result<()> {
         // No API key or reusable credential digest is exposed as a revision.
         profile.revision = digest(&(
@@ -313,7 +325,7 @@ impl External {
     }
 
     pub fn authorize(&self, multi: bool, remote: bool) -> Result<()> {
-        if self.max_steps.unwrap_or(4) < if multi { 4 } else { 1 } {
+        if self.max_steps.unwrap_or(Self::DEFAULT_STEPS) < if multi { 4 } else { 1 } {
             return Err(E::Policy);
         }
         self.check_roots(|path| guard::permissions(path, multi, remote, false))
@@ -489,10 +501,17 @@ impl Research {
     }
 
     fn selected(&self, conn: &Connection) -> Result<Option<String>> {
+        Ok(self.selection(conn)?.0)
+    }
+
+    fn selection(&self, conn: &Connection) -> Result<(Option<String>, &'static str)> {
         // Process overrides are never persisted. An explicit in-session save
         // or switch takes precedence, including across clones of this service.
         if self.external.startup_selection.load(Ordering::SeqCst) {
-            return Ok(self.external.selected.clone());
+            return Ok((
+                self.external.selected.clone(),
+                self.external.sources.selection(),
+            ));
         }
         // A present but unreadable choice is a deliberate stop. Only an
         // absent row can inherit an external default, which may be remote.
@@ -501,9 +520,15 @@ impl Research {
                 Ok(row.get_ref(0)?.as_str().ok().map(str::to_owned))
             })
             .optional()?;
-        Ok(saved
-            .unwrap_or_else(|| self.external.selected.clone())
-            .filter(|s| name(s).as_ref() == Ok(s)))
+        let (id, source) = match saved {
+            Some(id) => (id, "saved"),
+            None if self.external.selected.is_some() => (
+                self.external.selected.clone(),
+                self.external.sources.selection(),
+            ),
+            None => (None, "none"),
+        };
+        Ok((id.filter(|s| name(s).as_ref() == Ok(s)), source))
     }
 
     pub(super) fn current(&self) -> Result<Option<Profile>> {
@@ -539,9 +564,13 @@ impl Research {
     }
 
     pub fn providers(&self) -> Result<Vec<ProviderInfo>> {
+        Ok(self.providers_with_source()?.0)
+    }
+
+    fn providers_with_source(&self) -> Result<(Vec<ProviderInfo>, &'static str)> {
         let mut conn = connect(&self.db)?;
         let tx = conn.transaction()?;
-        let current = self.selected(&tx)?;
+        let (current, source) = self.selection(&tx)?;
         let mut profiles = self
             .external
             .profiles
@@ -561,7 +590,7 @@ impl Research {
                 }
             }
         }
-        Ok(profiles.into_values().collect())
+        Ok((profiles.into_values().collect(), source))
     }
 
     pub fn save_provider(&self, edit: ProviderEdit) -> Result<ProviderInfo> {

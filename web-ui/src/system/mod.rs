@@ -3,6 +3,7 @@ mod endpoint;
 mod logs;
 mod permissions;
 mod providers;
+mod sources;
 #[cfg(test)]
 mod tests;
 
@@ -286,6 +287,7 @@ fn installation_mode(section: &Value) -> &'static str {
 }
 
 fn diagnostic(topic: &str, section: &Value) {
+    let disclosure = (topic == "config").then(sources::Disclosure::capture);
     let container = reset(&format!("diagnose-{topic}-info"));
     let ok = section["ok"] == true;
     let label = match (topic, ok) {
@@ -313,6 +315,9 @@ fn diagnostic(topic: &str, section: &Value) {
             }
             if let Some(bytes) = section["log_limit"].as_u64() {
                 child(&container, "p", "", &format!("日志上限为 {bytes} 字节。"));
+            }
+            if let Some(state) = disclosure {
+                state.render(&container, section);
             }
         }
         "llm" => {

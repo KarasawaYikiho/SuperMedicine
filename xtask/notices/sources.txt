@@ -39,3 +39,16 @@ wasm-tools-LICENSE-*.txt retain the workspace licenses from
 https://github.com/bytecodealliance/wasm-tools/tree/76927bf4bdbddf4b15f835c5eddfffbdfe3bdbd5
 The v1.245.1 tag pins wasmparser and wasm-encoder to 0.245.1. The generator
 checks the original bytes and the published license expression.
+
+The following member archives omit their workspace license. The revision
+for each file comes from .cargo_vcs_info.json in the locked .crate archive.
+Verify the original bytes and update xtask/src/notices/pinned.rs together
+with the relevant member versions when the upstream license changes.
+
+math-core-LICENSE.txt / math-core and math-core-renderer-internal 0.9.1 / MIT
+https://raw.githubusercontent.com/tmke8/math-core/967839058e85bce488483799ce3c185c40dda556/LICENSE
+SHA-256 4522db391501c9fde3553b377a9cec8bdd05eb80dd0bb3df51d9e44c3e4c8f2f
+
+alloc-stdlib-LICENSE.txt / alloc-stdlib 0.2.4 / BSD-3-Clause
+https://raw.githubusercontent.com/dropbox/rust-alloc-no-stdlib/ae42d22078b98549e987d2f03d12df7b984fde47/LICENSE
+SHA-256 c0c56f26d9c051cac4d200c34c84e7ae9aaa853e01a982a1df08b09931e518ae

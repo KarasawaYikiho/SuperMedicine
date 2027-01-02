@@ -71,7 +71,7 @@ jobs:
           check-latest: true
       - name: R for imported tool tests
         if: runner.os == 'Linux'
-        uses: r-lib/actions/setup-r@1e03434f9fdf4224c0fdecbfa86c12cc9505979a # v2
+        uses: r-lib/actions/setup-r@1e03434f9fdf4224c0fdecbfa86c12cc9505979a # v2.14.1
         with:
           r-version: release
       - name: Rust and interpreter tests
@@ -91,12 +91,14 @@ jobs:
       - name: Check the CLI without desktop support
         if: runner.os == 'Windows'
         run: cargo check --locked -p supermedicine --no-default-features --all-targets
-      - name: Build the local server
+      - name: Build the local server and browser test driver
         if: runner.os == 'Linux'
-        run: cargo build --locked -p supermedicine --bin supermedicine
+        run: cargo build --locked -p supermedicine --bin supermedicine -p supermedicine-xtask --bin supermedicine-xtask
       - name: Exercise WebAssembly in headless Chrome
         if: runner.os == 'Linux'
-        run: cargo run --locked -p supermedicine-xtask -- browser --bin target/debug/supermedicine
+        run: |
+          target/debug/supermedicine-xtask browser --bin target/debug/supermedicine --scenario diagnostics
+          target/debug/supermedicine-xtask browser --bin target/debug/supermedicine
 
   plots:
     name: Python and R plotting tools
@@ -110,7 +112,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.15.3"
-      - uses: r-lib/actions/setup-r@1e03434f9fdf4224c0fdecbfa86c12cc9505979a # v2
+      - uses: r-lib/actions/setup-r@1e03434f9fdf4224c0fdecbfa86c12cc9505979a # v2.14.1
         with:
           r-version: "4.6.2"
           rtools-version: none

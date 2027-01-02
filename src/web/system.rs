@@ -197,6 +197,13 @@ async fn installation_diagnostics_are_consistent_private_and_ignore_caller_paths
     let config = request("/config").await;
     let llm = request("/llm").await;
     assert!(config.get("install").is_none() && config.get("providers").is_some());
+    assert_eq!(config["config_file_loaded"], false);
+    assert_eq!(config["sources"]["provider"], "none");
+    assert_eq!(config["sources"]["data_dir"], "explicit_path");
+    assert_eq!(config["sources"]["rag.top_k"], "default");
+    assert_eq!(config["env_override_keys"], json!([]));
+    assert_eq!(config["ignored_env"], json!([]));
+    assert!(!config.to_string().contains("private-library"));
     assert!(llm.get("install").is_none() && llm["network_tested"] == false);
     assert_eq!(single["mode"], "portable");
     assert_eq!(single["ok"], true);
@@ -215,6 +222,7 @@ async fn installation_diagnostics_are_consistent_private_and_ignore_caller_paths
     }
     for topic in ["", "/all"] {
         let all = request(topic).await;
+        assert_eq!(all["config"]["sources"], config["sources"]);
         assert_eq!(all["install"]["checks"], single["checks"]);
         assert_eq!(all["install"]["mode"], single["mode"]);
     }

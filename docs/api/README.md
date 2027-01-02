@@ -49,6 +49,7 @@ Invoke-RestMethod -Uri "$api/workspaces/demo/papers" -Headers $headers
 | `POST /figure`、`POST /standards` | 提交含 `action` 和 `params` 的对象 |
 | `GET /permissions`、`GET /diagnose` | 查看路径策略和本地诊断 |
 | `GET /diagnose/install` | 读取安装方式、文件核对结果和内嵌资源状态 |
+| `GET /diagnose/config` | 查看配置来源 `sources`、生效环境项 `env_override_keys` 和未采用的设置 `ignored_env` |
 | `GET /logs`、`GET /logs/{name}` | 列出报告并读取脱敏日志。支持 `session_id`、`level`、`source`、`event`、`limit` 和 `after` |
 | `POST /logs` | 写入 `message`，可选 `level` 和 `session_id`。服务端生成事件、来源和时间 |
 
