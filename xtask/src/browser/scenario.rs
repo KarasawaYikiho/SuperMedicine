@@ -489,6 +489,10 @@ fn reader_chat(page: &mut Page) -> Result<()> {
     page.click("#reader-threads")?;
     page.fill("#thread-search", "verified report issued")?;
     page.text("#thread-list .thread-row.active", "第 1 页选文")?;
+    // Chromium clears a nonempty search field before cancelling the modal.
+    page.key("Escape", 0)?;
+    page.value("#thread-search", "")?;
+    page.until("#thread-dialog", "e.open")?;
     page.key("Escape", 0)?;
     page.until("#thread-dialog", "!e.open")?;
     page.text("#reader-excerpt", "Verified report issued")?;
