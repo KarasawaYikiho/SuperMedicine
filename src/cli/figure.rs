@@ -1,5 +1,5 @@
 //! Only this command accepts a host path. The shared service receives bytes.
-use super::{Error, Result, Value, input, io, json, parse};
+use super::{Error, Result, Value, input, io, json, parameters};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::{
     fs,
@@ -47,7 +47,7 @@ fn read(path: &Path) -> Result<Vec<u8>> {
 
 pub(super) fn run(action: &str, path: Option<&Path>) -> Result<Value> {
     let Some(path) = path else {
-        return execute(action, parse()?);
+        return execute(action, parameters(action, &input(2 * 1024 * 1024)?)?);
     };
     let format = path
         .extension()
@@ -62,7 +62,7 @@ pub(super) fn run(action: &str, path: Option<&Path>) -> Result<Value> {
     let mut params = if raw.trim().is_empty() {
         json!({})
     } else {
-        serde_json::from_str(&raw).map_err(|_| Error::Invalid("请用 JSON 对象指定图表选项。"))?
+        parameters(action, &raw)?
     };
     if !params.is_object() || params.get("file").is_some() {
         return Err(Error::Invalid("仅能选择一个输入文件。"));

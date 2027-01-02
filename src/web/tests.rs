@@ -9,6 +9,7 @@ mod chat_archives;
 mod conversation;
 mod logs;
 mod notes;
+mod numeric_json;
 mod providers;
 mod reader;
 mod studies;

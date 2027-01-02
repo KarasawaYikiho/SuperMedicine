@@ -63,8 +63,16 @@ fn external_example(meta: &Value) -> Value {
     params
 }
 
-fn parse(text: &str) -> Result<Value, String> {
-    let data: Value = serde_json::from_str(text).map_err(|e| {
+fn parse(text: &str, numeric: bool) -> Result<Value, String> {
+    let data: Value = if numeric {
+        crate::statistics::numeric_json::parse(text)
+    } else {
+        serde_json::from_str(text)
+    }
+    .map_err(|e| {
+        if e.line() == 0 {
+            return "请检查参数中的数值范围和精度，或减少嵌套层数。".to_owned();
+        }
         format!(
             "第 {} 行第 {} 列的 JSON 格式有误，请检查引号、逗号和括号。",
             e.line(),
@@ -210,7 +218,10 @@ pub(super) async fn prepare(tool: &Tool, meta: &Value) -> Ui {
         if let Some(output) = output {
             format = output.value();
         }
-        let params = match parse(&text) {
+        let params = match parse(
+            &text,
+            native && crate::statistics::numeric_json::numeric_tool(&tool.id),
+        ) {
             Ok(data) => data,
             Err(message) => {
                 error = message;
@@ -289,10 +300,13 @@ mod tests {
             request(true, &p, "ignored", "ignored"),
             json!({"dry_run":true,"parameters":p})
         );
-        assert!(parse("[]").is_err());
-        assert!(parse("null").is_err());
-        assert!(parse("bad").is_err());
-        assert!(parse("{}").is_ok());
+        assert!(parse("[]", false).is_err());
+        assert!(parse("null", false).is_err());
+        assert!(parse("bad", false).is_err());
+        assert!(parse("{}", false).is_ok());
+        let original = r#"{"data":[9.007199254740993e15]}"#;
+        assert!(parse(original, true).unwrap_err().contains("精度"));
+        assert!(parse(original, false).is_ok());
     }
     #[test]
     fn confirmation_is_bound_to_identity_and_exact_example_semantics() {

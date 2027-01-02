@@ -170,6 +170,76 @@ fn file_workflow_round_trips_spec_and_places_multiple_labels() {
 }
 
 #[test]
+fn json_chart_files_validate_the_selected_spec_before_float_conversion() {
+    let spec =
+        r#"{"series":[{"name":"9007199254740993","values":[0.1,null,1.0000000000000002e16]}]}"#;
+    let report = format!(r#"{{"output":{{"summary":9007199254740993,"spec":{spec}}}}}"#);
+    for text in [spec, report.as_str()] {
+        let p = json!({"file":file("json",text.as_bytes())});
+        let profile = execute("figure-profile.profile", p).unwrap();
+        let series = &profile["output"]["profile"]["columns"][0];
+        assert_eq!(series["name"], "9007199254740993");
+        assert_eq!(series["n"], 2);
+        assert_eq!(series["max"], 10000000000000002.);
+        for bad in ["9.007199254740993e15", "-9007199254740993", "1e-999"] {
+            let raw = text.replace("1.0000000000000002e16", bad);
+            let p = json!({"file":file("json",raw.as_bytes())});
+            assert!(validate("figure-profile.profile", &p).is_err());
+            assert!(execute("figure-profile.profile", p).is_err());
+        }
+    }
+}
+
+#[test]
+fn tabular_profile_checks_numeric_precision_but_preserves_text_categories() {
+    for raw in [
+        "9007199254740993.0",
+        "-9.007199254740993e15",
+        "90071992547409930e-1",
+    ] {
+        let csv = format!("x,y\n1,{raw}\n2,3");
+        let params = json!({"file":file("csv", csv.as_bytes())});
+        assert!(
+            validate("figure-profile.profile", &params).is_err(),
+            "{raw}"
+        );
+        assert!(execute("figure-profile.profile", params).is_err(), "{raw}");
+        let tsv = format!("x\ty\n{raw}\t1\n2\t3");
+        let mut params = json!({"file":file("tsv", tsv.as_bytes()),"kind":"scatter"});
+        assert!(
+            execute("figure-profile.profile", params.clone()).is_err(),
+            "{raw}"
+        );
+        params["kind"] = json!("bar");
+        assert!(execute("figure-profile.profile", params).is_ok(), "{raw}");
+    }
+}
+
+#[test]
+fn csv_profile_preserves_reordered_columns_and_pairwise_complete_rows() {
+    let csv = b"t,A,B,C\n1,0,8,NA\n2,1,,3\n3,2,4,2\n4,null,2,1\n5,4,0,0";
+    let params = json!({"file":file("csv",csv),"columns":["C","A","B"]});
+    let out = execute("figure-profile.profile", params).unwrap();
+    let p = &out["output"]["profile"];
+    assert_eq!(p["n_rows"], 5);
+    for (i, name) in ["C", "A", "B"].into_iter().enumerate() {
+        assert_eq!(p["columns"][i]["name"], name);
+        assert_eq!(p["columns"][i]["n"], 4);
+        assert_eq!(p["columns"][i]["missing"], 1);
+    }
+    for (i, (a, b, r)) in [("C", "A", -1.), ("C", "B", 1.), ("A", "B", -1.)]
+        .into_iter()
+        .enumerate()
+    {
+        let pair = &p["pearson_pairwise_complete"][i];
+        assert_eq!(pair["a"], a);
+        assert_eq!(pair["b"], b);
+        assert_eq!(pair["n"], 3);
+        assert!((pair["r"].as_f64().unwrap() - r).abs() < 1e-12);
+    }
+}
+
+#[test]
 fn workflow_stops_at_qa_before_exporting_unreadable_categories() {
     let names: Vec<_> = (1..=128).map(|i| format!("category {i}")).collect();
     let report = execute(

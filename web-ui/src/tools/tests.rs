@@ -14,6 +14,22 @@ fn projection_and_contingency_tables_do_not_fall_back_to_missing_counts() {
 }
 
 #[test]
+fn contingency_preview_and_csv_distinguish_numeric_and_text_levels() {
+    let out = json!({"levels":[["1",1],[2,"2"]],"observed":[[2,1],[3,1]]});
+    let preview = table(&out, 1).unwrap();
+    assert_eq!(preview.heading, ["观测频数", "数值 · 2", "文本 · 2"]);
+    assert_eq!(preview.rows[0], ["文本 · 1", "2", "1"]);
+    let full = table(&out, usize::MAX).unwrap();
+    assert_eq!(preview.heading, full.heading);
+    assert_eq!(preview.rows[0], full.rows[0]);
+    assert_eq!(full.rows[1], ["数值 · 1", "3", "1"]);
+    assert_eq!(
+        full.csv(),
+        "\u{feff}\"观测频数\",\"数值 · 2\",\"文本 · 2\"\r\n\"文本 · 1\",\"2\",\"1\"\r\n\"数值 · 1\",\"3\",\"1\"\r\n"
+    );
+}
+
+#[test]
 fn quality_and_claim_checks_disable_every_download() {
     for bad in [
         json!({"status":"error"}),

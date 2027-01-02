@@ -7,7 +7,7 @@ use axum::{
     routing::{get, post},
 };
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{json, value::RawValue};
 
 pub(super) fn routes() -> Router<App> {
     Router::new()
@@ -227,18 +227,29 @@ async fn installation_diagnostics_are_consistent_private_and_ignore_caller_paths
         assert_eq!(all["install"]["mode"], single["mode"]);
     }
 }
-pub(super) async fn analysis(State(app): State<App>, Json(input): Json<Analysis>) -> Reply {
-    payload(app.blocking(move || input.run()).await?)
+pub(super) async fn analysis(State(app): State<App>, Json(input): Json<Box<RawValue>>) -> Reply {
+    payload(
+        app.blocking(move || Analysis::from_json(input.get())?.run())
+            .await?,
+    )
 }
 #[derive(Deserialize)]
 pub(super) struct Standard {
     action: String,
     params: Value,
 }
-pub(super) async fn figure(State(app): State<App>, Json(request): Json<Standard>) -> Reply {
+#[derive(Deserialize)]
+pub(super) struct FigureRequest {
+    action: String,
+    params: Box<RawValue>,
+}
+pub(super) async fn figure(State(app): State<App>, Json(request): Json<FigureRequest>) -> Reply {
     payload(
-        app.blocking(move || crate::figure::execute(&request.action, request.params))
-            .await?,
+        app.blocking(move || {
+            let params = crate::analysis::parameters(&request.action, request.params.get())?;
+            crate::figure::execute(&request.action, params)
+        })
+        .await?,
     )
 }
 pub(super) async fn standards(State(app): State<App>, Json(request): Json<Standard>) -> Reply {

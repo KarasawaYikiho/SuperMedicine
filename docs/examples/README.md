@@ -183,6 +183,9 @@ $body | supermedicine -w demo external run python python-data-analysis --approva
 | Alt+←、Alt+→、`/switch 2` | 按编号切换对话 |
 | `/rename 日期复核`、`/pin` | 改名或切换置顶 |
 | `/history`、`/find 关键词`、Ctrl+R | 查看或搜索最近八轮，调回上个问题 |
+| `/save 标题` | 保存最近八轮到工作区。核对轮次范围后手动输入 `YES` |
+| `/archives 关键词`、`/archive 2` | 搜索存档，按列表编号打开。省略关键词可查看全部 |
+| `/prev`、`/next`、`/back` | 在列表或长正文中翻页，返回原检索列表。用 `/history` 回到当前问答 |
 | `/context`、`/compact` | 查看用量和摘要，压缩较早轮次 |
 | `/clear`、`/delete 2` | 清空当前问答或删除指定对话，手动输入 `YES` 确认 |
 | Esc、空格、F2 | 取消请求，跳过已复核回答的显示动效，展开或收起详情 |

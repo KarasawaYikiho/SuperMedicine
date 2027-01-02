@@ -100,11 +100,7 @@ pub(super) fn source(action: &str, mut params: Value) -> Result<(Value, Value)> 
         if !super::valid(n) || n == 0. && mantissa.bytes().any(|b| matches!(b, b'1'..=b'9')) {
             return Err(DATA);
         }
-        let digits = v.trim_start_matches(['-', '+']).trim_start_matches('0');
-        if n.abs() >= 9_007_199_254_740_992.
-            && digits.bytes().all(|b| b.is_ascii_digit())
-            && format!("{:.0}", n.abs()) != digits
-        {
+        if crate::analysis::numeric_json::loses_large_digits(v, n) {
             return Err(DATA);
         }
         Ok(n)

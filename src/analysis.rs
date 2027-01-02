@@ -6,6 +6,19 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use statrs::distribution::{ChiSquared, ContinuousCDF, FisherSnedecor, StudentsT};
 mod cox;
+#[path = "../shared/statistical_json.rs"]
+pub mod numeric_json;
+
+const INVALID_JSON: Error = Error::Invalid("请检查 JSON 格式、数值范围和精度。");
+
+pub fn parameters(id: &str, raw: &str) -> Result<Value> {
+    if numeric_json::numeric_tool(id) {
+        numeric_json::parse(raw)
+    } else {
+        serde_json::from_str(raw)
+    }
+    .map_err(|_| INVALID_JSON)
+}
 
 #[derive(Deserialize)]
 #[serde(tag = "action", deny_unknown_fields)]
@@ -53,7 +66,34 @@ fn finite(v: &[f64]) -> Result<()> {
         Err(UNDEFINED)
     }
 }
+
+// The smallest nonzero f64 is 2^-1074. An exact shift of 640 bits puts
+// a tiny sample in [2^-434, 2^240) in absolute value (apart from zeros),
+// where sums of squared deviations stay representable. Keep independent
+// groups on one scale so their mean differences have the same units.
+fn rescale_tiny(columns: &mut [Vec<f64>]) -> f64 {
+    if columns
+        .iter()
+        .flatten()
+        .any(|v| v.abs() >= 2_f64.powi(-400))
+    {
+        return 1.;
+    }
+    let factor = 2_f64.powi(640);
+    for v in columns.iter_mut().flatten() {
+        *v *= factor;
+    }
+    factor
+}
+
 impl Analysis {
+    pub fn from_json(text: &str) -> Result<Self> {
+        // Keep the tagged enum's original duplicate-field and type checks.
+        serde_json::from_str::<Self>(text).map_err(|_| INVALID_JSON)?;
+        let checked = numeric_json::parse(text).map_err(|_| INVALID_JSON)?;
+        serde_json::from_value(checked).map_err(|_| INVALID_JSON)
+    }
+
     /// Shared preflight. Estimability and numerical convergence are decided
     /// during fitting, never inferred from the existence of input columns.
     pub(crate) fn validate(&self) -> Result<()> {
@@ -97,16 +137,19 @@ impl Analysis {
         self.validate()?;
         let output = match self {
             Self::Descriptive { mut data } => {
+                let scale = rescale_tiny(std::slice::from_mut(&mut data));
                 let s = Moments::new(&data);
                 data.sort_by(f64::total_cmp);
                 let n = data.len();
                 let median = (data[(n - 1) / 2] + data[n / 2]) / 2.;
-                let sd = (n > 1).then(|| s.sd());
-                json!({"count":n,"mean":s.mean,"std":sd,"min":data[0],"max":data[n-1],"median":median})
+                let sd = (n > 1).then(|| s.sd() / scale);
+                json!({"count":n,"mean":s.mean/scale,"std":sd,"min":data[0]/scale,"max":data[n-1]/scale,"median":median/scale})
             }
             Self::Welch { group1, group2 } => {
-                let a = Moments::new(&group1);
-                let b = Moments::new(&group2);
+                let mut groups = [group1, group2];
+                rescale_tiny(&mut groups);
+                let a = Moments::new(&groups[0]);
+                let b = Moments::new(&groups[1]);
                 let (na, nb) = (a.n as f64, b.n as f64);
                 let (v, w) = (a.ss / (na - 1.) / na, b.ss / (nb - 1.) / nb);
                 let se = (v + w).sqrt();
@@ -123,7 +166,8 @@ impl Analysis {
                 finite(&[p])?;
                 json!({"statistic":t,"p_value":p,"degrees_of_freedom":df,"effect_size":d})
             }
-            Self::Anova { groups } => {
+            Self::Anova { mut groups } => {
+                rescale_tiny(&mut groups);
                 let samples = groups.iter().map(|g| Moments::new(g)).collect::<Vec<_>>();
                 let k = samples.len() as f64;
                 let n = samples.iter().map(|s| s.n).sum::<usize>() as f64;
@@ -152,13 +196,23 @@ impl Analysis {
                 finite(&[p])?;
                 json!({"f_statistic":f,"p_value":p,"df_between":k-1.,"df_within":n-k})
             }
-            Self::Regression { x, y } => {
+            Self::Regression { mut x, mut y } => {
+                let sx = rescale_tiny(std::slice::from_mut(&mut x));
+                let sy = rescale_tiny(std::slice::from_mut(&mut y));
                 let a = Moments::new(&x);
                 let b = Moments::new(&y);
                 let cross = sum(x.iter().zip(&y).map(|(&x, &y)| a.center(x) * b.center(y)));
-                let slope = cross / a.ss;
-                let intercept =
-                    sum(x.iter().zip(&y).map(|(&x, &y)| (-slope).mul_add(x, y))) / x.len() as f64;
+                let scaled_slope = cross / a.ss;
+                let intercept = sum(x
+                    .iter()
+                    .zip(&y)
+                    .map(|(&x, &y)| (-scaled_slope).mul_add(x, y)))
+                    / x.len() as f64
+                    / sy;
+                let slope = scaled_slope * (sx / sy);
+                if scaled_slope != 0. && slope == 0. {
+                    return Err(UNDEFINED);
+                }
                 let r = cross / a.ss.sqrt() / b.ss.sqrt();
                 finite(&[slope, intercept, r])?;
                 json!({"slope":slope,"intercept":intercept,"r_squared":r.powi(2).min(1.),"n":x.len()})
@@ -235,11 +289,15 @@ fn survival(t: &[f64], e: &[u8], other: Option<(&[f64], &[u8])>) -> Result<Value
                 if prob <= 0.5 && median.is_none() {
                     median = Some(time)
                 }
-                let half = 1.959963984540054 * prob * greenwood.sqrt();
-                points.push(json!({"time":time,"at_risk":risk[0],"events":deaths[0],
-                    "censored":left[0]-deaths[0],"survival_prob":prob,
-                    "confidence_lower":(prob-half).max(0.),"confidence_upper":(prob+half).min(1.)}));
             }
+        }
+        // A censor-only time leaves S and its interval unchanged, but is
+        // still part of the risk table and can be the last time observed.
+        if other.is_none() {
+            let half = 1.959963984540054 * prob * greenwood.sqrt();
+            points.push(json!({"time":time,"at_risk":risk[0],"events":deaths[0],
+                "censored":left[0]-deaths[0],"survival_prob":prob,
+                "confidence_lower":(prob-half).max(0.),"confidence_upper":(prob+half).min(1.)}));
         }
         // Remove each subject exactly once, after evaluating simultaneous events.
         risk[0] -= left[0];
@@ -272,6 +330,35 @@ mod tests {
             .clone()
     }
     #[test]
+    fn direct_json_keeps_representable_boundaries_and_original_field_rules() {
+        let result = Analysis::from_json(r#"{"action":"stats.descriptive","data":[-9007199254740992,1.0000000000000002e16,-0.1]}"#)
+            .unwrap().run().unwrap();
+        assert_eq!(result["output"]["max"], 10000000000000002.);
+        assert_eq!(result["output"]["median"], -0.1);
+        let tiny =
+            Analysis::from_json(r#"{"action":"stats.descriptive","data":[0,5e-324,1e-323]}"#)
+                .unwrap()
+                .run()
+                .unwrap();
+        assert_eq!(tiny["output"]["std"], f64::from_bits(1));
+        for data in [
+            r#"{"action":"stats.descriptive","data":[1],"data":[2]}"#,
+            r#"{"action":"stats.descriptive","data":[1],"extra":"1e-999"}"#,
+            r#"{"action":"stats.regression","x":[null,1],"y":[0,1]}"#,
+            r#"{"action":"stats.anova","groups":[[1,2],[-9.007199254740993e15,3]]}"#,
+            r#"{"action":"r.survival.km","times":[1],"events":[1.0]}"#,
+        ] {
+            assert!(Analysis::from_json(data).is_err(), "{data}");
+        }
+        let extension = r#"{"note":"1e-999","score":9007199254740993}"#;
+        assert_eq!(
+            parameters("standard.citation.ama", extension).unwrap(),
+            serde_json::from_str::<Value>(extension).unwrap()
+        );
+        assert!(parameters("data.descriptive", extension).is_err());
+    }
+
+    #[test]
     fn numerical_anova_keeps_small_but_representable_f_tails() {
         // For (df1, df2) = (1, 2), CDF(F) = sqrt(F / (F + 2)).
         // Rationalize 1 - CDF in the upper tail to keep the tiny difference.
@@ -286,6 +373,61 @@ mod tests {
                 "F={f} p={p} expected={expected}"
             );
         }
+    }
+
+    #[test]
+    fn numerical_km_keeps_censor_only_times_and_the_last_observation() {
+        let km = run(json!({"action":"r.survival.km","times":[4,1,3,2],"events":[0,1,0,1]}));
+        assert_eq!(km["total_subjects"], 4);
+        assert_eq!(km["total_events"], 2);
+        assert_eq!(km["median_survival"], 2.);
+        let rows = km["time_points"].as_array().unwrap();
+        assert_eq!(rows.len(), 4);
+        for (i, row) in rows.iter().enumerate() {
+            assert_eq!(row["time"], (i + 1) as f64);
+            assert_eq!(row["at_risk"], 4 - i);
+            assert_eq!(row["events"], usize::from(i < 2));
+            assert_eq!(row["censored"], usize::from(i >= 2));
+            assert_eq!(row["survival_prob"], if i == 0 { 0.75 } else { 0.5 });
+            if i >= 2 {
+                for key in ["confidence_lower", "confidence_upper"] {
+                    assert_eq!(row[key], rows[1][key]);
+                }
+            }
+        }
+        let none = survival(&[2., 0., 2.], &[0, 0, 0], None).unwrap();
+        assert!(none["median_survival"].is_null());
+        assert_eq!(none["time_points"][0]["at_risk"], 3);
+        assert_eq!(none["time_points"][1]["censored"], 2);
+        assert_eq!(none["time_points"][1]["survival_prob"], 1.);
+    }
+
+    #[test]
+    fn numerical_tiny_observations_keep_their_spread_and_scale() {
+        let x = [1e-200, 2e-200, 3e-200];
+        let y = [4e-200, 5e-200, 6e-200];
+        let sample = run(json!({"action":"stats.descriptive","data":x}));
+        assert!(
+            (sample["std"].as_f64().unwrap() / 1e-200 - 1.).abs() < 1e-12,
+            "{sample}"
+        );
+        let fit = run(json!({"action":"stats.regression","x":x,"y":[2.,4.,6.]}));
+        assert!((fit["slope"].as_f64().unwrap() / 2e200 - 1.).abs() < 1e-12);
+        assert!((fit["r_squared"].as_f64().unwrap() - 1.).abs() < 1e-12);
+        for (predictor, slope) in [([1., 2., 3.], 1e-200), (x, 1.)] {
+            let fit = run(json!({"action":"stats.regression","x":predictor,"y":y}));
+            assert!((fit["slope"].as_f64().unwrap() / slope - 1.).abs() < 1e-12);
+            assert!((fit["intercept"].as_f64().unwrap() / 3e-200 - 1.).abs() < 1e-12);
+        }
+        let unit = f64::from_bits(1);
+        let subnormal = run(json!({"action":"stats.descriptive","data":[0.,unit,2.*unit]}));
+        for key in ["mean", "median", "std"] {
+            assert_eq!(subnormal[key], unit);
+        }
+        let t = run(json!({"action":"stats.ttest","group1":x,"group2":y}));
+        assert!((t["statistic"].as_f64().unwrap() + 3. * 1.5_f64.sqrt()).abs() < 1e-12);
+        let f = run(json!({"action":"stats.anova","groups":[x,y]}));
+        assert!((f["f_statistic"].as_f64().unwrap() - 13.5).abs() < 1e-12);
     }
 
     #[test]
@@ -346,8 +488,12 @@ mod tests {
     #[test]
     fn reference_values() {
         let km = run(json!({"action":"r.survival.km","times":[1,2,2,3,4],"events":[0,0,1,1,1]}));
-        assert_eq!(km["time_points"][0]["at_risk"], 4);
-        assert_eq!(km["time_points"][1]["survival_prob"], 0.375);
+        assert_eq!(km["time_points"][0]["at_risk"], 5);
+        assert_eq!(km["time_points"][0]["censored"], 1);
+        assert_eq!(km["time_points"][1]["time"], 2.);
+        assert_eq!(km["time_points"][1]["at_risk"], 4);
+        assert_eq!(km["time_points"][2]["time"], 3.);
+        assert_eq!(km["time_points"][2]["survival_prob"], 0.375);
         assert_eq!(km["median_survival"], 3.0);
         let lr = run(
             json!({"action":"r.survival.logrank","times1":[1],"events1":[1],"times2":[2],"events2":[1]}),

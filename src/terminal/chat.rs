@@ -1,10 +1,14 @@
 //! A cursor is accepted only after the task has finished in the original
 //! workspace. The local display history is independent of the model's budget.
+mod archives;
 mod reveal;
 mod threads;
 use super::{App, AskOptions, Error, Focus, Result, Runtime, Screen};
 use crate::app::{Context, Conversation};
+use crate::library::chat_archives::Source;
+use crate::research::Answer;
 use crate::research::progress::{self, Phase};
+pub(super) use archives::Save;
 use ratatui::{style::Style, text::Span};
 pub(super) use reveal::INTERVAL as REVEAL_MS;
 use std::{
@@ -97,7 +101,7 @@ pub(super) enum Completion {
     Page(String),
     Chat {
         context: Context,
-        turn: Option<String>,
+        turn: Option<Reply>,
     },
 }
 
@@ -116,11 +120,77 @@ struct ChatSession {
 struct Turn {
     number: usize,
     question: String,
-    answer: String,
+    answer: Reply,
     steps: Vec<&'static str>,
 }
 
+// Citation numbers refer to the original source order. Keep excerpts out of
+// the public answer even when the terminal renders them immediately after it.
+pub(super) struct Reply {
+    text: String,
+    sources: Vec<(Source, String)>,
+    citations: Vec<usize>,
+}
+
+impl Reply {
+    fn new(answer: Answer) -> Result<Self> {
+        if answer
+            .citations
+            .iter()
+            .any(|n| !(1..=answer.sources.len()).contains(n))
+        {
+            return Err(Error::Internal);
+        }
+        Ok(Self {
+            text: answer.text,
+            sources: answer
+                .sources
+                .into_iter()
+                .map(|s| {
+                    (
+                        Source {
+                            title: s.title,
+                            page: s.page,
+                        },
+                        s.text,
+                    )
+                })
+                .collect(),
+            citations: answer.citations,
+        })
+    }
+
+    fn references(&self) -> String {
+        let mut text = String::new();
+        for &n in &self.citations {
+            let (source, excerpt) = &self.sources[n - 1];
+            text.push_str(&format!(
+                "\n\n[{n}] {}   ·   第 {} 页\n{excerpt}",
+                source.title, source.page
+            ));
+        }
+        text
+    }
+}
+
+#[cfg(test)]
+impl From<&str> for Reply {
+    fn from(text: &str) -> Self {
+        Self {
+            text: text.into(),
+            sources: vec![],
+            citations: vec![],
+        }
+    }
+}
+
 impl Turn {
+    fn matches(&self, keyword: &str) -> bool {
+        self.question.to_lowercase().contains(keyword)
+            || self.answer.text.to_lowercase().contains(keyword)
+            || self.answer.references().to_lowercase().contains(keyword)
+    }
+
     fn long_question(&self) -> bool {
         self.question.contains('\n') || self.question.width() > 72
     }
@@ -148,12 +218,14 @@ impl Turn {
             body.push_str(&self.steps.join(" → "));
         }
         body.push_str("\n\n");
-        body.push_str(&self.answer);
+        body.push_str(&self.answer.text);
+        body.push_str(&self.answer.references());
     }
 }
 
 #[derive(Default)]
 pub(super) struct Transcript {
+    archives: Option<archives::Browser>,
     reveal: Option<reveal::Reveal>,
     filter: Option<String>,
     listing: bool,
@@ -171,6 +243,10 @@ fn method(context: &Context) -> &'static str {
 }
 
 impl Screen {
+    pub(super) fn browsing_archives(&self) -> bool {
+        self.page == 4 && self.transcript.archives.is_some()
+    }
+
     fn chat(&self) -> Option<&ChatSession> {
         Some(self.chats.get(&self.ws.as_ref()?.instance_id)?.current())
     }
@@ -249,12 +325,7 @@ impl Screen {
             .chat()
             .into_iter()
             .flat_map(|chat| &chat.recent)
-            .filter(|turn| {
-                filter.as_ref().is_none_or(|keyword| {
-                    turn.question.to_lowercase().contains(keyword)
-                        || turn.answer.to_lowercase().contains(keyword)
-                })
-            })
+            .filter(|turn| filter.as_ref().is_none_or(|keyword| turn.matches(keyword)))
             .collect::<Vec<_>>();
         let mut body = if filter.is_some() {
             format!("匹配 {} 轮  ·  /history 返回最近问答\n\n", matches.len())
@@ -271,7 +342,12 @@ impl Screen {
             }
             turn.append(&mut body, expanded);
         }
+        if let Some(scope) = self.chat().and_then(ChatSession::truncation) {
+            body.push_str("\n\n");
+            body.push_str(&scope);
+        }
         self.transcript = Transcript {
+            archives: None,
             reveal: None,
             filter,
             listing: false,
@@ -329,7 +405,7 @@ impl Screen {
     pub(super) fn commit_chat(
         &mut self,
         context: Context,
-        turn: Option<String>,
+        turn: Option<Reply>,
         steps: Vec<&'static str>,
     ) -> String {
         let Some(workspace) = &self.ws else {
@@ -344,7 +420,7 @@ impl Screen {
         let number = context.turns;
         chat.context = Some(context);
         if let Some(answer) = turn {
-            let answer_bytes = answer.len();
+            let answer_bytes = answer.text.len() + answer.references().len();
             let question = self.drafts[self.page].trim().to_owned();
             chat.name_from_first(&question);
             chat.recent.push_front(Turn {
@@ -378,9 +454,15 @@ impl Screen {
         if self.focus == Focus::Consent && self.removal.is_some() {
             return self.confirm_removal(app, ws, instance);
         }
+        if self.focus == Focus::Consent && self.archive_save.is_some() {
+            return self.confirm_archive(app, ws, instance);
+        }
         let compact = value == "/compact";
+        if self.browsing_archives() && (!value.starts_with('/') || compact) {
+            return Err(Error::Invalid("存档只读。按 Esc 返回当前对话，保留输入。"));
+        }
         if value.starts_with('/') && (!compact || self.context().is_none_or(|c| c.retained == 0)) {
-            return self.local_chat(&value);
+            return self.local_chat(app, &value);
         }
         let cursor = self.context().map(|c| c.cursor.clone());
         let options = if self.focus == Focus::Consent {
@@ -438,20 +520,9 @@ impl Screen {
                 let (answer, context) = app
                     .ask_conversation(&ws, &instance, &value, options, conversation)
                     .await?;
-                let mut text = answer.text;
-                for n in answer.citations {
-                    let item = answer
-                        .sources
-                        .get(n.checked_sub(1).ok_or(Error::Internal)?)
-                        .ok_or(Error::Internal)?;
-                    text.push_str(&format!(
-                        "\n\n[{n}] {}   ·   第 {} 页\n{}",
-                        item.title, item.page, item.text
-                    ));
-                }
                 Ok(Completion::Chat {
                     context,
-                    turn: Some(text),
+                    turn: Some(Reply::new(answer)?),
                 })
             };
             app.research

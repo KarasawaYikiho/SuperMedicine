@@ -55,6 +55,17 @@ impl ChatSession {
         }
     }
 
+    // The automatic live title may come from a turn that is no longer in
+    // the visible eight. Never carry that omitted question into a snapshot.
+    pub(super) fn archive_title(&self) -> String {
+        if !self.named
+            && let Some(first) = self.recent.back()
+        {
+            return label(&first.question, 48);
+        }
+        self.name()
+    }
+
     fn name(&self) -> String {
         if self.title.is_empty() {
             format!("新对话 {}", self.id)
@@ -67,10 +78,7 @@ impl ChatSession {
         query.is_empty()
             || self.name().to_lowercase().contains(query)
             || draft.to_lowercase().contains(query)
-            || self.recent.iter().any(|turn| {
-                turn.question.to_lowercase().contains(query)
-                    || turn.answer.to_lowercase().contains(query)
-            })
+            || self.recent.iter().any(|turn| turn.matches(query))
     }
 }
 
@@ -303,11 +311,20 @@ impl Screen {
         Ok(())
     }
 
-    pub(super) fn local_chat(&mut self, value: &str) -> Result<()> {
+    pub(super) fn local_chat(&mut self, app: &App, value: &str) -> Result<()> {
         let (command, args) = value
             .split_once(char::is_whitespace)
             .map_or((value, ""), |(cmd, args)| (cmd, args.trim()));
         match command {
+            "/pin" | "/rename" | "/delete" | "/clear" | "/save" if self.browsing_archives() => {
+                return Err(Error::Invalid(
+                    "存档只读。请用 /history 返回当前对话后再操作。",
+                ));
+            }
+            "/save" => return self.request_archive(args),
+            "/archives" | "/archive" | "/next" | "/prev" | "/back" => {
+                return self.browse_archives(app, command, args);
+            }
             "/new" if args.is_empty() => return self.change_chat(None, false),
             "/switch" => return self.change_chat(Some(number(args)?), false),
             "/clear" if args.is_empty() => {

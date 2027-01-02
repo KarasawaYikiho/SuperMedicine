@@ -98,6 +98,15 @@ fn filtered_tool_preflight_is_workspace_bound_and_emits_no_execution_receipt() {
         .submit_tool(&app, &rt, r#"rust stats.descriptive {"data":[1,3,5]}"#)
         .unwrap();
     assert!(screen.body.contains("未执行工具"));
+    assert!(
+        screen
+            .submit_tool(
+                &app,
+                &rt,
+                r#"rust stats.descriptive {"data":[9.007199254740993e15]}"#
+            )
+            .is_err()
+    );
     app.library.delete_workspace("one", "one").unwrap();
     app.library.create_workspace("one", None).unwrap();
     assert!(screen.submit_tool(&app, &rt, "list all").is_err());

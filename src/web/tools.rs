@@ -6,6 +6,7 @@ use axum::{
     routing::{get, post},
 };
 use serde::Deserialize;
+use serde_json::value::RawValue;
 
 pub(super) fn routes() -> Router<App> {
     Router::new()
@@ -78,24 +79,30 @@ async fn prepare(
     State(app): State<App>,
     headers: HeaderMap,
     Path((ws, lang, id)): ToolPath,
-    Json(data): Json<Value>,
+    Json(data): Json<Box<RawValue>>,
 ) -> Reply {
     let lib = bound(&app, &headers, &ws)?;
     payload(
-        app.blocking(move || tools::prepare(&lib, &ws, &lang, &id, data))
-            .await?,
+        app.blocking(move || {
+            let data = crate::analysis::parameters(&id, data.get())?;
+            tools::prepare(&lib, &ws, &lang, &id, data)
+        })
+        .await?,
     )
 }
 async fn run(
     State(app): State<App>,
     headers: HeaderMap,
     Path((ws, lang, id)): ToolPath,
-    Json(params): Json<Value>,
+    Json(params): Json<Box<RawValue>>,
 ) -> Reply {
     let lib = bound(&app, &headers, &ws)?;
     payload(
-        app.blocking(move || tools::run(&lib, &ws, &lang, &id, params))
-            .await?,
+        app.blocking(move || {
+            let params = crate::analysis::parameters(&id, params.get())?;
+            tools::run(&lib, &ws, &lang, &id, params)
+        })
+        .await?,
     )
 }
 async fn monitor(State(app): State<App>, headers: HeaderMap, Path(ws): Path<String>) -> Reply {

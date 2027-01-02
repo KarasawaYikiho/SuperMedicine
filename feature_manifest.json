@@ -1427,7 +1427,7 @@
       "feature_id": "plugin_provide:r.survival.km",
       "category": "plugin_provide",
       "entrypoint": "supermedicine analyze | supermedicine tool run r.survival.km",
-      "expected_result": "Reports survival estimates and the risk set at each event time, accounting for censoring.",
+      "expected_result": "Report survival estimates and the risk set at every observed time, including censor-only points and tied events.",
       "rust": {
         "status": "replacement",
         "evidence": [
@@ -4906,6 +4906,18 @@
       }
     },
     {
+      "feature_id": "terminal:conversation-archives",
+      "category": "conversation",
+      "entrypoint": "Terminal > 证据问答 > /save | /archives | /archive",
+      "expected_result": "Confirm the exact range of recent answers, save a local copy, search saved conversations and page through long entries without sending a model request.",
+      "rust": {
+        "status": "implemented",
+        "evidence": [
+          "chat_archives"
+        ]
+      }
+    },
+    {
       "feature_id": "llm:profile-repair",
       "category": "llm",
       "entrypoint": "Web / Desktop > 设置 > 模型服务 > 重新配置 | Terminal > edit",
@@ -5165,12 +5177,13 @@
       },
       "statistics": {
         "files": [
+          "shared/statistical_json.rs",
           "src/analysis.rs",
           "src/analysis/cox.rs",
           "web-ui/src/statistics/mod.rs",
           "src/web/system.rs"
         ],
-        "verify": "Compare results with reference data and reject invalid counts, missing pairs and unsupported group or event codes."
+        "verify": "Compare results with reference data, including tiny observations and censor-only times. Reject lossy large integer measurements and nonzero inputs that round to zero before calculation."
       },
       "matrix": {
         "files": [
@@ -5488,6 +5501,7 @@
           "shared/chat_archive.rs",
           "src/library/chat_archives.rs",
           "src/cli/archives.rs",
+          "src/terminal/chat/archives.rs",
           "src/web/chat_archives.rs",
           "web-ui/src/chat/switcher/archives.rs",
           "web-ui/src/chat/switcher/archives/record.rs",

@@ -3,6 +3,8 @@
 mod data;
 mod figures;
 mod input;
+#[path = "../../../shared/statistical_json.rs"]
+pub(crate) mod numeric_json;
 mod results;
 #[path = "../../../src/figure/table.rs"]
 mod table;

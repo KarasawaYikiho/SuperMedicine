@@ -1,6 +1,14 @@
 # Changelog
 
-Source version **Beta0.6.10**.
+Source version **Beta0.6.11**.
+
+## [Beta0.6.11]
+
+- 终端支持保存最近八轮问答、检索工作区存档并翻页阅读。存档确认会显示实际保存范围。
+- 修复极小量级样本的标准差、组间比较和回归计算。Kaplan–Meier 风险表保留只有删失、没有事件的时点。
+- 统计和绘图在读取 JSON、CSV 或 TSV 时检查数值精度。超出表示范围的数值会提示核对，文本标签保留原样。
+
+[终端问答](docs/examples/README.md#在终端工作台操作) · [统计与绘图](docs/guides/WEB.md#统计与绘图)
 
 ## [Beta0.6.10]
 

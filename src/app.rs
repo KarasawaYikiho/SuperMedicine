@@ -5,7 +5,10 @@ mod pdf_preview;
 mod permissions;
 mod reader;
 use crate::{
-    library::{Library, LibraryError},
+    library::{
+        Library, LibraryError,
+        chat_archives::{Snapshot, Summary},
+    },
     research::{Answer, AskOptions, Evidence, Research, ResearchError},
 };
 pub use conversation::{Context, Conversation};
@@ -246,6 +249,18 @@ impl App {
         })
         .await
         .map_err(|_| Error::Internal)?
+    }
+    /// Check the workspace generation before consulting local credentials.
+    /// The bound library checks it again inside the write transaction.
+    pub(crate) fn save_chat_archive(
+        &self,
+        library: &Library,
+        ws: &str,
+        input: Snapshot,
+    ) -> Result<Summary> {
+        library.workspace(ws)?;
+        self.research.check_archive_credential(input.fields())?;
+        Ok(library.save_chat_archive(ws, input)?)
     }
     pub fn settings(&self) -> Result<Value> {
         Ok(

@@ -112,6 +112,10 @@ fn reject_nonfinite_underflow_and_inexact_large_integer() {
         "1e51",
         "1e-999",
         "9007199254740993",
+        "9007199254740993.0",
+        "-009007199254740993.000",
+        "9.007199254740993e15",
+        "+90071992547409930E-1",
         "Infinity",
         "\"\"",
     ] {
@@ -125,6 +129,15 @@ fn reject_nonfinite_underflow_and_inexact_large_integer() {
     assert_eq!(
         request("-3   .4 +5e-3 10000000000000002", "stats.descriptive", None).unwrap()["data"],
         json!([-3., 0.4, 0.005, 10000000000000002.])
+    );
+    assert_eq!(
+        request(
+            "1.0000000000000002e16 -9007199254740992.00 1e50",
+            "stats.descriptive",
+            None
+        )
+        .unwrap()["data"],
+        json!([10000000000000002., -9007199254740992., 1e50])
     );
 }
 
@@ -202,6 +215,29 @@ fn chart_uses_only_selected_series_and_never_reorders_observations() {
     );
     assert!(request("1,1e-51", "scatter", Some(&[0, 1])).is_err());
 }
+#[test]
+fn csv_keeps_the_final_censor_only_time_and_risk_set() {
+    let report = json!({"action":"r.survival.km","output":{
+        "total_subjects":3,"total_events":1,"median_survival":null,
+        "time_points":[
+            {"time":1,"at_risk":3,"events":1,"censored":0,"survival_prob":2./3.},
+            {"time":4,"at_risk":2,"events":0,"censored":2,"survival_prob":2./3.}
+        ]
+    }});
+    let t = table(&super::results::csv(&report), true);
+    assert_eq!(t.rows.len(), 2);
+    for (name, expected) in [("时间", "4"), ("在险", "2"), ("事件", "0"), ("删失", "2")] {
+        let col = t
+            .names
+            .as_ref()
+            .unwrap()
+            .iter()
+            .position(|s| s == name)
+            .unwrap();
+        assert_eq!(t.rows[1][col], expected);
+    }
+}
+
 #[test]
 fn csv_includes_all_rows_at_full_precision_and_no_raw_inputs() {
     let probability = 0.01234567890123456;

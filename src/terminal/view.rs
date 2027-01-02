@@ -302,7 +302,9 @@ pub(super) fn render(frame: &mut Frame, state: &mut Screen) {
                 "确认本机导入 · 手动输入 YES · Esc 取消"
             }
             Focus::Consent if state.removal.is_some() => "确认移除 · 手动输入 YES",
+            Focus::Consent if state.archive_save.is_some() => "确认本地存档 · 手动输入 YES",
             Focus::Consent => "确认远程发送",
+            _ if state.browsing_archives() => "只读存档 · /history 返回对话",
             Focus::Editor if state.page == super::THEME => "主题设置",
             _ => HINTS[state.page],
         };

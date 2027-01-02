@@ -48,13 +48,9 @@ impl Table {
         {
             return Err(format!("{}的数值超出可计算范围。", self.at(row, col)));
         }
-        let digits = raw.trim_start_matches(['-', '+']).trim_start_matches('0');
-        if value.abs() >= 9_007_199_254_740_992.
-            && digits.bytes().all(|b| b.is_ascii_digit())
-            && format!("{:.0}", value.abs()) != digits
-        {
+        if super::numeric_json::loses_large_digits(raw, value) {
             return Err(format!(
-                "{}的整数无法精确表示。请核对精度或排除编号列。",
+                "{}的数值无法精确表示。请核对精度或排除编号列。",
                 self.at(row, col)
             ));
         }

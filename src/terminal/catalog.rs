@@ -5,7 +5,7 @@ use super::{
     tools,
 };
 use crate::external::{self, Invocation};
-use serde_json::{Value, json};
+use serde_json::json;
 use std::path::PathBuf;
 
 #[cfg(test)]
@@ -289,7 +289,7 @@ impl Screen {
             self.body = if raw.is_empty() {
                 tool_preview(&lib, &ws.id, id)?
             } else {
-                let params: Value = serde_json::from_str(raw).map_err(|_| INVALID_REQUEST)?;
+                let params = crate::analysis::parameters(id, raw).map_err(|_| INVALID_REQUEST)?;
                 let report = tools::prepare(
                     &lib,
                     &ws.id,

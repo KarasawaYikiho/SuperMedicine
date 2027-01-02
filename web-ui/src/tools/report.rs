@@ -143,6 +143,21 @@ fn cell(item: &Value) -> String {
     }
 }
 
+// The contingency test treats e.g. 1 and "1" as distinct categories.
+// Inspect the full axis before truncating preview rows, preserving the
+// order of first appearance and the original labels on single-type axes.
+fn category_labels(levels: &[Value]) -> Vec<String> {
+    let mixed = levels.iter().any(Value::is_number) && levels.iter().any(Value::is_string);
+    levels
+        .iter()
+        .map(|level| match level {
+            Value::Number(n) if mixed => format!("数值 · {n}"),
+            Value::String(s) if mixed => format!("文本 · {s}"),
+            _ => cell(level),
+        })
+        .collect()
+}
+
 pub(super) fn table(out: &Value, limit: usize) -> Option<Table> {
     if let Some(observed) = out["observed"].as_array().filter(|items| !items.is_empty()) {
         let labels = out["levels"][0].as_array()?;
@@ -156,13 +171,13 @@ pub(super) fn table(out: &Value, limit: usize) -> Option<Table> {
             return None;
         }
         let mut heading = vec!["观测频数".to_owned()];
-        heading.extend(columns.iter().map(cell));
+        heading.extend(category_labels(columns));
         let rows = observed
             .iter()
-            .zip(labels)
+            .zip(category_labels(labels))
             .take(limit)
             .map(|(values, label)| {
-                let mut row = vec![cell(label)];
+                let mut row = vec![label];
                 row.extend(values.as_array().into_iter().flatten().map(cell));
                 row
             })

@@ -16,7 +16,7 @@ use std::{
     path::PathBuf,
 };
 use supermedicine::{
-    analysis::Analysis,
+    analysis::{Analysis, parameters},
     app::{App, Error, Result, source_options},
     artifacts, citation, desktop, install,
     journal::{self, NoteEdit, NoteExport, NoteFormat, Scope},
@@ -680,7 +680,9 @@ pub fn run() -> Result<()> {
             confirm,
             dry_run,
         } => return print_data(install::uninstall(&target, confirm, dry_run)?),
-        Command::Analyze => return print_data(parse::<Analysis>()?.run()?),
+        Command::Analyze => {
+            return print_data(Analysis::from_json(&input(2 * 1024 * 1024)?)?.run()?);
+        }
         Command::Figure { action, file } => {
             return print_outcome(figure::run(&action, file.as_deref())?);
         }
@@ -851,11 +853,15 @@ pub fn run() -> Result<()> {
                     &ws,
                     "rust",
                     &id,
-                    json!({"dry_run":true,"parameters":parse::<Value>()?}),
+                    json!({"dry_run":true,"parameters":parameters(&id, &input(2 * 1024 * 1024)?)?}),
                 )?,
-                Tools::Run { id, dry_run: false } => {
-                    native::run(&lib, &ws, "rust", &id, parse::<Value>()?)?
-                }
+                Tools::Run { id, dry_run: false } => native::run(
+                    &lib,
+                    &ws,
+                    "rust",
+                    &id,
+                    parameters(&id, &input(2 * 1024 * 1024)?)?,
+                )?,
                 Tools::Scan(_) => unreachable!(),
             };
             print_outcome(result)

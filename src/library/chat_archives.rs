@@ -124,6 +124,10 @@ fn validate(turns: &[Turn]) -> Result<()> {
 }
 
 impl Snapshot {
+    pub(crate) fn new(title: String, turns: Vec<Turn>) -> Self {
+        Self { title, turns }
+    }
+
     pub(crate) fn fields(&self) -> impl Iterator<Item = &str> + Clone {
         std::iter::once(self.title.as_str()).chain(self.turns.iter().flat_map(|turn| {
             [turn.question.as_str(), turn.answer.as_str()]

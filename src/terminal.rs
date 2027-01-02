@@ -98,6 +98,9 @@ const HELP: &str = concat!(
     "/clear 清空当前问答    /delete [编号] 删除对话和草稿，须手动输入 YES。\n",
     "每个工作区最多 32 个对话，最多保留 16 个工作区，仅在本次终端内有效。\n",
     "/history 最近八轮     /find 关键词    Ctrl+R 调回问题\n",
+    "/save [标题] 手动输入 YES，将当前对话最近八轮保存到本地工作区。\n",
+    "/archives [关键词] 检索存档标题和问答，/archive 编号 只读查看。\n",
+    "/next 下一页，/prev 上一页，/back 返回存档列表，/history 返回当前对话。\n",
     "Ctrl+J 或 Shift+Enter 换行，粘贴保留分段。最多 4000 字。\n",
     "F2 展开或收起完整问题和处理步骤。Esc 取消问答并保留草稿。\n",
     "历史达到 80% 时自动生成摘要，模型不可用时在本机提取。\n\n",
@@ -121,7 +124,7 @@ const HINTS: [&str; PAGES.len()] = [
     "工作区 ID 或 +ID 名称",
     "文件路径、#编号 页码 或 search:关键词",
     "检索词",
-    "输入问题 · F3 对话列表",
+    "输入问题 · F3 对话 · /archives 存档",
     "标题 | 笔记内容",
     "Enter 刷新最近记录",
     "+名称 新建 · edit 名称 编辑 · 名称 切换",
@@ -185,6 +188,7 @@ struct Screen {
     parked: HashMap<String, [String; SCOPED_INPUTS.len()]>,
     chats: HashMap<String, ChatBook>,
     removal: Option<Removal>,
+    archive_save: Option<chat::Save>,
     transcript: Transcript,
     paper_ids: Vec<String>,
     template_ids: Vec<String>,
@@ -226,6 +230,7 @@ impl Screen {
             parked: HashMap::new(),
             chats: HashMap::new(),
             removal: None,
+            archive_save: None,
             transcript: Transcript::default(),
             paper_ids: Vec::new(),
             template_ids: Vec::new(),
@@ -381,7 +386,8 @@ impl Screen {
         self.task = None;
         self.quit_after_import = false;
         self.pending = None;
-        if self.removal.take().is_some() {
+        let saving = self.archive_save.take().is_some();
+        if self.removal.take().is_some() || saving {
             self.drafts[4].clear();
         }
         self.notice.clear();
@@ -744,7 +750,7 @@ impl Screen {
         let (_, current) = self.scoped(app)?;
         self.body = format!(
             "永久删除工作区「{}」？此操作不可恢复。\n\
-             将删除 {} 篇文献、私有笔记、工具选择、问答摘要、实验记录和候选模板。\n\
+             将删除 {} 篇文献、私有笔记、工具选择、问答摘要、对话存档、实验记录和候选模板。\n\
              通用笔记、模型、全局日志及独立运行审计仍保留。\n\n\
              请手动输入完整 ID 确认删除，按 Esc 取消。\n{}",
             current.id, current.paper_count, current.id

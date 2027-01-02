@@ -30,11 +30,23 @@ pub(super) fn decode(file: &Value) -> Result<(String, Vec<u8>)> {
     Ok((input.format.to_ascii_lowercase(), bytes))
 }
 pub(super) fn specification(bytes: &[u8]) -> Result<Value> {
-    let mut v: Value = serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes))
+    let text = std::str::from_utf8(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes))
         .map_err(|_| INVALID)?;
-    if let Some(inner) = v.pointer_mut("/output/spec") {
-        v = inner.take();
+    // A saved report can also contain rounded summary statistics. Only
+    // the original specification supplies data for the next chart.
+    #[derive(Deserialize)]
+    struct Report<'a> {
+        #[serde(borrow)]
+        output: Output<'a>,
     }
+    #[derive(Deserialize)]
+    struct Output<'a> {
+        #[serde(borrow)]
+        spec: &'a serde_json::value::RawValue,
+    }
+    let source =
+        serde_json::from_str::<Report<'_>>(text).map_or(text, |report| report.output.spec.get());
+    let v = crate::analysis::numeric_json::parse(source).map_err(|_| INVALID)?;
     if !v.is_object() || v.get("series").is_none() {
         return Err(INVALID);
     }

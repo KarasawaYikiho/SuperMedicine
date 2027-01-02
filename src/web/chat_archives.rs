@@ -62,16 +62,10 @@ async fn save(
     Json(input): Json<Snapshot>,
 ) -> Reply {
     let library = bound(&app, &h, &ws)?;
-    let research = app.research.clone();
+    let service = app.clone();
     payload(
-        app.blocking(move || {
-            // Reject an obsolete handle before consulting local credentials.
-            // The write transaction checks the instance again after validation.
-            library.workspace(&ws)?;
-            research.check_archive_credential(input.fields())?;
-            Ok(library.save_chat_archive(&ws, input)?)
-        })
-        .await?,
+        app.blocking(move || service.save_chat_archive(&library, &ws, input))
+            .await?,
     )
 }
 

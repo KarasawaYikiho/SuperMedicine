@@ -227,6 +227,19 @@ fn seeded_clustering_handles_duplicates_and_rejects_empty_partitions() {
 }
 
 #[test]
+fn contingency_levels_keep_type_and_first_retained_appearance() {
+    let data = json!({"columns":["a","b"],"missing":"drop",
+        "rows":[[null,"ignored"],["1",2],[1,"2"],["1",2],["1","2"],[1,2],[1,2],[1,2]]});
+    let chi = analyze("data.chi-square", data).unwrap();
+    assert_eq!(chi["source_rows"], json!([2, 3, 4, 5, 6, 7, 8]));
+    assert_eq!(chi["n"], 7);
+    assert_eq!(chi["levels"], json!([["1", 1], [2, "2"]]));
+    assert_eq!(chi["observed"], json!([[2, 1], [3, 1]]));
+    assert_eq!(chi["df"], 1);
+    assert!((chi["statistic"].as_f64().unwrap() - 7. / 120.).abs() < 1e-12);
+}
+
+#[test]
 fn binary_model_and_independence_reference_values() {
     let mut v = json!({"columns":["x","y"],"rows":[[0,0],[0,0],[0,1],[1,0],[1,1],[1,1]]});
     let logistic = analyze("data.logistic-regression", v.clone()).unwrap();
