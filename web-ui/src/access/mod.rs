@@ -9,7 +9,7 @@ use wasm_bindgen_futures::spawn_local;
 use web_sys::{Headers, HtmlDialogElement};
 
 pub const VERIFY: &str = "/api/v1/access";
-pub const LOCKED: &str = "登录已失效。请核对操作结果后手动重试。";
+pub const LOCKED: &str = "上次操作因登录失效而中断。请核对结果后手动重试。";
 const DENIED: &str = "访问密钥无效，请重新粘贴。";
 
 thread_local! {
@@ -56,6 +56,7 @@ pub fn check_response(sent: u64, status: u16) -> Ui {
     ensure_current(sent)?;
     if status == 401 && SESSION.with_borrow(Session::protected) {
         if SESSION.with_borrow_mut(|s| s.expire(sent)) {
+            crate::chat::access_expired();
             prompt("登录已失效，请重新登录。刚才的操作不会自动重试。")?;
             return Err(LOCKED.into());
         }
@@ -137,7 +138,7 @@ fn submit() {
     if !window().is_secure_context() {
         return;
     }
-    if !SESSION.with_borrow_mut(|s| s.begin(raw.trim().to_owned())) {
+    if !SESSION.with_borrow_mut(|s| s.begin(raw)) {
         text(
             "access-status",
             "请粘贴完整的访问密钥，长度为 32 至 512 个字符。",
@@ -246,6 +247,9 @@ pub fn mount() -> Ui {
     let login = child(&form, "button", "btn btn-primary", "登录");
     login.set_id("access-submit");
     attr(&login, "type", "submit");
+    guard_secret("access-key", 512, || {
+        text("access-status", "未粘贴。请使用不含空格的单行访问密钥。");
+    })?;
     on("access-dialog", "cancel", |e| e.prevent_default())?;
     on("access-dialog", "keydown", |e| e.stop_propagation())?;
     on("access-form", "submit", |event| {
@@ -262,6 +266,7 @@ pub fn mount() -> Ui {
     // A page restored from the back-forward cache must not revive its key.
     listen(&window(), "pagehide", |_| {
         SESSION.with_borrow_mut(Session::lock);
+        crate::chat::access_expired();
         set("access-key", "");
         if let Some(root) = document().document_element() {
             flag(&root, "data-authenticated", false);

@@ -18,6 +18,88 @@ fn submit(screen: &mut Screen, app: &App, rt: &Runtime, value: &str) -> Result<(
 }
 
 #[test]
+fn unavailable_storage_does_not_prompt_for_a_secret_or_block_keyless_models() {
+    let root = tempfile::tempdir().unwrap();
+    let app = App::isolated(root.path()).unwrap();
+    let mut form = Form::start(&app, "sample", true).unwrap();
+    form.can_save_key = false;
+    for value in ["model", "openai", "http://127.0.0.1:9999/v1"] {
+        form.input = value.into();
+        form.advance().unwrap();
+    }
+    assert!(form.describe().contains("SM_MODEL_KEY_FILE"));
+    form.input = "set".into();
+    assert!(form.advance().is_err());
+    assert!(form.step == Step::KeyAction && form.edit.api_key.is_none());
+    form.input.clear();
+    form.advance().unwrap();
+    assert!(form.step == Step::Confirm && form.edit.api_key.is_none());
+}
+
+#[test]
+fn switch_previews_the_destination_and_rejects_an_updated_revision() {
+    let root = tempfile::tempdir().unwrap();
+    let app = App::isolated(root.path()).unwrap();
+    let rt = Runtime::new().unwrap();
+    let mut screen = Screen::new(None);
+    let add = |id: &str, model: &str, url: &str| {
+        app.research
+            .save_provider(ProviderEdit {
+                provider: id.into(),
+                model: model.into(),
+                base_url: url.into(),
+                api_format: "openai".into(),
+                ..Default::default()
+            })
+            .unwrap();
+    };
+    add("remote", "old-model", "https://example.invalid/v1");
+    add("local", "local-model", "http://127.0.0.1:9011/v1");
+    screen.select(7, &app);
+    screen.focus(Focus::Editor);
+    submit(&mut screen, &app, &rt, "REMOTE").unwrap();
+    assert!(screen.focus == Focus::Consent && screen.body.contains("远程模型"));
+    assert!(
+        screen.body.contains("old-model") && screen.body.contains("https://example.invalid/v1")
+    );
+    assert_eq!(app.research.status().provider, "local");
+    draw(&mut screen, 80);
+    for ch in "锚误贴".chars() {
+        screen
+            .event(
+                Event::Key(KeyEvent::new(Key::Char(ch), Mod::NONE)),
+                &app,
+                &rt,
+            )
+            .unwrap();
+        let frame = draw(&mut screen, 80);
+        assert!(frame.contains('*') && !frame.contains('锚'));
+    }
+    screen
+        .event(Event::Key(KeyEvent::new(Key::Esc, Mod::NONE)), &app, &rt)
+        .unwrap();
+    assert!(screen.provider.is_none() && screen.query.is_empty());
+    assert_eq!(app.research.status().provider, "local");
+    screen.focus(Focus::Editor);
+    submit(&mut screen, &app, &rt, "remote").unwrap();
+    add("remote", "replacement", "https://other.invalid/v1");
+    app.research.select_provider("local").unwrap();
+    assert!(matches!(
+        submit(&mut screen, &app, &rt, "YES"),
+        Err(Error::Research(ResearchError::ModelChanged))
+    ));
+    assert_eq!(app.research.status().provider, "local");
+    assert!(screen.provider.is_none() && screen.query.is_empty());
+    submit(&mut screen, &app, &rt, "remote").unwrap();
+    assert!(
+        screen.body.contains("replacement") && screen.body.contains("https://other.invalid/v1")
+    );
+    submit(&mut screen, &app, &rt, "YES").unwrap();
+    assert_eq!(app.research.status().provider, "remote");
+    assert!(!app.library.logs().unwrap().contains("锚误贴"));
+}
+
+#[test]
 fn native_ollama_canonicalizes_loopback_and_skips_the_secret_prompt() {
     let root = tempfile::tempdir().unwrap();
     let app = App::isolated(root.path()).unwrap();

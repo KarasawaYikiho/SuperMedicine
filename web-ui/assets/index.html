@@ -360,7 +360,7 @@
                 <a href="/statistics" class="btn btn-primary">打开统计分析 <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a>
             </div>
             <div>
-            <p class="section-intro">按工作区启用工具。检查参数并确认后，在本机计算。</p>
+            <p class="section-intro" id="tools-execution-help">按工作区启用工具。检查参数并确认后，在本机计算。</p>
             <div class="toolbar tools-toolbar">
                 <select id="tool-ws-select" aria-label="工具工作区" class="select-input">
                     <option value="">选择工作区</option>
@@ -621,7 +621,7 @@
                 </div>
                 <div class="form-group" id="llm-secret-field">
                     <label for="llm-api-key">API 密钥</label>
-                    <input type="password" id="llm-api-key" autocomplete="off" placeholder="留空保留已有密钥">
+                    <input type="password" id="llm-api-key" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="credential-storage" placeholder="留空保留已有密钥" disabled>
                 </div>
                 <div class="form-group" id="llm-clear-field" hidden>
                     <label><input type="checkbox" id="llm-clear-key"> 清除该提供商已保存的密钥</label>

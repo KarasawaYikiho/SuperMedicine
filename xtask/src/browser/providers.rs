@@ -97,6 +97,8 @@ pub(super) fn check(page: &mut Page, model: &Model) -> Result<()> {
     page.value("#llm-api-format", "openai")?;
     page.fill("#llm-provider-name", "local-service")?;
     page.fill("#llm-api-key", "temporary-input")?;
+    page.secret_input("#llm-api-key")?;
+    page.text("#toast-container", "单行模型密钥")?;
     page.click("#llm-local-presets [data-format=ollama]")?;
     page.value("#llm-api-format", "ollama")?;
     page.until("#llm-installed", "!e.hidden")?;

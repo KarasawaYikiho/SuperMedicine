@@ -3,6 +3,7 @@ mod endpoint;
 mod logs;
 mod permissions;
 mod providers;
+pub(crate) use providers::credential_storage;
 mod sources;
 #[cfg(test)]
 mod tests;

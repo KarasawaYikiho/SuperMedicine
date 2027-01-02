@@ -447,8 +447,9 @@ pub(super) fn render(frame: &mut Frame, state: &mut Screen) {
                 .collect::<Vec<_>>();
             frame.render_widget(Paragraph::new(lines).fg(colors.ink), inside);
             (rows.col, (rows.row - first) as u16)
-        } else if state.masked_input() {
-            // One byte per cell keeps cursor and click offsets aligned.
+        } else if state.focus == Focus::Consent || state.masked_input() {
+            // Even a rejected confirmation can contain a pasted credential.
+            // The masks use the same byte offsets as the editor.
             let mask = "*".repeat(state.text().len());
             let (text, cursor) = visible(&mask, state.cursor.min(mask.len()), inside.width);
             frame.render_widget(Paragraph::new(text).fg(colors.ink), inside);
@@ -473,6 +474,8 @@ pub(super) fn render(frame: &mut Frame, state: &mut Screen) {
             reader.hint()
         } else if state.revealing() {
             " 引用已校验，仍需人工复核   空格显示全文"
+        } else if let Some(hint) = state.submit_hint() {
+            hint
         } else if state.picking_model() && state.focus == Focus::Editor {
             " ↑↓ 选择  Enter 核对  Esc 返回"
         } else if state.picking_model() {

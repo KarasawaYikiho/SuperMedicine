@@ -128,8 +128,12 @@ pub fn mount() -> Ui {
             task(stop_service());
         }
     })?;
-    listen(&window(), "beforeunload", |event| {
-        if !LEAVING.get() && !crate::access::signing_out() && dirty() {
+    guard_unload(dirty)
+}
+
+pub(super) fn guard_unload(pending: fn() -> bool) -> Ui {
+    listen(&window(), "beforeunload", move |event| {
+        if !LEAVING.get() && !crate::access::signing_out() && pending() {
             event.prevent_default();
             if let Some(before) = event.dyn_ref::<web_sys::BeforeUnloadEvent>() {
                 before.set_return_value("还有未保存的内容。");

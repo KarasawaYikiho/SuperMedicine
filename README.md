@@ -3,7 +3,7 @@
 [简体中文](README.zh-CN.md) · [Installation and migration](docs/guides/INSTALL.md) · [Changes](CHANGELOG.md)
 
 <!-- BEGIN GENERATED: release-metadata -->
-Source version **Beta0.6.15** · [Downloads](https://github.com/KarasawaYikiho/SuperMedicine/releases)
+Source version **Beta0.6.16** · [Downloads](https://github.com/KarasawaYikiho/SuperMedicine/releases)
 <!-- END GENERATED: release-metadata -->
 
 <a id="product"></a>
@@ -24,7 +24,7 @@ Add statistical, plotting and citation tools under **分析工具**. Open **详�
 | Windows, installed | Open `SuperMedicineInstaller.exe` from the extracted folder and choose a destination. Use it again to update. |
 | Browser | Run `supermedicine web` and visit <http://127.0.0.1:8000>. |
 | Another device | [Configure HTTPS](docs/guides/INSTALL.md#https) and use the access key in each browser tab. Everyone with the key shares access to all workspaces. |
-| Terminal | Run `supermedicine tui`. Press Ctrl+K to find a page. In the library, enter `#1` to [read the first paper](docs/examples/README.md#终端阅读论文). |
+| Terminal | Run `supermedicine tui`. Press Ctrl+K to find a page. In the library, enter `#1` to [read the first paper](docs/examples/README.md#终端阅读论文). In Windows chat, Enter adds a line and F4 sends. |
 | From source | Install [rustup](https://rustup.rs/) and run `cargo run --locked -- web` from the repository root. |
 
 For an older project, back it up and [migrate its papers, confirmed notes and conversation summaries](docs/guides/INSTALL.md#native).

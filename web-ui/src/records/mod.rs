@@ -296,7 +296,9 @@ impl Editor {
         }
         self.text(
             "context",
-            if bound {
+            if bound && crate::access::required() {
+                "保存在服务器的工作区"
+            } else if bound {
                 "保存在本机工作区"
             } else {
                 "选择工作区后可保存，也可直接导出文件。"

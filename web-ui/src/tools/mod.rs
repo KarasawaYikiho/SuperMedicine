@@ -422,6 +422,12 @@ async fn help() -> Ui {
 }
 
 pub fn mount() -> Result<(), JsValue> {
+    if crate::access::required() {
+        text(
+            "tools-execution-help",
+            "预检和计算会将参数发送到服务器。请确认数据可以上传。",
+        );
+    }
     let toolbar = el("btn-add-tool").parent_element().ok_or("缺少工具栏。")?;
     let guide = button(&toolbar, "tools-help", "使用说明");
     guide.set_id("tools-help");

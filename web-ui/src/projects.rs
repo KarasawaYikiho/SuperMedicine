@@ -465,17 +465,9 @@ pub async fn status() -> Ui {
         child(&r, "span", "", label);
         child(&r, "strong", "", &detail);
     }
-    text(
-        "credential-storage",
-        match field(&data, "credential_storage") {
-            "windows_dpapi_user" => "密钥由 Windows 为当前用户加密。",
-            "model_key_file" => "模型密钥使用独立的密钥文件加密。",
-            "unavailable" => {
-                "保存密钥前请设置 SM_MODEL_KEY_FILE 并重启。也可使用临时环境配置或无密钥的本机服务。"
-            }
-            _ => "",
-        },
-    );
+    if !crate::access::required() {
+        crate::system::credential_storage(field(&data, "credential_storage"));
+    }
     Ok(())
 }
 pub fn mount() -> Ui {

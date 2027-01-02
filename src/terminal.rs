@@ -11,6 +11,8 @@ mod restore;
 mod studies;
 mod theme;
 mod view;
+#[cfg(windows)]
+mod windows_input;
 
 use chat::{Activity, ChatBook, Completion, Removal, Transcript};
 pub use view::printable;
@@ -91,7 +93,7 @@ const PAGE_KEYS: [&str; PAGES.len()] = [
 ];
 const HELP: &str = concat!(
     "导航\n↑↓ 或 1–9 切换页面，Ctrl+K 搜索页面，Ctrl+T 设置主题。\n",
-    "Tab 切换编辑，Enter 提交或刷新，Esc 返回，Ctrl+C 退出。\n",
+    "Tab 切换编辑，按底栏提示提交或刷新，Esc 返回，Ctrl+C 退出。\n",
     "PageUp / PageDown 滚动，导航时 Home / End 到首尾，Ctrl+F 展开正文。\n",
     "命令面板按 ↑↓ 或 Tab 选择，Enter 打开，Esc 返回原位。\n\n",
     "问答\n/context 用量与摘要    /compact 压缩历史    /new 新对话\n",
@@ -504,12 +506,41 @@ impl Screen {
         matches!(self.page, 1 | 7 | 8 | THEME | SETTINGS)
             || (SCOPED_INPUTS.contains(&self.page) && self.ws.is_some())
     }
+    // Windows may turn pasted newlines into ordinary Enter presses. Protect
+    // every confirmation and the editors that can write or send directly.
+    fn submit_hint(&self) -> Option<&'static str> {
+        if !cfg!(windows) {
+            return None;
+        }
+        match self.focus {
+            Focus::Consent => Some(" F4 确认   Esc 取消"),
+            Focus::Editor if self.page == 4 => Some(" F4 发送或执行  Enter 换行  Esc 返回"),
+            Focus::Editor if self.provider.is_some() && !self.picking_model() => {
+                Some(" F4 下一步   Esc 取消修改")
+            }
+            Focus::Editor
+                if self.provider.is_none()
+                    && (matches!(self.page, 5 | 7 | 8 | TOOLS | THEME | SETTINGS | STUDIES)
+                        || (self.page == 1 && self.text().trim_start().starts_with('+'))
+                        || (self.page == 2 && !self.reader_request())) =>
+            {
+                Some(" F4 提交   F1 帮助   Esc 返回")
+            }
+            _ => None,
+        }
+    }
     fn summary(&mut self, app: &App) -> Result<String> {
         if self.page == THEME {
             return Ok(self.theme.describe());
         }
         if self.page == 10 {
-            return Ok(HELP.into());
+            return Ok(if cfg!(windows) {
+                format!(
+                    "Windows 下，问答中按 Enter 换行，F4 发送或执行命令。\n模型表单按 F4 进入下一步。修改书签先按 B，再按 F4。\n写入和确认操作按 F4 提交，Esc 取消。请先核对粘贴的内容。\n\n{HELP}"
+                )
+            } else {
+                HELP.into()
+            });
         }
         let lib = &app.library;
         let model = app.research.status();
@@ -848,8 +879,8 @@ impl Screen {
         Ok(())
     }
     fn confirm_workspace_deletion(&mut self, app: &App) -> Result<()> {
-        // Navigation and paste are disabled during consent. The bound library
-        // rechecks this exact generation inside the delete transaction.
+        // The bound library rechecks this exact generation inside the delete
+        // transaction. Windows also requires F4, even after a pasted ID.
         let workspace = self.workspace()?;
         if self.query != workspace.id {
             return Err(Error::Invalid(
@@ -1509,10 +1540,14 @@ impl Drop for Restore {
         let _ = disable_raw_mode();
     }
 }
-pub fn run(app: App, workspace: Option<&str>, rt: &Runtime) -> Result<()> {
+pub fn require_interactive() -> Result<()> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err(Error::Invalid("请从交互终端启动。"));
     }
+    Ok(())
+}
+pub fn run(app: App, workspace: Option<&str>, rt: &Runtime) -> Result<()> {
+    require_interactive()?;
     let mut state = restore::load(&app, workspace)?;
     let fail = |_: io::Error| Error::Invalid("终端不可用，请检查输入输出设备。");
     enable_raw_mode().map_err(fail)?;
@@ -1525,6 +1560,8 @@ pub fn run(app: App, workspace: Option<&str>, rt: &Runtime) -> Result<()> {
     )
     .map_err(fail)?;
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout())).map_err(fail)?;
+    #[cfg(windows)]
+    let mut input = windows_input::Input::default();
     loop {
         state.poll(&app);
         if state.quit_after_import && state.task.is_none() {
@@ -1544,7 +1581,12 @@ pub fn run(app: App, workspace: Option<&str>, rt: &Runtime) -> Result<()> {
         {
             continue;
         }
-        match state.event(event::read().map_err(fail)?, &app, rt) {
+        let event = event::read().map_err(fail)?;
+        #[cfg(windows)]
+        let Some(event) = input.normalize(event, &mut state) else {
+            continue;
+        };
+        match state.event(event, &app, rt) {
             Ok(true) => break,
             Err(e) => state.failure(e),
             _ => (),

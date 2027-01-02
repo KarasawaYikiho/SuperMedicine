@@ -85,6 +85,30 @@ thread_local! {
     static EDITING:RefCell<Option<Provider>>=const{RefCell::new(None)};
     static DIRTY:Cell<bool>=const{Cell::new(false)};
     static BUSY:Cell<bool>=const{Cell::new(false)};
+    static KEY_STORAGE:Cell<bool>=const{Cell::new(false)};
+}
+
+pub(crate) fn credential_storage(kind: &str) {
+    let available = matches!(kind, "windows_dpapi_user" | "model_key_file");
+    if KEY_STORAGE.replace(available) && !available {
+        revision();
+        clear_key();
+    }
+    disable(
+        "llm-api-key",
+        !available || value("llm-api-format") == "ollama",
+    );
+    text(
+        "credential-storage",
+        match kind {
+            "windows_dpapi_user" => "密钥由 Windows 为当前用户加密。",
+            "model_key_file" => "模型密钥使用独立的密钥文件加密。",
+            "unavailable" => {
+                "保存密钥前请设置 SM_MODEL_KEY_FILE 并重启。也可使用临时环境配置或无密钥的本机服务。"
+            }
+            _ => "暂时无法确认密钥保护方式，请重新连接服务。",
+        },
+    );
 }
 
 pub(super) fn pending() -> bool {
@@ -130,7 +154,7 @@ fn describe() {
     let format = value("llm-api-format");
     let native = format == "ollama";
     hide("llm-secret-field", native);
-    disable("llm-api-key", native);
+    disable("llm-api-key", native || !KEY_STORAGE.get());
     let name = value("llm-provider-name").trim().to_lowercase();
     let stored = editing(&name)
         .or_else(|| cached(&name))
@@ -303,7 +327,7 @@ async fn inspect(name: String, edit: bool) -> Ui {
         panel("llm-form", true);
         return el(if p.invalid_config {
             "llm-api-format"
-        } else if p.key_locked {
+        } else if p.key_locked && KEY_STORAGE.get() {
             "llm-api-key"
         } else {
             "llm-provider-name"
@@ -386,7 +410,10 @@ async fn save() -> Ui {
     let model = value("llm-model").trim().to_owned();
     let destination = endpoint::parse(&value("llm-base-url"), &value("llm-api-format"))?;
     let clear = input("llm-clear-key").checked();
-    let has_new_key = !value("llm-api-key").trim().is_empty();
+    let has_new_key = !value("llm-api-key").is_empty();
+    if has_new_key && !KEY_STORAGE.get() {
+        return Err("密钥存储不可用，请核对保护设置。".into());
+    }
     let token = revision();
     let original = editing(&name);
     let overwrite = original.is_none();
@@ -407,13 +434,7 @@ async fn save() -> Ui {
             }
         }
     }
-    let body = payload(
-        &name,
-        &model,
-        &destination,
-        value("llm-api-key").trim(),
-        clear,
-    )?;
+    let body = payload(&name, &model, &destination, &value("llm-api-key"), clear)?;
     set("llm-api-key", "");
     let path = prior.map_or_else(
         || format!("{PROVIDERS}?create_only=true"),
@@ -504,6 +525,9 @@ fn write(future: impl std::future::Future<Output = Ui> + 'static) {
 
 pub(super) fn mount() -> Ui {
     inventory::mount()?;
+    guard_secret("llm-api-key", 4096, || {
+        notify("未粘贴。请使用不含空格的单行模型密钥。");
+    })?;
     action("btn-refresh-llm", refresh)?;
     click("btn-add-llm", || {
         let token = revision();

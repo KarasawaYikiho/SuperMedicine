@@ -167,6 +167,29 @@ pub fn on(id: &str, name: &str, callback: impl Fn(Event) + 'static) -> Ui {
     listen(&el(id), name, callback)
 }
 
+#[path = "../../shared/credential_input.rs"]
+mod credential_input;
+
+/// A password input strips embedded CR and LF before firing the input event.
+/// Read only the text attached to this paste; never access the system clipboard.
+pub fn guard_secret(id: &str, max: usize, rejected: impl Fn() + 'static) -> Ui {
+    on(id, "drop", |event| event.prevent_default())?;
+    on(id, "paste", move |event| {
+        let data = event
+            .dyn_ref::<web_sys::ClipboardEvent>()
+            .and_then(web_sys::ClipboardEvent::clipboard_data)
+            .and_then(|data| data.get_data("text/plain").ok());
+        if data
+            .as_deref()
+            .and_then(|raw| credential_input::single_line(raw, max))
+            .is_none()
+        {
+            event.prevent_default();
+            rejected();
+        }
+    })
+}
+
 /// Chromium can blur a hidden control before or after the media query event.
 /// Handle the transition once, while the outgoing control is still known.
 pub fn on_layout_change(query: &str, callback: impl Fn(bool, Option<Element>) + 'static) -> Ui {

@@ -49,8 +49,19 @@ impl Reader {
     pub(super) fn hint(&self) -> &'static str {
         if self.menu.is_some() {
             " ↑↓ 选择  Enter 打开  Esc 返回原文"
+        } else if cfg!(windows) {
+            " ←→ 翻页  B 书签→F4  M 列表  Esc 返回"
         } else {
             " ←→ 翻页  B 书签  M 列表  Esc 返回"
+        }
+    }
+
+    #[cfg(windows)]
+    pub(super) fn confirm_bookmark(&self) -> &'static str {
+        if self.mark().is_some() {
+            "F4 删除本页书签，Esc 取消。"
+        } else {
+            "F4 添加本页书签，Esc 取消。"
         }
     }
 

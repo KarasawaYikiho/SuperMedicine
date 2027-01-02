@@ -101,6 +101,8 @@ fn check(page: &mut Page, origin: &str, dir: &Path, downloads: &Path) -> Result<
     page.mobile_viewport(Some((360, 600)))?;
     page.key("Escape", 0)?;
     locked(page)?;
+    page.secret_input("#access-key")?;
+    page.text("#access-status", "单行访问密钥")?;
     page.expect_access_denied();
     enter(page, &format!("{TEST_TOKEN}-wrong"))?;
     page.text("#access-status", "访问密钥无效")?;
@@ -177,9 +179,47 @@ fn check(page: &mut Page, origin: &str, dir: &Path, downloads: &Path) -> Result<
     page.click(".reader-link")?;
     page.text("#reader-text", "First")?;
     super::reader_layout::preview(page)?;
+    page.fill("#reader-question", "这篇文献有哪些结果？")?;
+    page.click("#reader-send")?;
+    page.text("#reader-feedback", "服务器")?;
+    page.until("#reader-settings", "e?.hidden")?;
+    page.value("#reader-question", "这篇文献有哪些结果？")?;
+    page.fill("#reader-question", "")?;
     page.click("#reader-close")?;
     println!(
         "[INFO]BROWSER_SCENARIO_PASSED: expired write, manual retry, protected upload, PDF preview and original download"
+    );
+
+    page.click("[data-tab=experiments]")?;
+    page.text("#record-context", "服务器")?;
+    page.click("[data-tab=chat]")?;
+    page.fill("#chat-input", "重新登录后仍可编辑的问题")?;
+    page.expire_busy_chat()?;
+    locked(page)?;
+    login(page)?;
+    page.text("#status-text", "已连接")?;
+    page.value("#global-ws-select", "https-test")?;
+    page.value("#chat-input", "重新登录后仍可编辑的问题")?;
+    page.until("#send-btn", "e && !e.disabled && !e.hidden")?;
+    page.fill("#chat-input", "统计分析期间保留这条草稿")?;
+    page.click("[data-tab=tools]")?;
+    page.text("#tools-execution-help", "服务器")?;
+    page.click("#tab-tools a[href='/statistics']")?;
+    page.until("#statistics-dialog", "e?.open && location.pathname === '/'")?;
+    page.text("stats:.lede", "服务器")?;
+    page.fill("stats:#values", "1\n2\n3")?;
+    page.key("Escape", 0)?;
+    page.until("#statistics-dialog", "e && !e.open")?;
+    page.click("#open-statistics")?;
+    page.value("stats:#values", "1\n2\n3")?;
+    page.fill("stats:#values", "")?;
+    page.key("Escape", 0)?;
+    page.until("#statistics-dialog", "e && !e.open")?;
+    page.click("[data-tab=chat]")?;
+    page.value("#chat-input", "统计分析期间保留这条草稿")?;
+    page.fill("#chat-input", "")?;
+    println!(
+        "[INFO]BROWSER_SCENARIO_PASSED: protected reader, interrupted chat and shared in-page statistics"
     );
 
     page.navigate_local(&format!("{origin}/statistics"))?;
@@ -188,6 +228,8 @@ fn check(page: &mut Page, origin: &str, dir: &Path, downloads: &Path) -> Result<
     login(page)?;
     page.click("#example")?;
     page.click("#sample button.primary")?;
+    page.until("#download", "e && !e.disabled")?;
+    page.reject_reload()?;
     page.until("#download", "e && !e.disabled")?;
     page.click("#access-logout")?;
     page.click(".app-dialog .btn-danger")?;

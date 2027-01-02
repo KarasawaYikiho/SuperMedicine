@@ -95,7 +95,9 @@ impl Surface {
         } else {
             hide(
                 "reader-settings",
-                !error || !(message.contains("模型") || message.contains("密钥")),
+                crate::access::required()
+                    || !error
+                    || !(message.contains("模型") || message.contains("密钥")),
             );
         }
     }
@@ -273,16 +275,15 @@ impl Surface {
         self.controls();
         render::restore(self);
     }
-    fn cancel(self) {
+    fn interrupt(self, message: &str) {
         if let Some(session) = self.current() {
             session.borrow_mut().stop();
             for row in query(&format!("#{} .pending", self.list())) {
                 row.remove();
             }
-            self.feedback("已停止接收，问题已保留。", false);
+            self.feedback(message, false);
             self.controls();
             panel::update(self);
-            self.focus();
         }
     }
     fn compose(self) -> Result<Question, JsValue> {
@@ -414,6 +415,15 @@ pub fn can_leave() -> bool {
     ALL.with_borrow(|all| all.values().all(Threads::can_leave))
         && value("chat-input").trim().is_empty()
 }
+/// Release the editors before prompting for a new login. The old operation no
+/// longer owns its signal, so its eventual completion cannot steal focus.
+pub(super) fn access_expired() {
+    for view in [Workspace, Paper] {
+        if view.busy() {
+            view.interrupt(crate::access::LOCKED);
+        }
+    }
+}
 pub fn show() {
     Workspace.controls();
     panel::update(Workspace);
@@ -448,7 +458,8 @@ pub fn mount() -> Ui {
             panel::latest(surface);
         })?;
         click(surface.name("cancel-chat", "reader-stop"), move || {
-            surface.cancel()
+            surface.interrupt("已停止接收，问题已保留。");
+            surface.focus();
         })?;
         click(
             surface.name("chat-cancel-edit", "reader-cancel-edit"),
@@ -482,10 +493,12 @@ pub fn mount() -> Ui {
             });
         }
     })?;
-    click("reader-settings", || {
-        reader::close();
-        nav::go("settings", "models");
-    })?;
+    if !crate::access::required() {
+        click("reader-settings", || {
+            reader::close();
+            nav::go("settings", "models");
+        })?;
+    }
     panel::listen_controls()?;
     render::listen_actions()
 }

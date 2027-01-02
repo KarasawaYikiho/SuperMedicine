@@ -142,15 +142,24 @@ pub fn mount() -> Result<(), JsValue> {
     let (root, dialog) = if let Some(root) = doc.query_selector("body > .study")? {
         (root, None)
     } else {
-        let Some(open) = doc.get_element_by_id("open-statistics") else {
+        if doc.get_element_by_id("open-statistics").is_none() {
             return Ok(());
-        };
+        }
         let (root, dialog) = embed(&doc)?;
-        bind(&open, "click", |event| {
-            if show().is_ok() {
+        // Both the navigation rail and the tools page open the same instance.
+        // A new document would lose the in-memory login and workspace drafts.
+        let body = doc.body().ok_or("页面尚未就绪。")?;
+        for open in all(&body, "a[href='/statistics']") {
+            bind(&open, "click", |event| {
+                if event.dyn_ref::<web_sys::MouseEvent>().is_some_and(|mouse| {
+                    mouse.ctrl_key() || mouse.meta_key() || mouse.shift_key() || mouse.alt_key()
+                }) {
+                    return;
+                }
                 event.prevent_default();
-            }
-        })?;
+                crate::nav::go("statistics", "");
+            })?;
+        }
         (root, Some(dialog))
     };
     if crate::access::required()

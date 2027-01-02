@@ -283,6 +283,10 @@ impl Research {
         self.store.kind()
     }
 
+    pub(crate) fn can_save_model_key(&self) -> bool {
+        self.store.available()
+    }
+
     /// Create once, without activating the file or modifying any existing keys.
     pub fn create_model_key_file(&self, destination: &Path) -> Result<()> {
         #[cfg(unix)]

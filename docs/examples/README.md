@@ -199,7 +199,7 @@ $body | supermedicine -w demo external run python python-data-analysis --approva
 | --- | --- |
 | ←、→ | 上一页、下一页 |
 | ↑、↓、PageUp、PageDown、滚轮 | 滚动原文 |
-| B | 添加或移除当前页的整页书签 |
+| B | 添加或移除整页书签。Windows 再按 F4 确认，Esc 取消 |
 | M | 打开整页书签列表，用 ↑、↓ 选择，Enter 跳转 |
 | F1 | 打开帮助，按 Esc 回到原来的阅读或检索位置 |
 | Esc | 从书签返回原文，或从原文返回之前的列表位置 |
@@ -208,9 +208,20 @@ $body | supermedicine -w demo external run python python-data-analysis --approva
 
 ## 在终端工作台操作
 
-运行 `supermedicine tui`。按 Ctrl+K 搜索页面。在「模型配置」输入 `+名称` 新建，或输入 `edit 名称` 修改。需要设置密钥时先输入 `set`，等隐藏输入框出现再粘贴密钥。保存前核对服务地址。
+运行 `supermedicine tui`，按 Ctrl+K 搜索页面。底栏显示当前可用的按键。
 
-输入 `ollama 名称` 新建默认本机服务，或用 `edit 名称` 编辑已保存的 Ollama 配置。在模型名称一栏按 F3，使用 ↑、↓ 或翻页键浏览。按 Enter 核对模型和地址，输入 `YES` 保存并选用。Esc 返回原输入。
+| 操作 | Windows | Linux 和 macOS |
+| --- | --- | --- |
+| 发送问题或执行斜杠命令 | F4 | Enter |
+| 问答换行 | Enter、Ctrl+J 或 Shift+Enter | Ctrl+J 或 Shift+Enter |
+| 写入笔记、导入论文、提交模型表单或确认变更 | F4 | Enter |
+| 打开页面、检索、跳转到已有书签 | Enter | Enter |
+
+确认框用掩码显示输入。按提示输入 `YES`，删除工作区时输入完整 ID，再按对应的确认键。Esc 取消。
+
+在「模型配置」输入 `+名称` 新建，或输入 `edit 名称` 修改。需要设置密钥时先输入 `set`，等隐藏输入框出现再粘贴单行密钥。输入已有服务名称时，先核对模型、本机或远程类型与地址，再输入 `YES` 确认切换。若另一窗口已更新该服务，请重新选择。
+
+输入 `ollama 名称` 新建默认本机服务，或用 `edit 名称` 编辑已保存的 Ollama 配置。在模型名称一栏按 F3，使用 ↑、↓ 或翻页键浏览。按 Enter 核对模型和地址，输入 `YES` 后确认保存并选用。Esc 返回原输入。
 
 在「工具清单」输入 `list rust`、`list python` 或 `list r`。输入 `inspect 目录` 预览本机脚本，核对摘要后手动输入 `YES` 导入。按 Esc 取消。运行脚本仍需通过本机命令行单独授权。
 

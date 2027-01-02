@@ -27,6 +27,26 @@ fn with_yaml(home: &Path, config: Value, vars: &[(&str, &str)]) -> Result<Extern
 }
 
 #[test]
+fn malformed_replacement_credentials_never_silently_reuse_or_change_a_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = Research::isolated(dir.path()).unwrap();
+    let edit = |key: &str| ProviderEdit {
+        provider: "lab".into(),
+        model: "sample".into(),
+        api_format: "openai".into(),
+        base_url: "https://example.invalid/v1".into(),
+        api_key: Some(key.into()),
+        ..Default::default()
+    };
+    let initial = app.save_provider(edit("synthetic-model-key")).unwrap();
+    for bad in [" ", "\t", " spaced", "trailing ", "two\nlines", "\r\n"] {
+        assert!(matches!(app.save_provider(edit(bad)), Err(E::Config)));
+        let current = app.current().unwrap().unwrap();
+        assert!(current.api_key == "synthetic-model-key" && current.revision == initial.revision);
+    }
+}
+
+#[test]
 fn explicit_path_is_read_only_and_unknown_sm_keys_do_not_override_settings() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();

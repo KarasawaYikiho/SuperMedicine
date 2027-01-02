@@ -230,6 +230,42 @@ impl Page {
         Ok(())
     }
 
+    /// Pause the composer's model lookup. A second request loses its credentials
+    /// while the first is still unresolved, as on a slow connection.
+    pub(super) fn expire_busy_chat(&mut self) -> Result<()> {
+        let path = "/api/v1/status";
+        self.call(
+            "Fetch.enable",
+            json!({"patterns":[{"urlPattern":format!("{}{path}", self.origin),"requestStage":"Request"}]}),
+        )?;
+        self.click("#send-btn")?;
+        self.wait_for_intercept("Missing model lookup")?;
+        let _pending = self.held_request.take().ok_or("Expected a paused lookup")?;
+        self.until("#chat-input", "e?.readOnly")?;
+        self.expect_access_denied = Some(ExpectedDenial {
+            method: "GET",
+            path,
+            network_id: None,
+        });
+        self.click("#status-bar")?;
+        self.click("#web-auth-save")?;
+        self.wait_for_intercept("Missing status refresh")?;
+        let id = self
+            .held_request
+            .take()
+            .ok_or("Expected a paused refresh")?;
+        self.call(
+            "Fetch.continueRequest",
+            json!({"requestId":id,"headers":[{"name":"X-SuperMedicine","value":"1"}]}),
+        )?;
+        self.text("#access-status", "不会自动重试")?;
+        // The old lookup must no longer own the editor, even before the
+        // browser is allowed to release any remaining intercepted requests.
+        self.until("#chat-input", "e && !e.readOnly")?;
+        self.call("Fetch.disable", json!({}))?;
+        Ok(())
+    }
+
     fn call(&mut self, method: &str, params: Value) -> Result<Value> {
         self.serial += 1;
         let mut cmd = json!({"id":self.serial,"method":method,"params":params});
@@ -306,10 +342,14 @@ impl Page {
                     && params["request"]["url"]
                         .as_str()
                         .is_some_and(|url| url.ends_with("/experiences?include_general=true"));
+                let chat_status = self.origin.starts_with("https://127.0.0.1:")
+                    && params.get("responseStatusCode").is_none()
+                    && params["request"]["method"] == "GET"
+                    && params["request"]["url"] == format!("{}/api/v1/status", self.origin);
                 if self.held_request.is_some()
                     || request.is_empty()
-                    || (!notes && params["request"]["method"] != "POST")
-                    || (!request_stage && params["responseStatusCode"] != 200)
+                    || (!chat_status && !notes && params["request"]["method"] != "POST")
+                    || (!chat_status && !request_stage && params["responseStatusCode"] != 200)
                 {
                     return Err("Unexpected intercepted request".into());
                 }
@@ -626,6 +666,33 @@ impl Page {
         )
     }
 
+    /// Dispatch only synthetic paste payloads. Never read or replace the host clipboard.
+    pub(super) fn secret_input(&mut self, selector: &str) -> Result<()> {
+        self.until(selector, "e?.type === 'password' && !e.disabled")?;
+        let probe = format!(
+            r#"(e=>{{
+                const original = e.value;
+                const paste = sample => {{
+                    const data = new DataTransfer();
+                    data.setData('text/plain', sample);
+                    return e.dispatchEvent(new ClipboardEvent('paste', {{
+                        clipboardData:data, bubbles:true, cancelable:true
+                    }}));
+                }};
+                return paste('synthetic-single-line\r\n') &&
+                    !paste('synthetic-first\r\nsynthetic-second') &&
+                    e.value === original && !document.body.innerText.includes('synthetic-second');
+            }})({})"#,
+            Self::locator(selector)
+        );
+        if self.eval(&probe)? != true {
+            return Err(
+                "The password field accepted a multi-line paste or changed its existing input"
+                    .into(),
+            );
+        }
+        Ok(())
+    }
     fn click_point(&mut self, selector: &str) -> Result<Value> {
         self.until(
             selector,

@@ -72,6 +72,15 @@ pub(super) fn check(page: &mut Page, isolated: bool) -> Result<()> {
     page.until(DETAILS, "e && !e.open")?;
     page.mobile_viewport(None)?;
     page.until("#drawer-menu", "!e.inert && innerWidth > 900")?;
+    #[cfg(unix)]
+    if isolated {
+        page.click("[data-tab=settings]")?;
+        page.click("[data-settings=models]")?;
+        page.click("#btn-add-llm")?;
+        page.text("#credential-storage", "SM_MODEL_KEY_FILE")?;
+        page.until("#llm-api-key", "e.disabled")?;
+        page.click("#btn-cancel-llm")?;
+    }
     println!("[INFO]BROWSER_SCENARIO_PASSED: configuration sources, disclosure and narrow layout");
     Ok(())
 }

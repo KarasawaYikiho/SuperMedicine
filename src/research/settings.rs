@@ -745,11 +745,7 @@ impl Research {
         if !accepts(prior.as_ref().map(Native::revision).transpose()?) {
             return Err(E::ModelChanged);
         }
-        let replacement = edit
-            .api_key
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
+        let replacement = edit.api_key.as_deref().filter(|s| !s.is_empty());
         if edit.clear_api_key && replacement.is_some() {
             return Err(E::Config);
         }

@@ -2,8 +2,8 @@
 //! Only the credential field accepts secrets. It has its own masked input.
 use super::{App, Error, Focus, Result, Screen};
 use crate::research::{
-    OLLAMA_DEFAULT, ProviderEdit, format_label, ollama_cloud, protocol, sensitive_input,
-    validated_base,
+    OLLAMA_DEFAULT, ProviderEdit, ProviderInfo, ResearchError, format_label, ollama_cloud,
+    protocol, sensitive_input, validated_base,
 };
 
 mod installed;
@@ -19,6 +19,7 @@ enum Step {
     ClearKey,
     Secret,
     Confirm,
+    Switch { remote: bool },
 }
 
 #[derive(Clone, Copy)]
@@ -28,11 +29,24 @@ enum StoredKey {
     Available,
 }
 
+impl StoredKey {
+    fn of(info: &ProviderInfo) -> Self {
+        if info.key_locked {
+            Self::Locked
+        } else if info.has_api_key {
+            Self::Available
+        } else {
+            Self::Absent
+        }
+    }
+}
+
 pub(super) struct Form {
     edit: ProviderEdit,
     revision: Option<String>,
     step: Step,
     key_status: StoredKey,
+    can_save_key: bool,
     picker: Option<installed::Picker>,
     pub(super) input: String,
 }
@@ -50,27 +64,24 @@ impl Form {
                 None,
                 StoredKey::Absent,
             ),
-            (Some((old, revision)), false) => (
-                ProviderEdit {
-                    provider: old.provider,
-                    model: old.model,
-                    base_url: old.base_url,
-                    api_format: if old.invalid_config {
-                        "openai".into()
-                    } else {
-                        old.api_format
+            (Some((old, revision)), false) => {
+                let status = StoredKey::of(&old);
+                (
+                    ProviderEdit {
+                        provider: old.provider,
+                        model: old.model,
+                        base_url: old.base_url,
+                        api_format: if old.invalid_config {
+                            "openai".into()
+                        } else {
+                            old.api_format
+                        },
+                        ..Default::default()
                     },
-                    ..Default::default()
-                },
-                Some(revision),
-                if old.key_locked {
-                    StoredKey::Locked
-                } else if old.has_api_key {
-                    StoredKey::Available
-                } else {
-                    StoredKey::Absent
-                },
-            ),
+                    Some(revision),
+                    status,
+                )
+            }
             (None, false) => return Err(Error::Invalid("没有这个提供商。输入 +名称 新建。")),
             (Some(_), true) => return Err(Error::Invalid("名称已存在。输入 edit 名称 编辑配置。")),
         };
@@ -79,6 +90,7 @@ impl Form {
             revision,
             step: Step::Model,
             key_status,
+            can_save_key: app.research.can_save_model_key(),
             picker: None,
             input: String::new(),
         })
@@ -88,16 +100,48 @@ impl Form {
         self.step == Step::Secret
     }
 
+    fn switching(app: &App, command: &str) -> Result<Self> {
+        let id = command.trim().to_lowercase();
+        let info = app
+            .research
+            .providers()?
+            .into_iter()
+            .find(|p| p.provider == id)
+            .ok_or(ResearchError::Unconfigured)?;
+        if info.invalid_config {
+            return Err(ResearchError::Config.into());
+        }
+        Ok(Self {
+            key_status: StoredKey::of(&info),
+            can_save_key: app.research.can_save_model_key(),
+            edit: ProviderEdit {
+                provider: info.provider,
+                model: info.model,
+                api_format: info.api_format,
+                base_url: info.base_url,
+                ..Default::default()
+            },
+            revision: Some(info.revision),
+            step: Step::Switch {
+                remote: info.remote,
+            },
+            picker: None,
+            input: String::new(),
+        })
+    }
+
     pub(super) fn hint(&self) -> &'static str {
         match self.step {
             Step::Model if self.can_browse() => "模型名称 · F3 已安装模型",
             Step::Model => "模型名称",
             Step::Format => "接口类型",
             Step::Address => "服务地址",
+            Step::KeyAction if !self.can_save_key => "密钥存储不可用 · 留空继续",
             Step::KeyAction => "set 输入新密钥 · clear 清除",
             Step::ClearKey => "输入 clear 确认清除旧密钥",
             Step::Secret => "API 密钥 · 隐藏输入",
             Step::Confirm => "输入 YES 保存并选用",
+            Step::Switch { .. } => "输入 YES 确认切换",
         }
     }
 
@@ -131,9 +175,16 @@ impl Form {
             Step::Address => {
                 "输入完整服务地址，远程须用 HTTPS。修改时留空保留原值。请勿在地址中填写密钥。"
             }
-            Step::KeyAction => "输入 set 后再粘贴密钥。clear 清除原密钥。直接回车保留当前状态。",
+            Step::KeyAction if !self.can_save_key => {
+                "保存密钥前请设置 SM_MODEL_KEY_FILE 并重启。无密钥的本机服务可留空继续，输入 clear 可清除旧密钥。"
+            }
+            Step::KeyAction => "输入 set 后再粘贴密钥。clear 清除原密钥。留空保留当前状态。",
             Step::ClearKey => "切换至本机 Ollama 需清除旧密钥。输入 clear 后再确认保存，Esc 取消。",
-            Step::Secret => "输入或粘贴密钥后回车。输入内容不会回显。",
+            Step::Secret => "输入或粘贴单行密钥后按底栏提示继续。输入内容不会回显。",
+            Step::Switch { remote: true } => {
+                "切换至远程模型？请核对服务地址，输入 YES 确认。切换时不会发送内容。"
+            }
+            Step::Switch { remote: false } => "切换至本机模型？请核对服务地址，输入 YES 确认。",
             Step::Confirm => {
                 "核对地址和密钥操作。手动输入 YES 保存并选用该配置。此操作不会向模型发送数据。"
             }
@@ -192,6 +243,7 @@ impl Form {
                 Step::Confirm
             }
             Step::KeyAction => match value {
+                "set" if !self.can_save_key => return Err(ResearchError::KeyFile.into()),
                 "set" => Step::Secret,
                 "clear" if self.revision.is_some() => {
                     e.clear_api_key = true;
@@ -199,9 +251,7 @@ impl Form {
                 }
                 "" => Step::Confirm,
                 _ => {
-                    return Err(Error::Invalid(
-                        "请先输入 set 再粘贴密钥，直接回车保持不变。",
-                    ));
+                    return Err(Error::Invalid("请先输入 set 再粘贴密钥，留空保持不变。"));
                 }
             },
             Step::Secret if !self.input.is_empty() => {
@@ -209,7 +259,7 @@ impl Form {
                 Step::Confirm
             }
             Step::Secret => return Err(Error::Invalid("请填写密钥，或按 Esc 取消。")),
-            Step::Confirm => return Err(Error::Forbidden),
+            Step::Confirm | Step::Switch { .. } => return Err(Error::Forbidden),
         };
         self.input.clear();
         Ok(())
@@ -218,7 +268,7 @@ impl Form {
 
 pub(super) fn list(app: &App) -> Result<String> {
     let mut lines = vec![
-        "输入 +名称 新建，edit 名称 编辑。直接输入名称即可切换。\n输入 ollama 名称 新建本机配置。新增或编辑本机 Ollama 时按 F3 选模型。\n只在隐藏输入框粘贴密钥。\n"
+        "输入 +名称 新建，edit 名称 编辑。输入名称后核对模型和地址，再输入 YES 确认切换。\n输入 ollama 名称 新建本机配置。新增或编辑本机 Ollama 时按 F3 选模型。\n只在隐藏输入框粘贴密钥。\n"
             .to_owned(),
     ];
     for p in app.research.providers()? {
@@ -310,8 +360,11 @@ impl Screen {
             self.provider = Some(form);
             self.focus(Focus::Editor);
         } else {
-            app.research.select_provider(command)?;
-            self.refresh_after_write(app);
+            let form = Form::switching(app, command)?;
+            self.body = form.describe();
+            self.drafts[7].clear();
+            self.provider = Some(form);
+            self.focus(Focus::Consent);
         }
         Ok(())
     }
@@ -322,10 +375,20 @@ impl Screen {
         }
         if self.focus == Focus::Consent {
             if self.query != "YES" {
-                return Err(Error::Invalid("请输入 YES 确认保存，或按 Esc 取消。"));
+                return Err(Error::Invalid("请输入 YES 确认，或按 Esc 取消。"));
             }
             let form = self.provider.take().ok_or(Error::Forbidden)?;
             self.focus(Focus::Editor);
+            if matches!(form.step, Step::Switch { .. }) {
+                let revision = form.revision.as_deref().ok_or(Error::Forbidden)?;
+                let result = app
+                    .research
+                    .select_provider_checked(&form.edit.provider, Some(revision));
+                self.refresh_page(app, result.is_ok());
+                result?;
+                self.notice = "已切换提供商。".into();
+                return Ok(());
+            }
             if form.step != Step::Confirm {
                 return Err(Error::Forbidden);
             }

@@ -80,7 +80,7 @@ fn mount_app() -> Result<(), JsValue> {
     appearance::mount()?;
     statistics::mount()?;
     if document().get_element_by_id("main").is_none() {
-        return Ok(());
+        return lifecycle::guard_unload(statistics::has_input);
     }
     records::mount()?;
     nav::mount()?;

@@ -1808,7 +1808,7 @@
       "feature_id": "opentui:page:llm",
       "category": "opentui",
       "entrypoint": "Ratatui > 模型配置",
-      "expected_result": "Creates, edits or switches providers. A masked field accepts credentials, manual confirmation is required and stale edits cannot overwrite a newer configuration.",
+      "expected_result": "Create, edit or switch providers. Preview the destination, enter credentials in a masked field and confirm explicitly. Reject stale edits and switches after a concurrent update.",
       "rust": {
         "status": "replacement",
         "evidence": [
@@ -5049,6 +5049,19 @@
       }
     },
     {
+      "feature_id": "terminal:windows-input",
+      "category": "terminal",
+      "entrypoint": "Windows > supermedicine tui > F4",
+      "expected_result": "Preserve pasted paragraphs and composed characters. Enter adds a line in chat. Require a separate F4 press to send, change a bookmark or accept a confirmation. Reject split model credentials.",
+      "rust": {
+        "status": "implemented",
+        "evidence": [
+          "terminal",
+          "credential_storage"
+        ]
+      }
+    },
+    {
       "feature_id": "terminal:conversation-archives",
       "category": "conversation",
       "entrypoint": "Terminal > 证据问答 > /save | /archives | /archive",
@@ -5215,10 +5228,13 @@
           "src/web/tests/access_gate.rs",
           "web-ui/src/access/mod.rs",
           "web-ui/src/access/session.rs",
+          "web-ui/src/chat/mod.rs",
+          "web-ui/src/lifecycle.rs",
+          "web-ui/src/statistics/mod.rs",
           "web-ui/src/api.rs",
           "xtask/src/browser/auth.rs"
         ],
-        "verify": "Use a disposable HTTPS listener and a pinned local certificate. Check authentication, draft recovery without replay, PDF downloads, logout and standalone statistics. Verify that local administration is unavailable."
+        "verify": "Use a disposable HTTPS listener and a pinned local certificate. Check authentication, draft recovery without replay, PDF downloads, logout and standalone statistics. A late response after login must leave focus and the draft unchanged. Verify that local administration is unavailable."
       },
       "workspace": {
         "files": [
@@ -5509,11 +5525,13 @@
       "terminal": {
         "files": [
           "src/terminal.rs",
+          "src/terminal/providers.rs",
+          "src/terminal/windows_input.rs",
           "src/terminal/reader.rs",
           "src/terminal/reader/tests.rs",
           "src/terminal/view.rs"
         ],
-        "verify": "Open a numbered search match, resize the terminal, toggle a bookmark and check it in another client. After help or a theme change, verify reading position, result order and draft caret. Reject a stale target after the paper or workspace changes."
+        "verify": "Open a numbered search match, resize the terminal, toggle a bookmark and check it in another client. After help or a theme change, verify reading position, result order and draft caret. Paste a command followed by confirmation on Windows and verify no action without F4. Change a model address in another client during confirmation and verify rejection."
       },
       "term_chat": {
         "files": [
@@ -5758,6 +5776,9 @@
       "credential_storage": {
         "files": [
           "src/cli.rs",
+          "shared/credential_input.rs",
+          "web-ui/src/dom.rs",
+          "web-ui/src/system/providers.rs",
           "src/research/credentials.rs",
           "src/research/credentials/key_file.rs",
           "src/research/settings.rs",

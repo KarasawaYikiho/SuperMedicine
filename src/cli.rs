@@ -1,6 +1,8 @@
 mod archives;
 mod backup;
 mod collections;
+#[path = "../shared/credential_input.rs"]
+mod credential_input;
 mod external;
 mod figure;
 mod harness;
@@ -751,6 +753,9 @@ pub fn run() -> Result<()> {
         }
         other => other,
     };
+    if matches!(command, Command::Tui { dry_run: false }) {
+        terminal::require_interactive()?;
+    }
     let (app, data_root) = App::open_user(cli.data_dir)?;
     let rt = tokio::runtime::Runtime::new().map_err(|_| Error::Internal)?;
     let ws = cli.workspace.as_deref();
@@ -1117,18 +1122,9 @@ fn models(app: &App, cmd: Models, rt: &tokio::runtime::Runtime) -> Result<()> {
         } => {
             let api_key = if key_stdin {
                 let raw = zeroize::Zeroizing::new(input(4098)?);
-                let value = raw
-                    .strip_suffix("\r\n")
-                    .or_else(|| raw.strip_suffix('\n'))
-                    .unwrap_or(&raw);
-                if value.is_empty()
-                    || value.len() > 4096
-                    || !value.bytes().all(|byte| byte.is_ascii_graphic())
-                {
-                    return Err(Error::Invalid(
-                        "请通过标准输入提供一行有效密钥。要移除已保存的密钥，请使用 --clear-api-key。",
-                    ));
-                }
+                let value = credential_input::single_line(&raw, 4096).ok_or(Error::Invalid(
+                    "请通过标准输入提供一行有效密钥。要移除已保存的密钥，请使用 --clear-api-key。",
+                ))?;
                 Some(value.to_owned())
             } else {
                 None
