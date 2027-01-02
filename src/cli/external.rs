@@ -5,7 +5,9 @@ use supermedicine::external;
 
 #[derive(clap::Args)]
 pub(super) struct Selection {
+    /// 脚本语言，使用 python 或 r
     language: String,
+    /// 已导入的工具 ID
     id: String,
     /// 当前工具的内容摘要，见 external show
     #[arg(long)]
@@ -38,28 +40,42 @@ impl Selection {
 #[derive(Subcommand)]
 pub(super) enum Commands {
     /// 只读核对 tool.yaml 和脚本，列出依赖与内容摘要
-    Inspect { folder: PathBuf },
+    Inspect {
+        /// 包含 tool.yaml 和入口脚本的目录
+        folder: PathBuf,
+    },
     /// 导入已核对的清单与入口脚本，使用 inspect 给出的 digest
     Import {
+        /// 已核对的工具目录
         folder: PathBuf,
+        /// 由 external inspect 返回的内容摘要
         #[arg(long)]
         digest: String,
     },
     /// 列出当前工作区导入的快照
     List {
+        /// 只列出指定语言的工具
         #[arg(long, value_parser = ["python", "r"], ignore_case = true)]
         language: Option<String>,
     },
     /// 查看已导入工具的参数与依赖
-    Show { language: String, id: String },
+    Show {
+        /// 脚本语言，使用 python 或 r
+        language: String,
+        /// 已导入的工具 ID
+        id: String,
+    },
     /// 停用当前工具并撤销旧确认，已开始的任务继续使用原快照
     Disable(Selection),
     /// 重新启用工具，运行前需要重新预检
     Enable(Selection),
     /// 用已核对的新清单和脚本替换同一工具，保留启停状态
     Replace {
+        /// 脚本语言，使用 python 或 r
         language: String,
+        /// 已导入的工具 ID
         id: String,
+        /// 包含新清单和脚本的目录
         folder: PathBuf,
         /// 新目录的内容摘要，见 external inspect
         #[arg(long)]
@@ -72,13 +88,22 @@ pub(super) enum Commands {
         revision: String,
     },
     /// 从标准输入读取 JSON，检查运行条件并生成本次调用的确认值
-    Prepare { language: String, id: String },
+    Prepare {
+        /// 脚本语言，使用 python 或 r
+        language: String,
+        /// 已导入的工具 ID
+        id: String,
+    },
     /// 以当前用户权限运行受信任的脚本，输入须与预检一致
     Run {
+        /// 脚本语言，使用 python 或 r
         language: String,
+        /// 已导入的工具 ID
         id: String,
+        /// 由 external prepare 返回的本次调用确认值
         #[arg(long)]
         approval: String,
+        /// 确认允许脚本以当前用户权限执行
         #[arg(long, required = true)]
         allow_user_code: bool,
     },

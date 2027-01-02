@@ -617,6 +617,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "conpty-oxide"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "17f99041be76720d952c719b4f405f538019fe111c3512b3b337d1261a4eee87"
+dependencies = [
+ "thiserror 2.0.31",
+ "tokio",
+ "windows-spawn",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "const-oid"
 version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4417,13 +4429,14 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "supermedicine"
-version = "0.6.17-beta.0"
+version = "0.6.18-beta.0"
 dependencies = [
  "aws-lc-rs",
  "axum",
  "base64 0.23.1",
  "cap",
  "clap",
+ "conpty-oxide",
  "constant_time_eq",
  "crossterm",
  "directories",
@@ -4465,7 +4478,7 @@ dependencies = [
 
 [[package]]
 name = "supermedicine-ui"
-version = "0.6.17-beta.0"
+version = "0.6.18-beta.0"
 dependencies = [
  "futures-channel",
  "js-sys",
@@ -5735,6 +5748,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a02baed928b12dbc90e3a37d1504af179d275e13427510f6bcded0607c9251a7"
 dependencies = [
  "windows-link 0.101.0",
+]
+
+[[package]]
+name = "windows-spawn"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2de3bd5b666ddb82bdd91c438afbe6a413fc21725d10e3e0b8d1d1c4afdd91c6"
+dependencies = [
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

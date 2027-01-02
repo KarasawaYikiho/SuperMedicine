@@ -87,6 +87,66 @@ fn paper(page: &mut Page, dir: &Path, name: &str, data: &[u8], count: usize) -> 
     page.text("#paper-import-status", "已导入")
 }
 
+pub(super) fn paper_drafts(page: &mut Page, path: &Path, owner: &str) -> Result<()> {
+    let original = fs::read(path)?;
+    page.click("#btn-add-paper")?;
+    page.upload("#paper-file", path)?;
+    page.fill("#paper-title", "选错的文件")?;
+    page.click("#btn-search-papers")?;
+    page.fill("#paper-search-source", "crossref")?;
+    page.fill("#paper-search-query", "尚未联网")?;
+    page.fill("#evidence-query", "正文检索草稿")?;
+    page.fill("#paper-ws-select", "")?;
+    page.until("#paper-file", "e.files.length === 0")?;
+    page.value("#paper-title", "")?;
+    page.value("#paper-search-query", "")?;
+    page.value("#paper-search-source", "pubmed")?;
+    page.value("#evidence-query", "")?;
+    page.until("#evidence-query", "e.disabled")?;
+    for button in ["#btn-add-paper", "#btn-search-papers"] {
+        page.click(button)?;
+        page.until("#paper-ws-select", "e===document.activeElement")?;
+        page.until("#paper-form", "!e.getClientRects().length")?;
+        page.until("#paper-search-form", "!e.getClientRects().length")?;
+    }
+    page.fill("#paper-ws-select", owner)?;
+    page.until(
+        "#paper-file",
+        "e.getClientRects().length && e.files.length===1",
+    )?;
+    page.value("#paper-title", "选错的文件")?;
+    page.until("#paper-search-query", "e.getClientRects().length")?;
+    page.value("#paper-search-query", "尚未联网")?;
+    page.value("#paper-search-source", "crossref")?;
+    page.value("#evidence-query", "正文检索草稿")?;
+    page.click("#btn-cancel-paper")?;
+    page.text(".app-dialog", "放弃本次导入")?;
+    page.key("Escape", 0)?;
+    page.until("#btn-cancel-paper", "e===document.activeElement")?;
+    page.until("#paper-file", "e.files.length===1")?;
+    page.value("#paper-title", "选错的文件")?;
+    page.click("#btn-cancel-paper")?;
+    page.click(".app-dialog .btn-danger")?;
+    page.until("#btn-add-paper", "e===document.activeElement")?;
+    page.until("#paper-form", "!e.getClientRects().length")?;
+    page.value("#paper-search-query", "尚未联网")?;
+    page.fill("#evidence-query", "")?;
+    page.fill("#paper-search-query", "")?;
+    page.fill("#paper-search-source", "pubmed")?;
+    page.click("#btn-close-paper-search")?;
+    page.until("#btn-search-papers", "e===document.activeElement")?;
+    page.click("#btn-add-paper")?;
+    page.until("#paper-file", "e.files.length===0")?;
+    page.value("#paper-title", "")?;
+    if fs::read(path)? != original {
+        return Err("Cancelling an import changed the source file".into());
+    }
+    println!(
+        "[INFO]BROWSER_SCENARIO_PASSED: unbound import, parked file, search scope, cancellation and confirmed discard"
+    );
+    Ok(())
+}
+
 fn reimport_evidence(page: &mut Page, app: &Path, dir: &Path, downloads: &Path) -> Result<()> {
     page.click("#evidence-results [data-hit]")?;
     page.click("#collection-save")?;
@@ -136,6 +196,7 @@ fn reader(page: &mut Page, app: &Path, dir: &Path, downloads: &Path) -> Result<(
     let bytes = fixture::pdf();
     let pdf = dir.join("tiny.pdf");
     fs::write(&pdf, &bytes)?;
+    paper_drafts(page, &pdf, "demo")?;
     page.click("#btn-add-paper")?;
     page.upload("#paper-file", &pdf)?;
     page.cancel_paper_upload("demo")?;
@@ -604,7 +665,21 @@ pub(super) fn open_workspace_list(page: &mut Page) -> Result<()> {
     page.until("#btn-refresh-workspaces", "e && !e.disabled")
 }
 
-fn recreate(page: &mut Page) -> Result<()> {
+fn recreate(page: &mut Page, dir: &Path) -> Result<()> {
+    page.click("[data-tab=papers]")?;
+    page.fill("#paper-ws-select", "demo")?;
+    page.click("#btn-add-paper")?;
+    page.upload("#paper-file", &dir.join("report.txt"))?;
+    page.fill("#paper-title", "上一实例")?;
+    page.click("#btn-search-papers")?;
+    page.fill("#paper-search-source", "crossref")?;
+    page.fill("#paper-search-query", "旧检索词")?;
+    page.fill("#evidence-query", "旧正文检索词")?;
+    page.fill("#paper-ws-select", "second")?;
+    page.until("#paper-file", "e.files.length===0")?;
+    page.value("#paper-title", "")?;
+    page.value("#paper-search-source", "pubmed")?;
+    page.value("#evidence-query", "")?;
     open_workspace_list(page)?;
     page.click("[data-action=delete-project][data-id=second]")?;
     page.click(".app-dialog .btn-danger")?;
@@ -614,6 +689,12 @@ fn recreate(page: &mut Page) -> Result<()> {
     page.count("[data-action=delete-project][data-id=demo]", 0)?;
     page.text("#project-count", "0")?;
     create(page, "demo", "同名新工作区")?;
+    page.until("#paper-file", "e.files.length===0")?;
+    page.value("#paper-title", "")?;
+    page.value("#paper-search-query", "")?;
+    page.value("#paper-search-source", "pubmed")?;
+    page.value("#evidence-query", "")?;
+    page.until("#paper-search-form", "!e.getClientRects().length")?;
     page.fill("#paper-filter", "")?;
     page.text("#paper-total", "0 篇")?;
     page.count("#paper-tbody .reader-link", 0)?;
@@ -681,5 +762,5 @@ pub(super) fn check(
     println!(
         "[INFO]BROWSER_SCENARIO_PASSED: template review and download, empty second workspace activity"
     );
-    recreate(page)
+    recreate(page, dir)
 }

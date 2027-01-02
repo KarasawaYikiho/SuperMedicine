@@ -70,6 +70,7 @@ pub struct Options {
 enum Action {
     /// 查看静态平台注册信息，不探测外部运行环境。
     List {
+        /// 仅列出内置的独立模式
         #[arg(long)]
         core_only: bool,
     },
@@ -78,11 +79,20 @@ enum Action {
     /// 查看本次授权范围，不返回本地路径。
     Permissions,
     /// 从标准输入读取工具参数 JSON。
-    ToolCall { tool_id: String },
+    ToolCall {
+        /// 当前宿主声明的工具 ID
+        tool_id: String,
+    },
     /// 查阅声明过的技能。
-    SkillLoad { name: String },
+    SkillLoad {
+        /// 要查阅的技能名称
+        name: String,
+    },
     /// 从标准输入读取任务 JSON。
-    SubagentDispatch { agent_id: String },
+    SubagentDispatch {
+        /// 要接收任务的角色 ID
+        agent_id: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy)]

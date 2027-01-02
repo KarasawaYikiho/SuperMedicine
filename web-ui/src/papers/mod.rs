@@ -347,9 +347,36 @@ fn cancel_upload() {
     if let Some(job) = current_upload() {
         job.abort();
         upload_controls();
-    } else {
-        panel("paper-form", false);
+        return;
     }
+    let Some(project) = projects::current() else {
+        return;
+    };
+    let file = input("paper-file").files().and_then(|f| f.get(0));
+    let title = value("paper-title");
+    task(async move {
+        if (file.is_some() || !title.trim().is_empty())
+            && !confirm(
+                "放弃本次导入？",
+                "将清除已选文件和填写的标题，磁盘上的原文件会保留。",
+            )
+            .await
+        {
+            return Ok(());
+        }
+        if !project.is_current()
+            || current_upload().is_some()
+            || value("paper-title") != title
+            || input("paper-file").files().and_then(|f| f.get(0)) != file
+        {
+            return Ok(());
+        }
+        set("paper-file", "");
+        set("paper-title", "");
+        panel("paper-form", false);
+        let _ = el("btn-add-paper").focus();
+        Ok(())
+    });
 }
 async fn upload() -> Ui {
     let project = projects::active()?;
@@ -413,10 +440,24 @@ async fn upload() -> Ui {
 }
 
 pub fn mount() -> Ui {
-    click("btn-add-paper", || {
-        panel("paper-form", true);
-        let _ = el("paper-file").focus();
-    })?;
+    for (button, form, field) in [
+        ("btn-add-paper", "paper-form", "paper-file"),
+        (
+            "btn-search-papers",
+            "paper-search-form",
+            "paper-search-query",
+        ),
+    ] {
+        click(button, move || {
+            if projects::current().is_none() {
+                warn("请先选择工作区。");
+                let _ = el("paper-ws-select").focus();
+                return;
+            }
+            panel(form, true);
+            let _ = el(field).focus();
+        })?;
+    }
     click("btn-cancel-paper", cancel_upload)?;
     click("btn-save-paper", || task(upload()))?;
     action("btn-refresh-papers", refresh_after_change)?;

@@ -9,11 +9,13 @@ use supermedicine::{
 pub(super) enum Commands {
     /// 分页查看命名表单及当前会话
     List {
+        /// 跳过指定数量的记录
         #[arg(long, default_value_t = 0)]
         offset: u32,
     },
     /// 查看表单类型和配置版本，不调用模型
     Context {
+        /// 要查看的模板或配置 ID
         #[arg(long)]
         protocol: Option<String>,
     },
@@ -25,19 +27,25 @@ pub(super) enum Commands {
         /// 替换已有配置，必须指定原版本
         #[arg(long, requires = "version_number")]
         overwrite: bool,
+        /// 被替换配置的当前修订号
         #[arg(long = "revision", requires = "overwrite")]
         version_number: Option<i64>,
     },
     /// 以模板或配置编号创建草稿，可复制已有记录
     Start {
+        /// 模板或命名配置的 ID
         #[arg(long)]
         protocol: String,
+        /// 为新草稿指定会话 ID
         #[arg(long)]
         session_id: Option<String>,
+        /// 所用命名配置的版本号
         #[arg(long)]
         config_version: Option<i64>,
+        /// 要复制的实验记录 ID
         #[arg(long, requires = "record_revision")]
         record_id: Option<String>,
+        /// 要复制的记录修订号
         #[arg(long, requires = "record_id")]
         record_revision: Option<i64>,
         /// 可多次指定本工作区的文献 ID
@@ -47,17 +55,22 @@ pub(super) enum Commands {
     /// 按会话编号查看当前或指定修订版，export 别名输出同一份完整 JSON
     #[command(visible_alias = "export")]
     Show {
+        /// 实验会话编号
         #[arg(long)]
         session_file: String,
+        /// 要查看的修订号，省略时显示最新版本
         #[arg(long)]
         revision: Option<i64>,
     },
     /// 提交草稿或复核意见。未传 --input-json 时从标准输入读取
     Submit {
+        /// 实验会话编号
         #[arg(long)]
         session_file: String,
+        /// 当前草稿的修订号
         #[arg(long)]
         revision: i64,
+        /// 本次保存草稿、提交复核、退回或归档
         #[arg(long,value_parser=["draft","review","return","archive"])]
         step: String,
         /// 草稿可传 title、fields、paper_ids，复核需传 reviewer 和 review

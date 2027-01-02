@@ -21,6 +21,31 @@ enum Surface {
 }
 use Surface::*;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Shortcut {
+    Context,
+    Find,
+    Compact,
+    New,
+    Chats,
+    Export,
+}
+
+impl Shortcut {
+    fn parse(text: &str) -> Option<Self> {
+        let text = text.trim().strip_prefix('/')?;
+        match text.to_ascii_lowercase().as_str() {
+            "" | "context" => Some(Self::Context),
+            "find" => Some(Self::Find),
+            "compact" => Some(Self::Compact),
+            "new" => Some(Self::New),
+            "chats" => Some(Self::Chats),
+            "export" => Some(Self::Export),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Owner {
     ws: String,
@@ -311,19 +336,15 @@ impl Surface {
             return;
         }
         let raw = value(self.editor());
-        let cmd = raw.trim().to_ascii_lowercase();
-        if matches!(
-            cmd.as_str(),
-            "/" | "/context" | "/find" | "/compact" | "/new" | "/chats" | "/export"
-        ) {
+        if let Some(cmd) = Shortcut::parse(&raw) {
             set(self.editor(), "");
             self.update_draft();
-            match cmd.as_str() {
-                "/compact" => request::manage(self, false),
-                "/new" => switcher::new_thread(self),
-                "/chats" => switcher::open(self),
-                "/export" => panel::export(self),
-                _ => panel::open(self, cmd == "/find"),
+            match cmd {
+                Shortcut::Compact => request::manage(self, false),
+                Shortcut::New => switcher::new_thread(self),
+                Shortcut::Chats => switcher::open(self),
+                Shortcut::Export => panel::export(self),
+                Shortcut::Context | Shortcut::Find => panel::open(self, cmd == Shortcut::Find),
             }
             return;
         }
@@ -443,6 +464,7 @@ pub fn mount() -> Ui {
             if let Some(key) = event.dyn_ref::<KeyboardEvent>()
                 && !key.is_composing()
                 && key.key_code() != 229
+                && !key.default_prevented()
                 && key.key() == "Enter"
                 && !key.shift_key()
                 && !key.alt_key()

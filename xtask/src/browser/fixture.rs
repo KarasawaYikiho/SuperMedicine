@@ -92,7 +92,23 @@ impl Model {
         }
         Ok(())
     }
+    pub(super) fn check_idle(&self) -> Result<()> {
+        self.check_requests(false)?;
+        if !self
+            .state
+            .lock()
+            .map_err(|_| "model worker failed")?
+            .log
+            .is_empty()
+        {
+            return Err("A non-chat scenario contacted the model".into());
+        }
+        Ok(())
+    }
     pub(super) fn verify(&self) -> Result<()> {
+        self.check_requests(true)
+    }
+    pub(super) fn check_requests(&self, complete: bool) -> Result<()> {
         let state = self.state.lock().map_err(|_| "model worker failed")?;
         if let Some(e) = &state.error {
             return Err(e.clone().into());
@@ -109,7 +125,7 @@ impl Model {
             (false, true),  // Deleting it leaves the original cursor intact.
             (false, false), // Native Ollama starts without a cursor.
         ];
-        if state.log != expected {
+        if (complete && state.log != expected) || !expected.starts_with(&state.log) {
             return Err(format!("Unexpected model calls or context leak: {:?}", state.log).into());
         }
         Ok(())

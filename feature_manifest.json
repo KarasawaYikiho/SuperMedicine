@@ -4810,10 +4810,35 @@
       }
     },
     {
+      "feature_id": "cli:localized-help",
+      "category": "cli",
+      "entrypoint": "supermedicine | supermedicine-adapter | supermedicine-gui | supermedicine-installer > -h | --help",
+      "expected_result": "Explain commands and options in Chinese at each level, preserve command spellings and return successful help and version exits. Avoid echoing private inputs on parsing errors.",
+      "rust": {
+        "status": "implemented",
+        "evidence": [
+          "cli"
+        ]
+      }
+    },
+    {
+      "feature_id": "web:paper-import-drafts",
+      "category": "web",
+      "entrypoint": "Web / Desktop > 论文库 > 导入论文 | 互联网检索",
+      "expected_result": "Choose a workspace before editing. Keep the file, title, search terms and provider within its instance across switches. Confirm discarding a pending selection and leave the original file intact.",
+      "rust": {
+        "status": "implemented",
+        "evidence": [
+          "papers",
+          "browser"
+        ]
+      }
+    },
+    {
       "feature_id": "web:quick-navigation",
       "category": "web",
       "entrypoint": "Web / Desktop > Ctrl+K",
-      "expected_result": "Open a search result with Enter after tabbing or using arrow keys. In a narrow window keep keyboard focus inside the open menu and restore it on close.",
+      "expected_result": "Open a search result with Enter after tabbing or using arrow keys. Wait for IME composition before highlighting text and ignore candidate selection during navigation or online search. Keep focus and shortcuts in the foreground panel, and dismiss one layer at a time with Escape.",
       "rust": {
         "status": "implemented",
         "evidence": [
@@ -5224,9 +5249,13 @@
         "files": [
           "src/main.rs",
           "src/cli.rs",
+          "src/cli/help.rs",
+          "src/bin/supermedicine-adapter.rs",
+          "src/bin/supermedicine-gui.rs",
+          "src/bin/supermedicine-installer.rs",
           "src/cli/output.rs"
         ],
-        "verify": "Compare help and exit codes for valid and invalid commands. Check that JSON output can be piped without status text."
+        "verify": "Traverse short help, long help and nested help for every command in all four entry points. Compare exit codes for valid and invalid commands. Pipe JSON without status text or terminal styling."
       },
       "app": {
         "files": [
@@ -5274,12 +5303,14 @@
           "src/library/import.rs",
           "src/web/library.rs",
           "web-ui/src/papers/mod.rs",
+          "web-ui/src/papers/search.rs",
+          "web-ui/src/projects.rs",
           "src/pdf.rs",
           "src/library/import/pdf.rs",
           "web-ui/src/api.rs",
           "src/library/import/pdf/output.rs"
         ],
-        "verify": "Import an original, verify its digest and page numbers, then check empty pages, OCR text and unreadable content without losing the archived file."
+        "verify": "Switch workspaces with a selected file and search terms. Restore only in the original instance. Cancel, confirm discarding and check the original bytes. Import an original, verify its digest and page numbers, then check empty pages, OCR text and unreadable content."
       },
       "pdf_preview": {
         "files": [
@@ -5552,6 +5583,7 @@
           "src/terminal.rs",
           "src/terminal/providers.rs",
           "src/terminal/windows_input.rs",
+          "tests/tui_conpty.rs",
           "src/terminal/reader.rs",
           "src/terminal/reader/tests.rs",
           "src/terminal/view.rs"
@@ -5663,9 +5695,14 @@
       "browser": {
         "files": [
           "xtask/src/main.rs",
-          "xtask/src/browser.rs"
+          "xtask/src/browser.rs",
+          "xtask/src/browser/scenario.rs",
+          "xtask/src/browser/navigation.rs",
+          "web-ui/src/nav.rs",
+          "web-ui/src/reader/find.rs",
+          "web-ui/src/chat/panel.rs"
         ],
-        "verify": "Use a disposable browser and loopback model to check keyboard focus, bookmarks, isolated conversations, verified streams, native Ollama, concurrent provider edits and downloads."
+        "verify": "Use a disposable browser and loopback model to check keyboard focus, IME composition, layered Escape, bookmarks, isolated conversations, verified streams, native Ollama, concurrent provider edits and downloads."
       },
       "sample_heatmap": {
         "files": [

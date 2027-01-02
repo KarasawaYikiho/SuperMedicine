@@ -23,6 +23,33 @@ struct ExpectedDenial {
     network_id: Option<String>,
 }
 
+struct NoteSave {
+    url: String,
+    network_id: Option<String>,
+}
+
+impl NoteSave {
+    fn observe(&mut self, params: &Value) -> Result<()> {
+        if params["request"]["method"] != "POST" || params["request"]["url"] != self.url {
+            return Err("Unexpected request during note save".into());
+        }
+        let id = params["networkId"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .ok_or("Missing note network ID")?;
+        match &self.network_id {
+            None if params.get("responseStatusCode").is_none()
+                && params.get("responseErrorReason").is_none() =>
+            {
+                self.network_id = Some(id.to_owned());
+                Ok(())
+            }
+            Some(first) if id == first && params["responseStatusCode"] == 200 => Ok(()),
+            _ => Err("Expected the successful response to the same note submission".into()),
+        }
+    }
+}
+
 pub(super) struct Page {
     chrome: Process,
     socket: WebSocket<TcpStream>,
@@ -38,6 +65,7 @@ pub(super) struct Page {
     origin: String,
     cancel_reload: Option<bool>,
     held_request: Option<String>,
+    note_save: Option<NoteSave>,
     reject_preflight: Option<String>,
     pub(super) external_preflights: usize,
     pub(super) native_runs: usize,
@@ -148,6 +176,7 @@ impl Page {
             origin: origin.to_owned(),
             cancel_reload: None,
             held_request: None,
+            note_save: None,
             reject_preflight: None,
             external_preflights: 0,
             native_runs: 0,
@@ -319,6 +348,14 @@ impl Page {
                 self.socket.send(Message::Text(reply.to_string().into()))?;
             }
             "Fetch.requestPaused" => {
+                if let Some(save) = &mut self.note_save {
+                    if self.held_request.is_some() || request.is_empty() {
+                        return Err("Duplicate or unidentified note interception".into());
+                    }
+                    save.observe(params)?;
+                    self.held_request = Some(request.to_owned());
+                    return Ok(());
+                }
                 if params["request"]["url"]
                     .as_str()
                     .is_some_and(|url| url.contains("/papers/upload?"))
@@ -861,6 +898,36 @@ impl Page {
         self.call("Input.insertText", json!({"text":text}))?;
         Ok(())
     }
+    pub(super) fn compose(&mut self, text: &str) -> Result<()> {
+        self.call(
+            "Input.imeSetComposition",
+            json!({"text":"zhongwen","selectionStart":8,"selectionEnd":8}),
+        )?;
+        self.insert(text)
+    }
+    pub(super) fn ime_enter(&mut self) -> Result<()> {
+        for kind in ["rawKeyDown", "keyUp"] {
+            self.call(
+                "Input.dispatchKeyEvent",
+                json!({"type":kind,"key":"Enter","code":"Enter","windowsVirtualKeyCode":229}),
+            )?;
+        }
+        Ok(())
+    }
+    /// If a regression tries to search online, stop at the browser's request
+    /// stage. The disposable service must never forward a test to a provider.
+    pub(super) fn check_search_ime(&mut self) -> Result<()> {
+        let url = format!("{}/api/v1/papers/search*", self.origin);
+        self.call(
+            "Fetch.enable",
+            json!({"patterns":[{"urlPattern":url,"requestStage":"Request"}]}),
+        )?;
+        self.ime_enter()?;
+        self.until("#paper-search-results", "e && !e.textContent")?;
+        self.until("#btn-run-paper-search", "e && !e.disabled")?;
+        self.call("Fetch.disable", json!({}))?;
+        Ok(())
+    }
     pub(super) fn reject_reload(&mut self) -> Result<()> {
         self.cancel_reload = Some(false);
         self.call("Page.reload", json!({"ignoreCache":true}))?;
@@ -939,16 +1006,30 @@ impl Page {
 
     pub(super) fn hold_note_save(&mut self, workspace: &str) -> Result<()> {
         let path = format!("{}/api/v1/workspaces/{workspace}/experiences", self.origin);
+        self.note_save = Some(NoteSave {
+            url: path.clone(),
+            network_id: None,
+        });
         self.call(
             "Fetch.enable",
-            json!({"patterns":[{"urlPattern":path,"requestStage":"Response"}]}),
+            json!({"patterns":[{"urlPattern":path,"requestStage":"Request"}]}),
         )?;
         self.key("Enter", 2)?;
+        self.wait_for_intercept("Ctrl+Enter did not start the note submission")?;
         self.until("#btn-save-experience", "e?.disabled")?;
-        self.wait_for_intercept("Note save started but did not reach the response stage")
+        // Pause the *same* request again after the server has committed it.
+        // A disabled button alone only tells us that a handler was entered.
+        let id = self.held_request.take().ok_or("Missing note submission")?;
+        self.call(
+            "Fetch.continueRequest",
+            json!({"requestId":id, "interceptResponse":true}),
+        )?;
+        self.wait_for_intercept("Note POST did not reach the response stage")?;
+        self.until("#btn-save-experience", "e?.disabled")
     }
     pub(super) fn release_note(&mut self) -> Result<()> {
         self.release_intercept()?;
+        self.note_save = None;
         self.until("#btn-save-experience", "e && !e.disabled")
     }
     /// Arrange for the note list to arrive after the pointer has settled

@@ -3,7 +3,7 @@
 use super::{DETAIL, Dialog, OPEN, Request, Thread, editing, status};
 use crate::{
     access,
-    chat::{Paper, Surface, Threads, Workspace, switcher::in_owner, threads},
+    chat::{Paper, Shortcut, Surface, Threads, Workspace, switcher::in_owner, threads},
     dom::*,
     markdown, reader,
 };
@@ -11,6 +11,20 @@ use serde_json::Value;
 use web_sys::Event;
 
 const UNAVAILABLE: &str = "无法核实存档或当前范围。未新建对话，仍可复制问题。";
+
+fn draft_error(view: Surface, question: &str) -> Option<&'static str> {
+    // Archives can originate outside this composer. Never turn an imported
+    // question into a shortcut the next time the user presses Enter.
+    if Shortcut::parse(question).is_some() {
+        return Some("问题与快捷命令同名，请复制后补充提问内容。");
+    }
+    if (view == Paper && question.encode_utf16().count() > 2000)
+        || (view == Workspace && question.chars().count() > 4000)
+    {
+        return Some("问题超过当前输入框的长度限制，请复制问题后自行精简。");
+    }
+    None
+}
 
 #[derive(PartialEq)]
 enum Scope {
@@ -95,6 +109,10 @@ pub(super) fn handle(event: Event) {
         }
         "draft-question" => {
             let Some(view) = OPEN.get() else { return };
+            if let Some(message) = draft_error(view, &question) {
+                status(message, true);
+                return;
+            }
             let Some(previous) = view.current() else {
                 return;
             };
@@ -103,12 +121,6 @@ pub(super) fn handle(event: Event) {
                 status(UNAVAILABLE, true);
                 return;
             };
-            if (view == Paper && question.encode_utf16().count() > 2000)
-                || (view == Workspace && question.chars().count() > 4000)
-            {
-                status("问题超过当前输入框的长度限制，请复制问题后自行精简。", true);
-                return;
-            }
             let draft = Draft {
                 request,
                 revision,
@@ -226,6 +238,29 @@ impl Draft {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn only_complete_shortcuts_are_reserved_and_each_composer_keeps_its_limit() {
+        for view in [Paper, Workspace] {
+            for question in [
+                "/", "/context", "/find", "/compact", " /NEW\n", "/chats", "/Export",
+            ] {
+                assert!(draft_error(view, question).unwrap().contains("快捷命令"));
+            }
+            for question in [
+                "/export 如何使用？",
+                "/newer",
+                "Interpret /compact",
+                "分子/分母",
+            ] {
+                assert!(draft_error(view, question).is_none());
+            }
+        }
+        assert!(draft_error(Paper, &"📝".repeat(1000)).is_none());
+        assert!(draft_error(Paper, &"📝".repeat(1001)).is_some());
+        assert!(draft_error(Workspace, &"📝".repeat(4000)).is_none());
+        assert!(draft_error(Workspace, &"📝".repeat(4001)).is_some());
+    }
 
     #[test]
     fn title_and_page_alone_do_not_identify_the_target_paper() {

@@ -278,6 +278,13 @@ pub(super) fn mount() -> Ui {
             search(true, false);
         }
     })?;
+    // Chromium can send the final input with isComposing still set and
+    // no subsequent input. Commit the finished text, never a candidate.
+    on("reader-query", "compositionend", |_| {
+        if !el("reader-find").hidden() {
+            search(true, false);
+        }
+    })?;
     on("reader-query", "keydown", |e| {
         let Some(key) = e.dyn_ref::<KeyboardEvent>() else {
             return;

@@ -38,8 +38,6 @@ pub(super) fn editor(page: &mut Page) -> Result<()> {
     page.fill("#exp-ws-select", "draft-b")?;
     page.value("#exp-title", "")?;
     cancel_quit(page)?;
-    page.reject_reload()?;
-    page.value("#exp-ws-select", "draft-b")?;
     page.fill("#exp-ws-select", "draft-a")?;
     page.value("#exp-summary", "第一行\n第二行")?;
     page.focus("#exp-summary")?;
@@ -49,6 +47,10 @@ pub(super) fn editor(page: &mut Page) -> Result<()> {
     page.release_note()?;
     page.value("#exp-summary", "")?;
     page.text("#experience-tbody", "暂无笔记")?;
+    // Assert cancellation with a parked, unsaved draft after releasing the
+    // write. A cancelled navigation must not race installation of its interceptor.
+    page.reject_reload()?;
+    page.value("#exp-ws-select", "draft-b")?;
     page.fill("#exp-ws-select", "draft-a")?;
     page.value("#exp-summary", "第一行\n第二行\n继续编辑")?;
     page.until("#exp-scope", "e?.disabled")?;

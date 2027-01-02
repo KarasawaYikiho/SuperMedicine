@@ -403,10 +403,14 @@ pub(super) fn listen_controls() -> Ui {
             let Some(key) = ev.dyn_ref::<KeyboardEvent>() else {
                 return;
             };
-            if key.is_composing() {
+            if key.is_composing() || key.key_code() == 229 || key.default_prevented() {
                 return;
             }
-            if key.key() == "Escape" {
+            // The trigger keeps focus after dismissal. A subsequent Escape
+            // belongs to the reader (or the workspace), not the hidden panel.
+            if key.key() == "Escape"
+                && part(view, ".context-panel").is_some_and(|panel| !panel.hidden())
+            {
                 ev.prevent_default();
                 ev.stop_propagation();
                 close(view, true);
@@ -444,6 +448,7 @@ pub(super) fn listen_controls() -> Ui {
         };
         if key.default_prevented()
             || key.is_composing()
+            || key.key_code() == 229
             || !(key.ctrl_key() || key.meta_key())
             || !key.key().eq_ignore_ascii_case("f")
         {
@@ -451,7 +456,10 @@ pub(super) fn listen_controls() -> Ui {
         }
         let view = if target(&event, "#reader-conversation").is_some() {
             Paper
-        } else if nav::page() == "chat" && query("dialog[open]").is_empty() {
+        } else if nav::page() == "chat"
+            && !el("main").has_attribute("inert")
+            && query("dialog[open]").is_empty()
+        {
             Workspace
         } else {
             return;

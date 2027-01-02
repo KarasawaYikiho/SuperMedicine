@@ -27,13 +27,17 @@ const SELECTORS: [&str; 8] = [
     "record-ws-select",
     "se-ws-select",
 ];
-const FIELDS: [&str; 3] = ["paper-title", "paper-search-query", "se-instruction"];
-
 #[derive(Default)]
 struct Draft {
-    fields: Vec<String>,
+    paper_title: String,
     file: Option<File>,
+    import_open: bool,
+    search_open: bool,
+    online_query: String,
+    online_source: String,
+    local_query: String,
     note: crate::notes::Draft,
+    instruction: String,
     template_type: String,
     template_open: bool,
 }
@@ -91,9 +95,15 @@ pub fn active() -> Result<Project, JsValue> {
 
 fn capture() -> Draft {
     Draft {
-        fields: FIELDS.into_iter().map(value).collect(),
+        paper_title: value("paper-title"),
         file: input("paper-file").files().and_then(|f| f.get(0)),
+        import_open: !el("paper-form").class_list().contains("hidden"),
+        search_open: !el("paper-search-form").class_list().contains("hidden"),
+        online_query: value("paper-search-query"),
+        online_source: value("paper-search-source"),
+        local_query: value("evidence-query"),
         note: crate::notes::capture(),
+        instruction: value("se-instruction"),
         template_type: value("se-artifact-type"),
         template_open: !el("self-evolution-form").class_list().contains("hidden"),
     }
@@ -102,10 +112,8 @@ pub fn has_drafts() -> bool {
     let dirty = |d: &Draft| {
         d.note.changed()
             || d.file.is_some()
-            || d.fields
-                .iter()
-                .enumerate()
-                .any(|(i, v)| i != 1 && !v.trim().is_empty())
+            || !d.paper_title.trim().is_empty()
+            || !d.instruction.trim().is_empty()
     };
     ["ws-id", "ws-name"]
         .iter()
@@ -129,20 +137,27 @@ pub(super) fn uploaded(instance: &str, file: &File, title: &str) {
     PROJECTS.with_borrow_mut(|state| {
         if let Some(draft) = state.drafts.get_mut(instance)
             && draft.file.as_ref() == Some(file)
-            && let Some(i) = FIELDS.iter().position(|key| *key == "paper-title")
-            && let Some(value) = draft.fields.get_mut(i)
-            && value == title
+            && draft.paper_title == title
         {
-            value.clear();
+            draft.paper_title.clear();
             draft.file = None;
+            draft.import_open = false;
         }
     });
 }
 
 fn restore(draft: Draft) {
-    for (i, key) in FIELDS.into_iter().enumerate() {
-        set(key, draft.fields.get(i).map(String::as_str).unwrap_or(""));
-    }
+    set("paper-title", &draft.paper_title);
+    set("paper-search-query", &draft.online_query);
+    set(
+        "paper-search-source",
+        if draft.online_source.is_empty() {
+            "pubmed"
+        } else {
+            &draft.online_source
+        },
+    );
+    set("se-instruction", &draft.instruction);
     set("paper-file", "");
     if let Some(file) = draft.file
         && let Ok(transfer) = web_sys::DataTransfer::new()
@@ -157,7 +172,7 @@ fn restore(draft: Draft) {
     ] {
         reset(id);
     }
-    set("evidence-query", "");
+    set("evidence-query", &draft.local_query);
     set("paper-filter", "");
     crate::notes::restore(draft.note);
     set(
@@ -169,11 +184,8 @@ fn restore(draft: Draft) {
         },
     );
     panel("self-evolution-form", draft.template_open);
-    for panel_id in ["paper-form", "paper-search-form"] {
-        if let Some(node) = document().get_element_by_id(panel_id) {
-            class(&node, "hidden", true);
-        }
-    }
+    panel("paper-form", draft.import_open);
+    panel("paper-search-form", draft.search_open);
 }
 pub fn select(id: &str) {
     let selected = PROJECTS.with_borrow(|state| state.all.iter().find(|p| p.id == id).cloned());
@@ -200,6 +212,10 @@ pub fn select(id: &str) {
             selector,
             selected.as_ref().map(|p| p.id.as_str()).unwrap_or(""),
         );
+    }
+    disable("evidence-query", selected.is_none());
+    for button in query("#evidence-form button") {
+        flag(&button, "disabled", selected.is_none());
     }
     render();
 }

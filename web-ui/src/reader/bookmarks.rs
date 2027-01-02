@@ -344,6 +344,7 @@ pub(super) fn mount() -> Ui {
         };
         if !e.default_prevented()
             && !key.is_composing()
+            && key.key_code() != 229
             && !key.repeat()
             && !key.alt_key()
             && !key.shift_key()

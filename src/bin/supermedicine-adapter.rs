@@ -1,10 +1,17 @@
 //! Single-request adapter protocol. Parameters travel on stdin.
+#[path = "../cli/help.rs"]
+mod help;
+
 use clap::Parser;
 use std::{io::Write, process::ExitCode};
 use supermedicine::adapters;
 
 #[derive(Parser)]
-#[command(name = "supermedicine-adapter", version)]
+#[command(
+    name = "supermedicine-adapter",
+    version,
+    about = "查看宿主能力或处理一次适配器请求"
+)]
 struct Cli {
     #[command(flatten)]
     options: adapters::Options,
@@ -13,10 +20,7 @@ struct Cli {
 fn main() -> ExitCode {
     let reply = match Cli::try_parse() {
         Ok(cli) => adapters::run(cli.options),
-        Err(error) if !error.use_stderr() => {
-            let _ = error.print();
-            return ExitCode::SUCCESS;
-        }
+        Err(error) if help::print_requested(&error) => return ExitCode::SUCCESS,
         Err(_) => {
             let _ = writeln!(
                 std::io::stderr().lock(),
@@ -29,4 +33,9 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
+}
+
+#[test]
+fn commands_and_options_have_localized_help() {
+    help::check_help_tree::<Cli>();
 }

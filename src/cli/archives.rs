@@ -14,16 +14,23 @@ pub(super) enum Commands {
         offset: u32,
     },
     /// 读取指定存档的 JSON
-    Show { id: String },
+    Show {
+        /// 对话存档 ID
+        id: String,
+    },
     /// 输出 Markdown，或写入新的文件
     Export {
+        /// 对话存档 ID
         id: String,
+        /// 要写入的新文件路径，省略时输出到标准输出
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
     /// 删除一份存档，--confirm 需与 ID 一致
     Delete {
+        /// 对话存档 ID
         id: String,
+        /// 重复存档 ID 以确认删除
         #[arg(long)]
         confirm: String,
     },

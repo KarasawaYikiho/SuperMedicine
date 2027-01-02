@@ -202,12 +202,13 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
             .any(|flag| pairs.iter().filter(|pair| pair[0] == *flag).count() > 1)
         || pairs.iter().any(|a| match a[0].as_str() {
             "--bin" | "--chrome" => a[1].is_empty(),
-            "--scenario" => !matches!(a[1].as_str(), "diagnostics" | "access"),
+            "--scenario" => !matches!(a[1].as_str(), "diagnostics" | "access" | "notes"),
             _ => true,
         })
     {
         return Err(
-            "Expected browser [--bin PATH] [--chrome PATH] [--scenario diagnostics|access]".into(),
+            "Expected browser [--bin PATH] [--chrome PATH] [--scenario diagnostics|access|notes]"
+                .into(),
         );
     }
     let scenario = pairs
@@ -273,6 +274,8 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
     let outcome = diagnostics::check(&mut page, diagnostics_only);
     let outcome = if diagnostics_only {
         outcome
+    } else if scenario == Some("notes") {
+        outcome.and_then(|()| lifecycle::editor(&mut page))
     } else {
         outcome
             .and_then(|()| permissions::check(&mut page, &app, dir))
@@ -287,7 +290,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
     };
     if outcome.is_err() {
         page.diagnostics();
-        if !diagnostics_only && let Err(reason) = model.verify() {
+        if let Err(reason) = model.check_requests(false) {
             crate::diagnostic::error("BROWSER_MODEL_FAILED", reason);
         }
     }
@@ -297,8 +300,9 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
         fixture::shutdown(port, &mut server);
     }
     outcome?;
-    if diagnostics_only {
-        return model.inventories(0);
+    if scenario.is_some() {
+        model.inventories(0)?;
+        return model.check_idle();
     }
     model.verify()?;
     println!(

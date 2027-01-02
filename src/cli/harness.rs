@@ -22,6 +22,7 @@ pub(super) struct Source {
 pub(super) enum Commands {
     /// 用 history --runs 中的任务 ID 检查指定工作区内的历次尝试
     Checkpoint {
+        /// 要核验的任务 ID
         #[arg(long, visible_alias = "run-id")]
         task_id: String,
     },

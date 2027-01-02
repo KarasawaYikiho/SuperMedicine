@@ -9,21 +9,32 @@ pub(super) enum Commands {
     /// 提供名称及检索词，或从标准输入接收含 key 和 data 的检索结果
     #[command(visible_alias = "create")]
     Store {
+        /// 证据集名称
         #[arg(requires = "query")]
         key: Option<String>,
+        /// 用于查找文献片段的检索词
         #[arg(long, requires = "key")]
         query: Option<String>,
+        /// 最多保留的片段数，范围 1–20
         #[arg(long, requires = "query", value_parser = clap::value_parser!(u8).range(1..=20))]
         limit: Option<u8>,
     },
     /// 重新校验后显示对应段落，缺失时返回 found=false
     #[command(visible_alias = "show")]
-    Retrieve { key: String },
+    Retrieve {
+        /// 证据集名称
+        key: String,
+    },
     /// 将经过校验的原文片段、页码、偏移和摘要输出为 JSON
-    Export { key: String },
+    Export {
+        /// 证据集名称
+        key: String,
+    },
     /// 使用 list 给出的集合 id 确认删除，保留来源文献
     Delete {
+        /// 证据集名称
         key: String,
+        /// 由 collection list 返回的证据集 ID
         #[arg(long)]
         confirm: String,
     },

@@ -19,10 +19,13 @@ pub(super) struct Select {
     /// log list 返回的逻辑报告名，不接受本机路径
     #[arg(long)]
     file: Option<String>,
+    /// 按日志级别筛选
     #[arg(long, alias = "severity")]
     level: Option<String>,
+    /// 按日志来源筛选
     #[arg(long)]
     source: Option<String>,
+    /// 按事件名称筛选
     #[arg(long)]
     event: Option<String>,
 }
@@ -78,37 +81,49 @@ pub(super) enum Commands {
         /// 轮询秒数。零间隔仅可用于有限次读取
         #[arg(long, default_value_t = 1.0)]
         interval: f64,
+        /// 读取一次后退出
         #[arg(long, conflicts_with = "iterations")]
         once: bool,
+        /// 达到指定轮询次数后退出
         #[arg(long)]
         iterations: Option<u32>,
         /// 兼容旧命令。输出始终追加，不清屏
         #[arg(long)]
         no_clear: bool,
     },
+    /// 查看最近的日志条目
     #[command(alias = "show")]
     View(Read),
     /// 写入手工事件。敏感输入可通过 --stdin 避免出现在命令行
     Write {
+        /// 要记录的日志消息
         #[arg(conflicts_with_all=["message","stdin"])]
         text: Option<String>,
+        /// 通过选项提供日志消息
         #[arg(long, conflicts_with = "stdin")]
         message: Option<String>,
+        /// 从标准输入读取日志消息
         #[arg(long)]
         stdin: bool,
+        /// 指定日志所属的会话 ID
         #[arg(long)]
         session_id: Option<String>,
+        /// 要写入的日志级别
         #[arg(long, alias = "severity", default_value = "INFO")]
         level: String,
     },
     /// 显式导入旧版 .log 或会话报告 .json，不改动来源文件
     Migrate {
+        /// 旧版日志或会话报告文件
         #[arg(long)]
         file: PathBuf,
+        /// 确认将日志导入当前数据库
         #[arg(long)]
         confirm: bool,
     },
+    /// 查看或调整日志容量上限
     Limit {
+        /// 新的字节上限，调低后会清理超额旧日志
         bytes: Option<i64>,
     },
 }

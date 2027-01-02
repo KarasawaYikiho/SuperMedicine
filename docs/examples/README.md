@@ -1,6 +1,6 @@
 # 命令行示例
 
-在命令行中运行 `supermedicine --help` 查看入口。Windows 解压目录中请将 `supermedicine` 换成 `.\SuperMedicine.exe`。本页采用 PowerShell，示例数据均为虚构内容。
+运行 `supermedicine --help` 查看入口。各级命令都可加 `-h` 查看摘要，或用 `--help` 查看详细参数。例如 `supermedicine llm add --help` 会列出模型服务设置。Windows 解压目录中请将 `supermedicine` 换成 `.\SuperMedicine.exe`。本页采用 PowerShell 和虚构数据。
 
 ## 建立可复查的文献库
 

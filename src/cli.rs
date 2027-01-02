@@ -6,6 +6,7 @@ mod credential_input;
 mod external;
 mod figure;
 mod harness;
+mod help;
 mod logs;
 mod ollama;
 mod output;
@@ -29,26 +30,10 @@ use supermedicine::{
     terminal, tools as native, web,
 };
 
-fn help_color() -> clap::ColorChoice {
-    if std::env::var_os("NO_COLOR").is_some() || std::env::var("TERM").as_deref() == Ok("dumb") {
-        clap::ColorChoice::Never
-    } else {
-        clap::ColorChoice::Auto
-    }
-}
-
-fn config_key_help() -> String {
-    format!(
-        "用 diagnose config --key rag-top-k 查询单项来源。忽略大小写和可选前缀 SM_，连字符与下划线等价。\n支持 {}。\napplied 表示该变量是否生效。只有检索和任务限制显示生效数值。",
-        ConfigKey::names().collect::<Vec<_>>().join("、")
-    )
-}
-
 #[derive(Parser)]
 #[command(
     name = "supermedicine",
     version,
-    color = help_color(),
     about = "SuperMedicine · 文献、证据复核与统计"
 )]
 struct Cli {
@@ -61,6 +46,14 @@ struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
 }
+
+fn config_key_help() -> String {
+    format!(
+        "用 diagnose config --key rag-top-k 查询单项来源。忽略大小写和可选前缀 SM_，连字符与下划线等价。\n支持 {}。\napplied 表示该变量是否生效。只有检索和任务限制显示生效数值。",
+        ConfigKey::names().collect::<Vec<_>>().join("、")
+    )
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// 显示项目许可证 MITNC-1.0 或第三方许可
@@ -105,6 +98,7 @@ enum Command {
         /// 监听一个具体的本机 IP 地址
         #[arg(long, default_value = "127.0.0.1")]
         host: std::net::IpAddr,
+        /// 监听端口
         #[arg(long, default_value_t = 8000)]
         port: u16,
         /// 单行 Bearer 访问密钥文件
@@ -124,6 +118,7 @@ enum Command {
     Desktop,
     /// 进入终端工作台
     Tui {
+        /// 仅输出运行环境和应用状态，不进入终端工作台
         #[arg(long)]
         dry_run: bool,
     },
@@ -139,6 +134,7 @@ enum Command {
     /// 只根据当前工作区文献回答问题
     #[command(alias = "ask")]
     Run {
+        /// 要根据工作区文献回答的问题
         task: String,
         /// 输出完整回答、来源、用量和复核信息。重定向或管道默认使用此格式
         #[arg(long)]
@@ -146,15 +142,19 @@ enum Command {
         /// 允许本次将问题和证据发送给当前远程模型
         #[arg(long)]
         allow_remote: bool,
+        /// 本次使用单角色问答或四角色复核，省略时沿用当前设置
         #[arg(long, value_enum)]
         agents: Option<Agents>,
+        /// 从匹配的检查点继续未完成的任务
         #[arg(long)]
         resume: bool,
     },
     /// 查看问答活动或恢复记录
     History {
+        /// 列出最近 100 次任务及其 ID
         #[arg(long, conflicts_with = "monitor")]
         runs: bool,
+        /// 查看任务进度、耗时和权限审计摘要
         #[arg(long)]
         monitor: bool,
     },
@@ -196,9 +196,13 @@ enum Command {
     /// 从标准输入读取带 action 的统计 JSON
     Analyze,
     /// 从标准输入读取引用或写作规范参数
-    Standard { action: String },
+    Standard {
+        /// 规范名称，例如 standard.citation.ama 或 standard.prisma
+        action: String,
+    },
     /// 从标准输入读取绘图数据，输出图表和质量检查结果
     Figure {
+        /// 绘图操作名称
         #[arg(default_value = "figure.workflow")]
         action: String,
         /// 只读导入一个本地图表、CSV/TSV 数据表或已保存的图表规格
@@ -210,15 +214,20 @@ enum Command {
     Log(logs::Commands),
     /// 安装或更新当前原生程序
     Install {
+        /// 安装目录
         target: PathBuf,
+        /// 仅预览安装或更新计划
         #[arg(long)]
         dry_run: bool,
     },
     /// 只移除已登记的程序，保留工作区
     Uninstall {
+        /// 已登记的安装目录
         target: PathBuf,
+        /// 确认移除已登记的程序文件
         #[arg(long)]
         confirm: bool,
+        /// 仅预览卸载计划
         #[arg(long)]
         dry_run: bool,
     },
@@ -236,7 +245,9 @@ enum Permissions {
     Roots,
     /// 设置 sandbox、conservative 或 full，完全访问必须明确确认
     Mode {
+        /// 要启用的路径访问模式
         mode: String,
+        /// 确认启用完全访问模式
         #[arg(long)]
         confirm_full: bool,
         /// 保留非交互调用形式，本命令始终需要显式确认
@@ -245,43 +256,68 @@ enum Permissions {
     },
     /// 授权本机绝对目录，在保守模式下生效
     Authorize {
+        /// 要授权的绝对目录路径
         path: String,
         /// 仅生成五分钟内有效的网页确认码
         #[arg(long)]
         prepare: bool,
     },
     /// 撤销目录授权和未使用的确认码
-    Revoke { path: String },
-    /// 检查策略和路径安全性，不执行请求的操作；相对路径以数据目录为准
-    Check {
+    Revoke {
+        /// 已授权的目录路径
         path: String,
+    },
+    /// 检查策略和路径安全性，不执行请求的操作。相对路径以数据目录为准
+    Check {
+        /// 要检查的路径
+        path: String,
+        /// 拟执行的操作，可选 read、write、delete 或 execute
         #[arg(long, default_value = "read")]
         operation: String,
     },
     /// 依照当前策略核对普通文件的字节数，不读取内容
-    Inspect { path: String },
+    Inspect {
+        /// 要核对大小的文件路径
+        path: String,
+    },
 }
 #[derive(Subcommand)]
 enum Settings {
+    /// 查看当前应用设置
     Show,
-    LogLimit { bytes: Option<i64> },
+    /// 查看或调整日志容量上限
+    LogLimit {
+        /// 新的字节上限，调低后会清理超额旧日志
+        bytes: Option<i64>,
+    },
 }
 #[derive(Subcommand)]
 enum Artifacts {
+    /// 列出工作说明和模板
     List,
+    /// 查看工作说明、复核计划与模板内容
     Show {
+        /// 工作说明 ID
         id: String,
     },
+    /// 根据工作要求生成待复核的说明和模板预览
     Generate {
+        /// 需要完成的工作及复核要求
         instruction: String,
+        /// 模板类型，可选 markdown、python_tool 或 r_tool
         #[arg(long, default_value = "markdown")]
         kind: String,
     },
+    /// 确认已复核的预览
     Confirm {
+        /// 待确认的预览 ID
         id: String,
     },
+    /// 删除指定工作说明及其模板
     Delete {
+        /// 工作说明 ID
         id: String,
+        /// 重复工作说明 ID 以确认删除
         #[arg(long)]
         confirm: String,
     },
@@ -290,62 +326,84 @@ enum Artifacts {
 enum Tools {
     /// 默认列出 Rust 工具。指定目录后只读发现 Python 与 R 工具
     Scan(tools::Scan),
+    /// 查看当前工作区可用和已启用的内置工具数量
     Init,
     /// 默认列出已启用的 Rust 工具。可按语言查看已导入的脚本
     List(tools::List),
     /// 查看已添加的 Rust 工具设置，包括已停用项
     State {
+        /// 只查看指定的内置工具 ID
         id: Option<String>,
     },
     /// 修改当前工作区内置工具状态，两个开关都须明确指定
     Configure {
+        /// 要配置的内置工具 ID
         id: String,
+        /// 上次查看工具状态时返回的 revision
         #[arg(long)]
         expected_revision: String,
+        /// 是否启用此工具
         #[arg(long, action=clap::ArgAction::Set,required=true)]
         enabled: bool,
+        /// 是否仅允许预检
         #[arg(long, action=clap::ArgAction::Set,required=true)]
         preview_only: bool,
     },
     /// 按时间倒序查看内置工具状态变更，不包含调用参数
     History {
+        /// 只查看指定内置工具的变更
         #[arg(long)]
         id: Option<String>,
+        /// 最多返回的变更条数，范围 1–512
         #[arg(long,default_value_t=50,value_parser=clap::value_parser!(u16).range(1..=512))]
         limit: u16,
     },
+    /// 在当前工作区启用一个或多个内置工具
     Add {
+        /// 工具 ID，可带 rust/ 前缀
         #[arg(required = true)]
         selections: Vec<String>,
     },
+    /// 查看已启用工具的参数和设置
     Show {
+        /// 内置工具 ID
         id: String,
     },
     /// 从标准输入读取参数 JSON。只预检，不计算
     Prepare {
+        /// 内置工具 ID
         id: String,
     },
     /// 仅执行已在当前工作区启用的原生动作
     Run {
+        /// 内置工具 ID
         id: String,
+        /// 仅检查标准输入中的参数 JSON，不执行计算
         #[arg(long)]
         dry_run: bool,
     },
 }
 #[derive(Subcommand)]
 enum Workspaces {
+    /// 用 --workspace 指定的 ID 创建工作区
     Init {
+        /// 工作区显示名称
         #[arg(long)]
         name: Option<String>,
     },
+    /// 列出本机工作区
     List,
+    /// 查看 --workspace 指定的工作区
     Show,
+    /// 删除指定工作区及其记录
     Delete {
+        /// 重复工作区 ID 以确认删除
         #[arg(long)]
         confirm: String,
     },
     /// 从旧项目导入文献、私有笔记和对话摘要，保留原目录
     Migrate {
+        /// 旧项目的根目录
         project: PathBuf,
     },
     /// 只读检查旧版 data.db 的结构与记录数，不导入账号、会话或模型状态
@@ -364,6 +422,7 @@ enum Workspaces {
     },
     /// 单独导入旧版通用笔记，所有工作区均可查看
     MigrateGeneral {
+        /// 旧版通用笔记的 JSONL 文件
         #[arg(value_name = "confirmed.jsonl")]
         file: PathBuf,
         /// 确认这些笔记可由所有工作区查看
@@ -373,61 +432,88 @@ enum Workspaces {
 }
 #[derive(Subcommand)]
 enum Papers {
+    /// 将本地文献导入当前工作区
     Import {
+        /// 要导入的文献文件
         file: PathBuf,
+        /// 为文献指定标题
         #[arg(long)]
         title: Option<String>,
     },
+    /// 列出当前工作区的文献
     List,
+    /// 查看文献详情和元数据
     Show {
+        /// 文献 ID
         id: String,
     },
     /// 从标准输入读取要更新的元数据 JSON
     Edit {
+        /// 文献 ID
         id: String,
+        /// 上次查看时返回的 updated_at
         #[arg(long)]
         updated_at: String,
     },
+    /// 从当前工作区删除文献
     Delete {
+        /// 文献 ID
         id: String,
+        /// 重复文献 ID 以确认删除
         #[arg(long)]
         confirm: String,
     },
+    /// 检索当前工作区的文献片段
     Search {
+        /// 本地检索词
         query: String,
+        /// 最多返回的匹配项数
         #[arg(long, default_value_t = 10)]
         limit: usize,
         /// 同时返回本次检索的词项覆盖与段落命中统计
         #[arg(long)]
         diagnostics: bool,
     },
+    /// 查看文献指定页的原文
     Page {
+        /// 文献 ID
         id: String,
+        /// 页码，从 1 开始
         page: u32,
     },
     /// 从文献库导出原文件，不覆盖同名文件
     Export {
+        /// 文献 ID
         id: String,
+        /// 要写入的新文件路径
         file: PathBuf,
     },
     /// 向 PubMed 或 Crossref 发送检索词
     Online {
+        /// 要发送给外部文献服务的检索词
         query: String,
+        /// 检索来源，可选 pubmed 或 crossref
         #[arg(long, default_value = "pubmed")]
         source: String,
+        /// 最多返回的检索结果数
         #[arg(long, default_value_t = 10)]
         limit: usize,
     },
+    /// 在线获取题录和可用摘要并导入工作区，不下载全文
     ImportOnline {
+        /// 文献来源，可选 pubmed 或 crossref
         source: String,
+        /// PubMed 的 PMID 或 Crossref 的 DOI
         external_id: String,
     },
     /// 发送 DOI 或 PMID 到文献服务，补齐空缺字段
     Enrich {
+        /// 文献 ID
         id: String,
         /// 同意将标识符发送至外部文献服务
         #[arg(long)]
         confirm_enrich: bool,
+        /// 上次查看时返回的 updated_at
         #[arg(long)]
         updated_at: String,
     },
@@ -438,42 +524,56 @@ enum Records {
     Templates,
     /// 按标题、模板标识或记录内容检索，每页 40 条
     List {
+        /// 要匹配的关键词
         #[arg(long, default_value = "")]
         query: String,
+        /// 跳过的匹配记录数
         #[arg(long, default_value_t = 0)]
         offset: u32,
     },
+    /// 查看完整实验记录和修订号
     Show {
+        /// 实验记录 ID
         id: String,
     },
     /// 将可复用的记录 JSON 写入标准输出
     Export {
+        /// 实验记录 ID
         id: String,
     },
     /// 从标准输入读取记录 JSON
     Add,
     /// 从标准输入读取完整记录 JSON，指定原修订号
     Edit {
+        /// 实验记录 ID
         id: String,
+        /// 要更新的记录修订号
         #[arg(long)]
         revision: i64,
     },
+    /// 核对修订号后删除实验记录
     Delete {
+        /// 实验记录 ID
         id: String,
+        /// 上次查看时返回的修订号
         #[arg(long)]
         revision: i64,
+        /// 重复记录 ID 以确认删除
         #[arg(long)]
         confirm: String,
     },
 }
 #[derive(Subcommand)]
 enum Notes {
+    /// 列出当前工作区中的笔记
     List {
+        /// 同时列出所有工作区共享的通用笔记
         #[arg(long)]
         include_general: bool,
     },
     /// 导出已保存的笔记。默认输出当前工作区的 JSON
     Export {
+        /// 导出文件格式
         #[arg(long, value_enum, default_value = "json")]
         format: NoteFormat,
         /// 仅导出此篇笔记
@@ -482,40 +582,53 @@ enum Notes {
         /// 仅当单篇笔记的修订号未变化时才导出
         #[arg(long, requires = "id")]
         revision: Option<u64>,
+        /// 同时导出所有工作区共享的通用笔记
         #[arg(long)]
         include_general: bool,
         /// 保存到新文件，不覆盖已有文件
         #[arg(long, visible_alias = "file", short)]
         output: Option<PathBuf>,
     },
+    /// 查看笔记内容和修订号
     #[command(alias = "view")]
     Show {
+        /// 笔记 ID
         id: String,
     },
     /// 从标准输入读取 title、summary、tags 等 JSON 字段，需要 confirm=true
     Add,
     /// 从标准输入读取部分字段、scope 和原 revision
     Edit {
+        /// 笔记 ID
         id: String,
     },
+    /// 删除一篇笔记
     Delete {
+        /// 笔记 ID
         id: String,
+        /// 重复笔记 ID 以确认删除
         #[arg(long)]
         confirm: String,
+        /// 删除所有工作区共享的通用笔记
         #[arg(long)]
         general: bool,
         /// 从最近一次查看的笔记中读取 revision，防止误删新版本
         #[arg(long)]
         revision: u64,
     },
+    /// 根据摘要中的关键词推荐标签，不保存笔记
     Suggest {
+        /// 待分析的笔记摘要
         summary: String,
     },
 }
 #[derive(Subcommand)]
 enum Switch {
+    /// 查看是否已启用四角色复核
     Status,
+    /// 默认启用四角色复核
     Enable,
+    /// 默认使用单角色问答
     Disable,
 }
 #[derive(Subcommand)]
@@ -523,6 +636,7 @@ enum Models {
     /// 新建模型加密文件。指定数据目录外尚不存在的绝对路径
     #[cfg(unix)]
     CreateKeyFile {
+        /// 新密钥文件的绝对路径
         path: PathBuf,
     },
     /// 使用 SM_MODEL_KEY_FILE 保护可识别的旧版明文模型密钥
@@ -531,17 +645,26 @@ enum Models {
     /// 列出本机 Ollama 已安装模型。省略提供商时只读默认服务
     #[command(name = "models")]
     Installed(ollama::Options),
+    /// 查看指定模型服务的配置，不显示密钥
     Show {
+        /// 模型服务名称
         provider: String,
     },
+    /// 列出模型服务及其选用状态
     List,
+    /// 查看当前模型服务和配置状态
     Status,
+    /// 添加或更新模型服务，并选为当前服务
     Add {
+        /// 用于标识此服务的名称
         provider: String,
+        /// 服务端使用的完整模型名
         #[arg(long)]
         model: String,
+        /// 模型服务的 API 根地址
         #[arg(long)]
         base_url: String,
+        /// 接口格式，可选 openai、responses、openrouter、anthropic 或 ollama
         #[arg(long, default_value = "openai")]
         api_format: String,
         /// 从标准输入读取一行密钥，最多 4096 个可见 ASCII 字符，不含空格
@@ -551,11 +674,16 @@ enum Models {
         #[arg(long)]
         clear_api_key: bool,
     },
+    /// 切换当前使用的模型服务
     Switch {
+        /// 要选用的模型服务名称
         provider: String,
     },
+    /// 删除已保存的模型服务及其密钥
     Delete {
+        /// 要删除的模型服务名称
         provider: String,
+        /// 重复模型服务名称以确认删除
         #[arg(long)]
         confirm: String,
     },
@@ -691,8 +819,8 @@ fn argument_error(kind: clap::error::ErrorKind) -> String {
 
 pub fn run() -> Result<()> {
     let cli = Cli::try_parse().unwrap_or_else(|error| {
-        if !error.use_stderr() {
-            error.exit();
+        if help::print_requested(&error) {
+            std::process::exit(error.exit_code());
         }
         eprintln!("{}", argument_error(error.kind()));
         std::process::exit(error.exit_code());
@@ -1384,4 +1512,9 @@ fn check_command_contract() {
             .unwrap()
             .use_stderr()
     );
+}
+
+#[test]
+fn commands_and_options_have_localized_help() {
+    help::check_help_tree::<Cli>();
 }

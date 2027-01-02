@@ -4,6 +4,9 @@
 #[path = "../pdf/entry.rs"]
 mod pdf_entry;
 
+#[path = "../cli/help.rs"]
+mod help;
+
 use clap::Parser;
 use std::{io::Write, path::PathBuf, process::ExitCode, time::Duration};
 use supermedicine::{
@@ -12,7 +15,11 @@ use supermedicine::{
 };
 
 #[derive(Parser)]
-#[command(name = "SuperMedicineGUI", version)]
+#[command(
+    name = "SuperMedicineGUI",
+    version,
+    about = "打开 SuperMedicine 桌面工作台"
+)]
 struct Options {
     /// 在临时目录检查应用，不打开图形窗口。
     #[arg(long)]
@@ -41,10 +48,7 @@ fn main() -> ExitCode {
     }
     let options = match Options::try_parse() {
         Ok(options) => options,
-        Err(error) if !error.use_stderr() => {
-            let _ = error.print();
-            return ExitCode::SUCCESS;
-        }
+        Err(error) if help::print_requested(&error) => return ExitCode::SUCCESS,
         Err(_) => {
             let _ = writeln!(
                 std::io::stderr().lock(),
@@ -68,6 +72,11 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+#[test]
+fn commands_and_options_have_localized_help() {
+    help::check_help_tree::<Options>();
 }
 
 #[cfg(test)]

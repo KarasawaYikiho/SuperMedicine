@@ -199,14 +199,11 @@ pub fn mount() -> Ui {
         LOCAL.set(LOCAL.get() + 1);
         reset("evidence-results");
     })?;
-    click("btn-search-papers", || {
-        panel("paper-search-form", true);
-        let _ = el("paper-search-query").focus();
-    })?;
     click("btn-close-paper-search", || {
         ONLINE.set(ONLINE.get() + 1);
         panel("paper-search-form", false);
         reset("paper-search-results");
+        let _ = el("btn-search-papers").focus();
     })?;
     for (id, name) in [
         ("paper-search-query", "input"),
@@ -222,9 +219,13 @@ pub fn mount() -> Ui {
         if let Ok(key) = event.dyn_into::<KeyboardEvent>()
             && key.key() == "Enter"
             && !key.is_composing()
+            && key.key_code() != 229
+            && !key.default_prevented()
         {
             key.prevent_default();
-            el("btn-run-paper-search").click();
+            if !key.repeat() {
+                el("btn-run-paper-search").click();
+            }
         }
     })?;
     listen(&document(), "click", |event| {

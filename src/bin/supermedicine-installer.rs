@@ -1,6 +1,9 @@
 //! Install or remove the fixed application set from an extracted release.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+#[path = "../cli/help.rs"]
+mod help;
+
 use clap::{Parser, Subcommand};
 use serde_json::Value;
 use std::{
@@ -30,13 +33,17 @@ struct Options {
 enum Action {
     /// 安装到空目录，或更新已登记的程序。
     Install {
+        /// 安装目录
         target: PathBuf,
+        /// 仅预览安装或更新计划
         #[arg(long)]
         dry_run: bool,
     },
     /// 仅移除已登记的程序和安装记录，保留用户数据。
     Uninstall {
+        /// 已登记的安装目录
         target: PathBuf,
+        /// 确认移除已登记的程序文件
         #[arg(
             long,
             alias = "yes",
@@ -44,6 +51,7 @@ enum Action {
             required_unless_present = "dry_run"
         )]
         confirm: bool,
+        /// 仅预览卸载计划
         #[arg(long)]
         dry_run: bool,
     },
@@ -177,10 +185,7 @@ fn main() -> ExitCode {
     }
     let options = match parse(args) {
         Ok(options) => options,
-        Err(error) if !error.use_stderr() => {
-            let _ = error.print();
-            return ExitCode::SUCCESS;
-        }
+        Err(error) if help::print_requested(&error) => return ExitCode::SUCCESS,
         Err(_) => {
             let _ = writeln!(
                 std::io::stderr().lock(),
@@ -202,6 +207,11 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+#[test]
+fn commands_and_options_have_localized_help() {
+    help::check_help_tree::<Options>();
 }
 
 #[cfg(test)]

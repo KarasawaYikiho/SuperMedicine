@@ -2,6 +2,51 @@
 use super::cdp::Page;
 use crate::Result;
 
+pub(super) fn reader_keys(page: &mut Page) -> Result<()> {
+    page.click("#reader-search")?;
+    page.compose("中文")?;
+    page.value("#reader-query", "中文")?;
+    page.text("#reader-count", "无匹配")?;
+    page.fill("#reader-query", "")?;
+    page.compose("qprobe")?;
+    page.text("#reader-count", "1/1")?;
+    page.text("#reader-text mark", "qProbe")?;
+    page.key("Escape", 0)?;
+    page.until("#reader-find", "e.hidden")?;
+    page.click("#reader-context .context-trigger")?;
+    page.key("Escape", 0)?;
+    page.until("#reader-context .context-panel", "e.hidden")?;
+    page.until(
+        "#reader-context .context-trigger",
+        "e===document.activeElement",
+    )?;
+    page.until("#paper-reader", "e.open")?;
+    page.key("Escape", 0)?;
+    page.until("#paper-reader", "!e.open")?;
+    page.until(".reader-link", "e===document.activeElement")?;
+    page.click("#btn-search-papers")?;
+    page.compose("中文检索")?;
+    page.check_search_ime()?;
+    page.value("#paper-search-query", "中文检索")?;
+    page.fill("#paper-search-query", "")?;
+    page.click("#btn-close-paper-search")?;
+    page.key("k", 2)?;
+    page.fill("#navigation-search", "证据问答")?;
+    page.ime_enter()?;
+    page.until(
+        "#navigation-search",
+        "e===document.activeElement && e.closest('dialog').open",
+    )?;
+    page.fill("#navigation-search", "")?;
+    page.key("Escape", 0)?;
+    page.click(".reader-link")?;
+    page.text("#reader-text", "First")?;
+    println!(
+        "[INFO]BROWSER_SCENARIO_PASSED: IME commit, guarded online search, finder and layered Escape"
+    );
+    Ok(())
+}
+
 fn finder(page: &mut Page) -> Result<()> {
     // The active workspace lets us distinguish Import from Create workspace.
     page.value("#global-ws-select", "demo")?;
@@ -48,11 +93,14 @@ fn resize_focus(page: &mut Page) -> Result<()> {
     page.until("#drawer-menu [aria-current=page]", focused)
 }
 
-fn drawer(page: &mut Page) -> Result<()> {
+pub(super) fn drawer(page: &mut Page) -> Result<()> {
     let focused = "e === document.activeElement";
     page.click("#hamburger-btn")?;
     page.until("#drawer-close-btn", focused)?;
     page.until("header", "e.inert && document.querySelector('main').inert")?;
+    page.key("f", 2)?;
+    page.until("#chat-context .context-panel", "e.hidden")?;
+    page.until("#drawer-close-btn", focused)?;
     page.key("Tab", 8)?; // Shift+Tab
     page.until("#drawer-menu [data-tab=settings]", focused)?;
     page.key("Tab", 0)?;

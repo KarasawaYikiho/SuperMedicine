@@ -51,7 +51,7 @@ pub(super) fn preview(page: &mut Page) -> Result<()> {
     println!(
         "[INFO]BROWSER_SCENARIO_PASSED: original PDF layout, image-only page, zoom and text switch"
     );
-    Ok(())
+    super::navigation::reader_keys(page)
 }
 
 fn focused(page: &mut Page, slot: usize) -> Result<()> {

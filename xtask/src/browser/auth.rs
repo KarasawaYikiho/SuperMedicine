@@ -168,6 +168,7 @@ fn check(page: &mut Page, origin: &str, dir: &Path, downloads: &Path) -> Result<
     let pdf = super::fixture::pdf();
     let path = dir.join("secure.pdf");
     fs::write(&path, &pdf)?;
+    super::scenario::paper_drafts(page, &path, "https-test")?;
     page.upload("#paper-file", &path)?;
     page.click("#btn-save-paper")?;
     page.text("#paper-import-status", "已导入")?;
@@ -216,6 +217,12 @@ fn check(page: &mut Page, origin: &str, dir: &Path, downloads: &Path) -> Result<
     page.key("Escape", 0)?;
     page.until("#statistics-dialog", "e && !e.open")?;
     page.click("[data-tab=chat]")?;
+    page.value("#chat-input", "统计分析期间保留这条草稿")?;
+    page.mobile_viewport(Some((320, 450)))?;
+    page.until("#drawer-menu", "e.inert")?;
+    super::navigation::drawer(page)?;
+    page.mobile_viewport(None)?;
+    page.until("#drawer-menu", "!e.inert && innerWidth > 900")?;
     page.value("#chat-input", "统计分析期间保留这条草稿")?;
     page.fill("#chat-input", "")?;
     println!(

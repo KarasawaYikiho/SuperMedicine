@@ -1,0 +1,177 @@
+//! Drive the real Windows CLI through system ConPTY. No shell, clipboard
+//! or interactive desktop. Synchronize on output, not on frame timing.
+#![cfg(windows)]
+#[path = "support/cli.rs"]
+mod support;
+
+use conpty_oxide::{
+    ConPtyBackend, SessionOptions, Size,
+    tokio::{Command, Session},
+};
+use std::time::Duration;
+use supermedicine::library::Library;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    time::timeout,
+};
+
+// Win32 input mode sends distinct down and up records, including for F4.
+fn key(vk: u8, scan: u8, ch: u8, flags: u16) -> String {
+    format!("\x1b[{vk};{scan};{ch};1;{flags};1_\x1b[{vk};{scan};{ch};0;{flags};1_")
+}
+
+fn enter() -> String {
+    key(13, 28, 13, 0)
+}
+fn esc() -> String {
+    key(27, 1, 27, 0)
+}
+fn f4() -> String {
+    key(115, 62, 0, 0)
+}
+fn paste(data: &str) -> String {
+    format!("\x1b[200~{data}\x1b[201~")
+}
+
+struct Terminal {
+    pty: Session,
+    transcript: Vec<u8>,
+}
+
+async fn scenario(run: impl AsyncFnOnce(Terminal, &Library)) {
+    let (_tmp, root) = support::sandbox();
+    let lib = Library::open(root.join("data")).unwrap();
+    lib.create_workspace("lab", None).unwrap();
+    let cmd = support::cli(&root, &["-w", "lab", "tui"]);
+    // The managed session owns a kill-on-close Windows Job. Cancellation
+    // drops it before the library and the disposable data directory.
+    timeout(Duration::from_secs(30), async {
+        let pty = Command::new(cmd.get_program())
+            .current_dir(&root)
+            .args(cmd.get_args())
+            .env_clear()
+            .envs(cmd.get_envs().filter_map(|(k, v)| v.map(|v| (k, v))))
+            .spawn_with(
+                SessionOptions::new()
+                    .size(Size::try_new(108, 30).unwrap())
+                    .backend(ConPtyBackend::system().unwrap()),
+            )
+            .unwrap();
+        let mut term = Terminal {
+            pty,
+            transcript: vec![],
+        };
+        term.expect("", "SuperMedicine").await;
+        assert!(term.seen("\x1b[?2004h"));
+        run(term, &lib).await;
+    })
+    .await
+    .expect("TUI session timed out");
+}
+
+impl Terminal {
+    fn seen(&self, mark: &str) -> bool {
+        self.transcript
+            .windows(mark.len())
+            .any(|s| s == mark.as_bytes())
+    }
+
+    async fn expect(&mut self, keys: &str, mark: &str) {
+        self.pty.write_all(keys.as_bytes()).await.unwrap();
+        let mut from = self.transcript.len();
+        let mut buf = [0; 8192];
+        timeout(Duration::from_secs(10), async {
+            loop {
+                let n = self.pty.read(&mut buf).await.unwrap();
+                assert_ne!(n, 0, "TUI exited before {mark:?}");
+                self.transcript.extend_from_slice(&buf[..n]);
+                assert!(self.transcript.len() <= 512 * 1024, "excessive TUI output");
+                if self.transcript[from..]
+                    .windows(mark.len())
+                    .any(|s| s == mark.as_bytes())
+                {
+                    break;
+                }
+                // Keep partial UTF-8 and VT sequences across reads.
+                from = from.max(self.transcript.len().saturating_sub(mark.len() - 1));
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("TUI did not emit {mark:?}"));
+    }
+
+    async fn finish(mut self, keys: &str) {
+        self.expect(keys, "\x1b[?1049l").await;
+        assert!(self.seen("\x1b[?2004l"), "bracketed paste left enabled");
+        assert!(self.pty.wait().await.unwrap().success());
+    }
+
+    async fn deletion_prompt(&mut self) {
+        self.expect(&format!("2{}", key(46, 83, 0, 256)), "F4 确认")
+            .await;
+        assert!(self.seen("确认永久删除"));
+    }
+}
+
+#[tokio::test]
+async fn multiline_chat_paste_stays_a_draft_and_esc_returns_to_navigation() {
+    scenario(async |mut term, _| {
+        term.expect(&format!("5{}{}", enter(), paste("/clear\rYES\r")), "YES")
+            .await;
+        // Ctrl+R must find the existing draft, not recall a previous question.
+        term.expect(&key(82, 19, 18, 8), "已保留当前草稿").await;
+        assert!(!term.seen("确认清空当前对话") && !term.seen("已清空当前问答"));
+        term.finish(&format!("{}q", esc())).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn pasting_the_exact_id_and_newlines_cannot_delete_a_workspace() {
+    scenario(async |mut term, lib| {
+        let original = lib.workspace("lab").unwrap();
+        term.deletion_prompt().await;
+        term.expect(&paste("lab\r\n"), "*").await;
+        term.finish(&format!("{}q", esc())).await;
+        assert_eq!(
+            lib.workspace("lab").unwrap().instance_id,
+            original.instance_id
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn only_explicit_f4_commits_workspace_deletion() {
+    scenario(async |mut term, lib| {
+        let original = lib.workspace("lab").unwrap();
+        term.deletion_prompt().await;
+        term.expect("lab", "*").await;
+        term.expect(&enter(), "F4 确认").await;
+        assert_eq!(
+            lib.workspace("lab").unwrap().instance_id,
+            original.instance_id
+        );
+        term.expect(&f4(), "工作区已删除").await;
+        assert!(lib.workspaces().unwrap().is_empty());
+        term.finish("q").await;
+        assert!(lib.workspaces().unwrap().is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn f4_saves_exact_graphemes_and_ctrl_c_restores_the_terminal() {
+    scenario(async |mut term, lib| {
+        let payload = "汉字👩‍🔬e\u{301}🇨🇳";
+        term.expect(&format!("6{}probe|{payload}{}改", enter(), enter()), "改")
+            .await;
+        assert!(lib.notes("lab", false).unwrap().is_empty());
+        term.finish(&format!("{}\x03", f4())).await;
+        let notes = lib.notes("lab", false).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].title, "probe");
+        assert_eq!(notes[0].summary, format!("{payload}改"));
+    })
+    .await;
+}

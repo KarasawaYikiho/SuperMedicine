@@ -256,7 +256,7 @@ fn open_finder() {
     let _ = el("navigation-search").focus();
 }
 fn shortcut(key: KeyboardEvent) {
-    if key.is_composing() || key.default_prevented() {
+    if key.is_composing() || key.key_code() == 229 || key.default_prevented() {
         return;
     }
     let command = key.ctrl_key() || key.meta_key();

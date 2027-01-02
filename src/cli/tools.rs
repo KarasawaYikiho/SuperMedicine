@@ -53,6 +53,7 @@ pub(super) struct List {
     /// 同时列出 Rust、Python 和 R 工具
     #[arg(long, conflicts_with = "language")]
     all: bool,
+    /// 只列出指定语言的工具
     #[arg(long, value_enum, ignore_case = true)]
     language: Option<Language>,
 }
