@@ -1,6 +1,14 @@
 # Changelog
 
-Source version **Beta0.6.8**.
+Source version **Beta0.6.9**.
+
+## [Beta0.6.9]
+
+- 证据问答和论文阅读器可将已完成的问答保存到工作区。重新打开后，可按标题或正文搜索，查看分支、星标、来源并下载 Markdown。
+- 命令行新增 `archive`，可查找、查看、导出和删除同一份存档。写入文件时保留已有文件，删除时需确认存档 ID。
+- 修复回答结束时处理步骤收起导致下方按钮移位、点击失效的问题。
+
+[对话存档](docs/guides/WEB.md#对话存档) · [命令示例](docs/examples/README.md#读取对话存档)
 
 ## [Beta0.6.8]
 

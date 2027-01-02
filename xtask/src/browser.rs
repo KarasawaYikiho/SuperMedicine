@@ -222,7 +222,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
     let outcome = permissions::check(&mut page, &app, dir)
         .and_then(|()| lifecycle::editor(&mut page))
         .and_then(|()| logs::check(&mut page, &app, dir))
-        .and_then(|()| scenario::check(&mut page, dir, &downloads, &model))
+        .and_then(|()| scenario::check(&mut page, &app, dir, &downloads, &model))
         .and_then(|()| providers::conflict(&mut page, &app, dir, &model))
         .and_then(|()| navigation::check(&mut page))
         .and_then(|()| figures::check(&mut page, &app, dir, &downloads))

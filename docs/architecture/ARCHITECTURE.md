@@ -34,12 +34,14 @@ The Ollama model list loads on request. Initial setup uses the standard loopback
 
 | Store | Contents and checks |
 | --- | --- |
-| `library.sqlite3` | Workspaces, originals, indexes, reading bookmarks, notes, form versions, tool selections and preferences. Mutations recheck the workspace instance inside transactions. |
+| `library.sqlite3` | Workspaces, originals, indexes, reading bookmarks, saved conversations, notes, form versions, tool selections and preferences. Mutations recheck the workspace instance inside transactions. |
 | `research.sqlite3` | Provider profiles, run identities, attempts, checkpoints and events. Network requests run outside database write transactions. |
 | Process memory | Active streams, bounded conversation cursors, draft state and temporary grants. Expired or mismatched cursors require a fresh conversation. |
 | Client preferences | Browser settings use client storage. Desktop appearance is saved through a dedicated local service. The terminal restores a stable page and valid workspace instance. |
 
 Changing the display name of a workspace does not grant access to another instance. Recreating the same ID produces a new instance. The migration reader verifies originals, metadata and legacy journal snapshots before committing an imported workspace.
+
+Saving a conversation creates a read-only record bound to the workspace instance. The first save creates the archive table. A single write transaction checks the count and byte limits and inserts the record. The native client and WebAssembly share the same public fields and Markdown exporter. Branches refer to earlier turn numbers. A saved record cannot resume a model session or enter retrieval.
 
 Bookmarks store a paper reference, page, byte range and digest. Rebuilding page rows preserves these references. The reader verifies the text again before showing an excerpt. Deleting the paper removes its bookmarks. A cancelled Web import can stop during parsing or before the transaction claims the write. Once claimed, the original and its index commit together.
 

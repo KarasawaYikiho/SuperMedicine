@@ -445,6 +445,33 @@ fn select(conn: &Connection, id: &str) -> Result<()> {
 }
 
 impl Research {
+    /// A conversation can span provider switches. Check the readable keys in
+    /// both configuration sources in place, including shadowed native profiles.
+    pub(crate) fn check_archive_credential<'a>(
+        &self,
+        fields: impl Iterator<Item = &'a str> + Clone,
+    ) -> Result<()> {
+        let matches = |p: &Profile| {
+            !p.api_key.is_empty() && fields.clone().any(|text| text.contains(&p.api_key))
+        };
+        if self.external.profiles.values().any(matches) {
+            return Err(E::Sensitive);
+        }
+        let mut db = connect(&self.db)?;
+        let tx = db.transaction()?;
+        let mut stmt = tx.prepare("SELECT name FROM providers WHERE key<>''")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            if let Ok(id) = row.get_ref(0)?.as_str()
+                && let Some(Native::Valid(profile)) = native(&tx, id)?
+                && matches(&profile)
+            {
+                return Err(E::Sensitive);
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn retrieval_limits(&self) -> RetrievalLimits {
         self.external.retrieval
     }

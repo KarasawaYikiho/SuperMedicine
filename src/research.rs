@@ -23,6 +23,7 @@ use thiserror::Error;
 use guard::{Excerpt, review};
 use harness::Run;
 pub use harness::RunInfo;
+pub(crate) use model::{MAX_TEXT as MAX_ANSWER_BYTES, contains_private_reasoning};
 pub use ollama::{OllamaModel, OllamaModels};
 pub(crate) use settings::ollama::DEFAULT_ORIGIN as OLLAMA_DEFAULT;
 use settings::{External, Profile};

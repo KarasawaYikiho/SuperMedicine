@@ -211,6 +211,32 @@ impl Page {
             "Inspector.targetCrashed" => return Err("Chrome test renderer crashed".into()),
             "Network.requestWillBeSent" => {
                 let url = params["request"]["url"].as_str().unwrap_or_default();
+                if url.contains("/chat-archives") {
+                    if url.contains('?') {
+                        return Err("Archive search leaked data into the URL".into());
+                    }
+                    if url.ends_with("/chat-archives") && params["request"]["method"] == "POST" {
+                        let post = params["request"]["postData"]
+                            .as_str()
+                            .ok_or("Missing archive body")?;
+                        if [
+                            "保留的草稿",
+                            "论文草稿",
+                            "Verified report issued",
+                            super::fixture::SUMMARY,
+                            "private-fixture",
+                            "\"cursor\"",
+                            "\"quote\"",
+                            "\"text\"",
+                            "\"paper_id\"",
+                        ]
+                        .iter()
+                        .any(|value| post.contains(value))
+                        {
+                            return Err("Archive request included private or transient data".into());
+                        }
+                    }
+                }
                 if (url.starts_with("http:") || url.starts_with("https:"))
                     && !url.starts_with(&format!("{}/", self.origin))
                 {
@@ -412,6 +438,13 @@ impl Page {
             }
             thread::sleep(POLL);
         }
+    }
+    pub(super) fn archive_id(&mut self) -> Result<String> {
+        self.eval("document.querySelector('#archive-list [data-archive]')?.dataset.archive")?
+            .as_str()
+            .filter(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+            .map(str::to_owned)
+            .ok_or_else(|| "Missing archive identity".into())
     }
     pub(super) fn text(&mut self, selector: &str, contains: &str) -> Result<()> {
         self.until(

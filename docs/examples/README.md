@@ -49,6 +49,18 @@ supermedicine llm models local-ollama --select MODEL --revision REVISION --confi
 
 远程服务使用 HTTPS。添加密钥时使用 `--key-stdin`，提问时需要明确授权 `--allow-remote`。可用 `--agents multi` 为一次请求开启多角色复核。若一次请求中断，用原问题和相同配置加 `--resume` 请求恢复。
 
+## 读取对话存档
+
+在[对话列表](../guides/WEB.md#对话存档)保存一份存档。运行以下命令查找它，将 `ID` 换为列表中对应的 `id`。
+
+```powershell
+supermedicine -w demo archive list --query quartz
+supermedicine -w demo archive show ID
+supermedicine -w demo archive export ID -o .\conversation.md
+```
+
+列表每次返回 20 份。加 `--offset 20` 查看下一页。导出使用新文件名，省略 `-o` 时直接输出 Markdown。删除单份存档用 `supermedicine -w demo archive delete ID --confirm ID`，两处 ID 必须相同。
+
 ## 保存笔记和普通记录
 
 ```powershell

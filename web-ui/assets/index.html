@@ -973,9 +973,34 @@
             <h3 id="thread-heading">切换对话</h3>
             <button type="button" id="thread-close" class="icon-btn" aria-label="关闭对话列表"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
         </div>
-        <input id="thread-search" type="search" aria-label="搜索标题、草稿和问答" placeholder="搜索标题、草稿和问答" autocomplete="off" maxlength="160" autofocus>
-        <div id="thread-list" aria-label="本窗口的对话" role="list"></div>
-        <div class="thread-footer"><span id="thread-status" role="status"></span><button type="button" id="thread-create" class="btn btn-sm btn-primary">新对话</button></div>
+        <div class="thread-tabs" role="group" aria-label="对话范围">
+            <button type="button" id="thread-live" aria-pressed="true" aria-controls="thread-window">本窗口</button>
+            <button type="button" id="thread-archives" aria-pressed="false" aria-controls="archive-panel">工作区存档</button>
+        </div>
+        <div id="thread-window" class="thread-panel">
+            <input id="thread-search" type="search" aria-label="搜索标题、草稿和问答" placeholder="搜索标题、草稿和问答" autocomplete="off" maxlength="160" autofocus>
+            <div id="thread-list" aria-label="本窗口的对话" role="list"></div>
+            <div class="thread-footer"><span id="thread-status" role="status"></span><button type="button" id="thread-create" class="btn btn-sm btn-primary">新对话</button></div>
+        </div>
+        <div id="archive-panel" class="thread-panel" hidden>
+            <form id="archive-find" role="search" autocomplete="off">
+                <input id="archive-search" type="search" aria-label="查找存档标题、问题或回答" placeholder="查找标题、问题或回答" maxlength="160" spellcheck="false">
+                <button class="btn btn-sm" type="submit">查找</button>
+            </form>
+            <div id="archive-list" role="list" aria-label="当前工作区的对话存档"></div>
+            <div id="archive-pages" hidden>
+                <button type="button" id="archive-prev" class="btn btn-sm">上一页</button>
+                <span id="archive-range"></span>
+                <button type="button" id="archive-next" class="btn btn-sm">下一页</button>
+            </div>
+            <article id="archive-detail" tabindex="0" aria-label="只读存档" hidden></article>
+            <div id="archive-tools" hidden>
+                <button type="button" id="archive-back" class="btn btn-sm">返回列表</button>
+                <button type="button" id="archive-download" class="btn btn-sm">下载 Markdown</button>
+                <button type="button" id="archive-delete" class="btn btn-sm btn-danger">删除</button>
+            </div>
+            <p id="archive-status" role="status"></p>
+        </div>
     </dialog>
     <div id="toast-container" role="status" aria-live="polite"></div>
 

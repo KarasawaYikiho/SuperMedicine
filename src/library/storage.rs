@@ -94,6 +94,7 @@ pub(super) fn health(db: &Connection) -> Result<()> {
     )
     .map_err(|_| LibraryError::Integrity)?;
     super::bookmarks::health(db)?;
+    super::chat_archives::health(db)?;
     Ok(())
 }
 

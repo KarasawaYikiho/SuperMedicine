@@ -1,3 +1,5 @@
+mod archives;
+
 use super::{
     POLL, WAIT,
     cdp::Page,
@@ -189,7 +191,7 @@ fn reader(page: &mut Page, dir: &Path, downloads: &Path) -> Result<()> {
     page.click("#reader-close")
 }
 
-fn chat(page: &mut Page, downloads: &Path) -> Result<String> {
+fn chat(page: &mut Page, app: &Path, dir: &Path, downloads: &Path) -> Result<String> {
     page.click("[data-tab=chat]")?;
     page.click("#chat-context .context-trigger")?;
     page.fill("#chat-context .context-budget", "1024")?;
@@ -207,9 +209,37 @@ fn chat(page: &mut Page, downloads: &Path) -> Result<String> {
     )?;
     let first = page.check_stream(1, true, None)?;
     page.fill("#chat-input", "quartzprobe report")?;
+    // Capture the first completed layout before CDP polling can miss a short
+    // transition. The answer must not slide away between press and release.
+    page.until(
+        "#messages",
+        r#"(() => {
+            const watch = new MutationObserver(changes => {
+                for (const {target} of changes) {
+                    if (!target.matches('.chat-process[data-active="false"]:not([open])')
+                        || !target.closest('article')?.querySelector('.chat-analysis')) continue;
+                    const header = target.querySelector('summary');
+                    e.smProcessGap = target.getBoundingClientRect().bottom - header.getBoundingClientRect().bottom;
+                    watch.disconnect();
+                    return;
+                }
+            });
+            watch.observe(e, {subtree:true, attributes:true, attributeFilter:['data-active']});
+            return true;
+        })()"#,
+    )?;
     page.click("#send-btn")?;
     page.count("#messages .chat-tools", 2)?;
     let second = page.check_stream(2, false, Some(&first))?;
+    page.until(
+        "#messages",
+        r#"(() => {
+            const gap = e.smProcessGap;
+            delete e.smProcessGap;
+            if (!(Math.abs(gap) < 1)) throw Error('Processing steps still shift the answer by ' + gap + 'px');
+            return true;
+        })()"#,
+    )?;
     page.count("#messages .chat-math", 2)?;
     page.count("#messages [data-sm-md-action=copy-math]", 2)?;
     page.until(
@@ -253,6 +283,7 @@ fn chat(page: &mut Page, downloads: &Path) -> Result<String> {
         "[INFO]BROWSER_SCENARIO_PASSED: local MathML, literal fallback, code boundaries and lossless Markdown export"
     );
     page.fill("#chat-input", "保留的草稿")?;
+    archives::workspace(page, app, dir, downloads)?;
     page.click("#open-statistics")?;
     page.fill("stats:#values", "2,4,6")?;
     page.click("stats:button.primary")?;
@@ -356,6 +387,7 @@ fn reader_chat(page: &mut Page) -> Result<()> {
     page.until("#reader-editing", "e?.getClientRects().length")?;
     page.text("#reader-scope", "选文")?;
     page.fill("#reader-question", "论文草稿")?;
+    archives::paper(page)?;
     super::conversations::paper(page)?;
     page.click("#reader-cancel-edit")?;
     page.until("#reader-editing", "e?.hidden")?;
@@ -549,6 +581,7 @@ fn recreate(page: &mut Page) -> Result<()> {
     page.click("#chat-threads")?;
     page.count("#thread-list .thread-row", 1)?;
     page.text("#thread-list", "新对话 1")?;
+    archives::empty(page)?;
     page.key("Escape", 0)?;
     page.click("[data-tab=dialog]")?;
     page.text("#dialog-tbody", "暂无对话历史")?;
@@ -558,7 +591,13 @@ fn recreate(page: &mut Page) -> Result<()> {
     super::studies::empty(page)
 }
 
-pub(super) fn check(page: &mut Page, dir: &Path, downloads: &Path, model: &Model) -> Result<()> {
+pub(super) fn check(
+    page: &mut Page,
+    app: &Path,
+    dir: &Path,
+    downloads: &Path,
+    model: &Model,
+) -> Result<()> {
     page.text("#status-text", "已连接")?;
     page.text("#project-count", "0")?;
     page.click("[data-tab=chat]")?;
@@ -577,7 +616,7 @@ pub(super) fn check(page: &mut Page, dir: &Path, downloads: &Path, model: &Model
     println!(
         "[INFO]BROWSER_SCENARIO_PASSED: paper upload, original download, cross-page find, bookmarks and resume"
     );
-    let second = chat(page, downloads)?;
+    let second = chat(page, app, dir, downloads)?;
     println!(
         "[INFO]BROWSER_SCENARIO_PASSED: actual NDJSON replies, automatic summary, Markdown export, statistics"
     );

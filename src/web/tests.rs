@@ -5,6 +5,7 @@ use axum::{
 };
 use tower::ServiceExt;
 
+mod chat_archives;
 mod conversation;
 mod logs;
 mod notes;

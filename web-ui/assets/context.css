@@ -190,12 +190,39 @@
 .thread-select strong { font-weight: 600; }
 .thread-row .icon-btn { flex: none; font-weight: 700; letter-spacing: 1px; }
 .thread-row button:focus-visible { outline-offset: -2px; }
-.thread-tools { flex: 1 0 100%; padding: 5px 6px; justify-content: flex-end; }
+.thread-tools { flex: 1 0 100%; padding: 5px 6px; justify-content: flex-end; flex-wrap: wrap; }
 .thread-tools button { padding: 5px 7px; font-size: 13px; border-radius: 6px; color: var(--ink); }
 .thread-tools button:hover, .thread-row .icon-btn:hover { background: var(--surface); }
 .thread-tools [data-action="delete"] { color: var(--danger); }
+.thread-panel { min-height: 0; display: flex; flex-direction: column; gap: 10px; }
+.thread-tabs, #archive-find, #archive-pages, #archive-tools {
+    display: flex; align-items: center; gap: 6px; flex: none;
+}
+.thread-tabs { border-bottom: 1px solid var(--border); }
+.thread-tabs button {
+    border-bottom: 2px solid transparent; color: var(--muted); font-size: 14px;
+    padding: 6px 12px; margin-bottom: -1px;
+}
+.thread-tabs button[aria-pressed="true"] { color: var(--accent); border-color: currentColor; font-weight: 600; }
+#archive-search { flex: 1; min-width: 0; }
+#archive-find button { flex: none; }
+#archive-list, #archive-detail { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 2px; }
+#archive-pages, #archive-tools { flex-wrap: wrap; justify-content: space-between; }
+#archive-pages, #archive-status, #archive-detail small { color: var(--muted); font-size: 13px; }
+#archive-status:empty { display: none; }
+#archive-status, #thread-status { overflow-wrap: anywhere; }
+#archive-status.error, #thread-status.error { color: var(--danger); }
+#archive-detail { overflow-wrap: anywhere; padding: 5px 9px; }
+#archive-detail h4 { font-size: 17px; }
+#archive-detail section { border-top: 1px solid var(--border); margin-top: 14px; padding-top: 14px; }
+.archive-question { white-space: pre-wrap; font-size: 15px; font-weight: 600; margin: 5px 0 10px; }
+#archive-detail .chat-prose { font-size: 15px; }
+#archive-detail .archive-source { display: block; margin-top: 5px; }
+#archive-tools { border-top: 1px solid var(--border); padding-top: 10px; }
+#archive-back { margin-right: auto; }
 @media (max-height: 450px) {
     #thread-dialog[open] { max-height: 95dvh; gap: 4px; padding: 7px 12px; }
+    .thread-panel { gap: 5px; }
     .thread-footer { padding-top: 5px; }
 }
 #chat-options { position: relative; }
@@ -320,6 +347,11 @@
         :root:not([data-still]) :is(.chat-process, .chat-analysis, .chat-references)[open]::details-content {
             block-size: auto;
             opacity: 1;
+        }
+        /* The answer becomes interactive in the same frame that its progress
+           panel closes. Do not move its links or summary under the pointer. */
+        :root:not([data-still]) .chat-process[data-active="false"]:not([open])::details-content {
+            transition: none;
         }
     }
 }

@@ -4789,6 +4789,97 @@
       }
     },
     {
+      "feature_id": "conversation:archives",
+      "category": "conversation",
+      "entrypoint": "Web / Desktop > 对话列表 > 工作区存档",
+      "expected_result": "Opt in to read-only local copies of completed turns. Search, review branches and starred answers, download Markdown and confirm deletions independently of live conversations.",
+      "rust": {
+        "status": "implemented",
+        "evidence": [
+          "browser",
+          "chat_archives"
+        ]
+      }
+    },
+    {
+      "feature_id": "cli:archive",
+      "category": "cli",
+      "entrypoint": "supermedicine -w ID archive list | show | export | delete",
+      "expected_result": "Retrieve saved conversations from a single workspace and export the same Markdown as the browser without overwriting existing files.",
+      "rust": {
+        "status": "implemented",
+        "evidence": [
+          "cli",
+          "chat_archives"
+        ]
+      }
+    },
+    {
+      "feature_id": "web:GET /api/v1/workspaces/{workspace_id}/chat-archives",
+      "category": "web",
+      "entrypoint": "GET /api/v1/workspaces/{workspace_id}/chat-archives",
+      "expected_result": "List the 20 most recently saved archives for the current workspace instance.",
+      "rust": {
+        "status": "implemented",
+        "evidence": [
+          "web",
+          "chat_archives"
+        ]
+      }
+    },
+    {
+      "feature_id": "web:POST /api/v1/workspaces/{workspace_id}/chat-archives",
+      "category": "web",
+      "entrypoint": "POST /api/v1/workspaces/{workspace_id}/chat-archives",
+      "expected_result": "Save completed questions, answers, branch numbers, references and stars atomically within per-workspace limits.",
+      "rust": {
+        "status": "implemented",
+        "evidence": [
+          "web",
+          "chat_archives"
+        ]
+      }
+    },
+    {
+      "feature_id": "web:POST /api/v1/workspaces/{workspace_id}/chat-archives/search",
+      "category": "web",
+      "entrypoint": "POST /api/v1/workspaces/{workspace_id}/chat-archives/search",
+      "expected_result": "Find literal text in titles, questions and answers with stable pagination.",
+      "rust": {
+        "status": "implemented",
+        "evidence": [
+          "web",
+          "chat_archives"
+        ]
+      }
+    },
+    {
+      "feature_id": "web:GET /api/v1/workspaces/{workspace_id}/chat-archives/{id}",
+      "category": "web",
+      "entrypoint": "GET /api/v1/workspaces/{workspace_id}/chat-archives/{id}",
+      "expected_result": "Read a saved conversation after checking its fields, earlier branch references and workspace binding.",
+      "rust": {
+        "status": "implemented",
+        "evidence": [
+          "web",
+          "chat_archives"
+        ]
+      }
+    },
+    {
+      "feature_id": "web:DELETE /api/v1/workspaces/{workspace_id}/chat-archives/{id}",
+      "category": "web",
+      "entrypoint": "DELETE /api/v1/workspaces/{workspace_id}/chat-archives/{id}",
+      "expected_result": "Require the matching archive ID in the confirmation before removing one saved copy.",
+      "rust": {
+        "status": "implemented",
+        "evidence": [
+          "web",
+          "chat_archives"
+        ]
+      }
+    },
+    {
       "feature_id": "llm:profile-repair",
       "category": "llm",
       "entrypoint": "Web / Desktop > 设置 > 模型服务 > 重新配置 | Terminal > edit",
@@ -5344,6 +5435,18 @@
           "web-ui/src/system/mod.rs"
         ],
         "verify": "Compare portable and installed layouts, then remove a component and check that diagnostics report it without claiming unrelated files."
+      },
+      "chat_archives": {
+        "files": [
+          "shared/chat_archive.rs",
+          "src/library/chat_archives.rs",
+          "src/cli/archives.rs",
+          "src/web/chat_archives.rs",
+          "web-ui/src/chat/switcher/archives.rs",
+          "web-ui/src/chat/switcher/archives/record.rs",
+          "xtask/src/browser/scenario/archives.rs"
+        ],
+        "verify": "Save a branched conversation, compare CLI and browser exports, reject credentials and damaged branches, and confirm a recreated workspace sees no earlier archives."
       },
       "bookmarks": {
         "files": [

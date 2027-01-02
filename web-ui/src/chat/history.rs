@@ -52,10 +52,15 @@ pub struct Start {
     // A later manual compaction may replace the parent's displayed cursor.
     // Keep the exact input snapshot used by this turn for edits and retries.
     prior: Option<Context>,
+    // A stable index in the append-only display log survives manual compaction.
+    parent: Option<usize>,
 }
 impl Start {
     pub fn cursor(&self) -> Option<&str> {
         self.prior.as_ref().map(|c| c.cursor.as_str())
+    }
+    pub fn parent_number(&self) -> Option<usize> {
+        self.parent.map(|n| n + 1)
     }
 }
 pub struct Turn {
@@ -149,6 +154,7 @@ impl History {
         let turn = self.current();
         Start {
             prior: turn.map(|t| t.after.clone()),
+            parent: self.active.filter(|&n| n < self.log.len()),
         }
     }
     pub fn payload(&self, prior: Option<&str>) -> Value {
@@ -341,6 +347,7 @@ mod tests {
             .unwrap();
         }
         assert_eq!(h.log[3].start.cursor(), Some("0"));
+        assert_eq!(h.log[3].start.parent_number(), Some(1));
         assert_eq!(h.cursors, ["0", "1", "2", "3"]);
         h.active = Some(0);
         assert_eq!(h.start(None).cursor(), Some("0"));

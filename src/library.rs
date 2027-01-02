@@ -1,6 +1,7 @@
 //! Local, content-addressed research library. A transaction always owns both
 //! the evidence and its index. No workspace slug or paper ID is a storage path.
 mod bookmarks;
+pub mod chat_archives;
 mod collections;
 mod import;
 mod legacy;
@@ -57,6 +58,14 @@ pub enum LibraryError {
     CollectionMissing,
     #[error("证据集或原始文献已变化，请重新检索并保存。")]
     StaleCollection,
+    #[error("请检查对话标题和已完成的问答，单份存档最多 128 轮、2 MiB。")]
+    InvalidChatArchive,
+    #[error("存档中可能含有凭据、内部内容或本机路径，请移除后再保存。")]
+    PrivateChatArchive,
+    #[error("当前工作区最多保存 128 份对话存档、合计 32 MiB，请先删除不再需要的存档。")]
+    ChatArchiveLimit,
+    #[error("该对话存档不存在，请刷新列表。")]
+    ChatArchiveMissing,
     #[error("请检查笔记标题、内容和标签。")]
     InvalidNote,
     #[error("找不到该笔记，请刷新列表。")]
@@ -114,6 +123,10 @@ impl LibraryError {
             Self::CollectionExists => "collection_exists",
             Self::CollectionMissing => "collection_not_found",
             Self::StaleCollection => "collection_changed",
+            Self::InvalidChatArchive => "invalid_chat_archive",
+            Self::PrivateChatArchive => "private_chat_archive",
+            Self::ChatArchiveLimit => "chat_archive_limit",
+            Self::ChatArchiveMissing => "chat_archive_not_found",
             Self::InvalidNote => "invalid_note",
             Self::NoteNotFound => "note_not_found",
             Self::StaleNote => "note_changed",

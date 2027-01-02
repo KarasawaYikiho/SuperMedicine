@@ -1,3 +1,4 @@
+mod archives;
 mod collections;
 mod external;
 mod figure;
@@ -121,6 +122,9 @@ enum Command {
         #[arg(long)]
         monitor: bool,
     },
+    /// 查找、查看和导出当前工作区保存的对话
+    #[command(subcommand)]
+    Archive(archives::Commands),
     /// 核验独立任务或离线汇总用户提供的 JSONL 记录
     #[command(subcommand)]
     Harness(harness::Commands),
@@ -725,6 +729,7 @@ pub fn run() -> Result<()> {
         },
         Command::Paper(cmd) => rt.block_on(papers(&app, ws, cmd)),
         Command::Collection(cmd) => collections::execute(library, ws, cmd),
+        Command::Archive(cmd) => archives::execute(library, ws, cmd),
         Command::Run {
             task,
             json,

@@ -38,6 +38,9 @@ Invoke-RestMethod -Uri "$api/workspaces/demo/papers" -Headers $headers
 | `POST /llm/providers`、`POST /llm/switch`、`DELETE /llm/providers/{name}` | 保存并选用、切换或删除模型配置 |
 | `POST /chat`、`POST /workspaces/{ws}/papers/{id}/ask` | 工作区问答和论文问答 |
 | `POST /chat/context`、`POST /chat/context/clear` | 管理或清除对话上下文 |
+| `GET /workspaces/{ws}/chat-archives`、`POST /workspaces/{ws}/chat-archives` | 列出或保存对话存档 |
+| `POST /workspaces/{ws}/chat-archives/search` | 提交 `q` 和 `offset` 搜索标题、问题与回答 |
+| `GET /workspaces/{ws}/chat-archives/{id}`、`DELETE /workspaces/{ws}/chat-archives/{id}` | 获取详情或删除存档。删除时提交 `{"confirm":"存档ID"}` |
 | `POST /workspaces/{ws}/experiences/export` | `format` 可取 `json` 或 `md`。用 `id` 和 `revision` 选择单篇。包含通用笔记需传 `include_general=true` |
 | `GET /workspaces/{ws}/records`、`POST /workspaces/{ws}/records` | 搜索或新增记录，查询支持 `q` 和 `offset` |
 | `GET /experiments?workspace_id={ws}` | 列出会话和命名表单。指定 `session_file` 和可选 `revision` 读取快照 |
@@ -90,6 +93,24 @@ PDF 预览的响应头 `X-PDF-Preview` 取值为 `ok`、`bundled-font`（使用�
 阅读器在 `conversation.imported_at` 传入打开论文时的导入时间，首轮、编辑和重试都沿用原值。论文已删除再导入时返回 `409 paper_changed`，重新打开论文后再提问。工作区问答省略此字段。
 
 `POST /chat/context` 使用 `action` 值 `compact` 压缩当前分支。`POST /chat/context/clear` 接收 `workspace_id`、可选的 `paper_id` 和 1 至 128 个 `cursors`，撤销同范围内对应的分支族。遇到 `context_expired` 时保留草稿，待用户选定新对话后重新检索。
+
+## 对话存档
+
+保存时提交标题和按时间排序的已完成问答。以下示例包含一条从第一轮继续的回答。
+
+```json
+{
+  "title": "结果核对",
+  "turns": [
+    {"question": "结果在哪里？", "answer": "见表 1。", "sources": [{"title": "论文甲", "page": 3}]},
+    {"question": "表格在哪一页？", "answer": "第 3 页。", "parent": 1, "starred": true}
+  ]
+}
+```
+
+`parent` 从 1 开始，只能指向之前的问答。另可传入阅读器页码 `page` 和重新生成标记 `regenerated`。存档不接收上下文游标、选文、密钥或模型原始响应。返回的 `verified` 为 `false`，表示这是一份用户保存的文本。存档 ID 无法用于续问。
+
+列表按保存时间倒序，每页 20 份，返回 `items`、`total`、`offset` 和 `limit`。每份最多 128 轮、2 MiB，每个工作区最多 128 份、合计 32 MiB。
 
 ## 错误与修订
 

@@ -2,6 +2,7 @@
 //! static-file root. Only the assets compiled into this binary can be served.
 mod appearance;
 mod artifacts;
+mod chat_archives;
 mod collections;
 mod frontend;
 pub(crate) use frontend::embedded_inventory;
@@ -48,6 +49,7 @@ impl IntoResponse for Error {
             | "paper_not_found"
             | "bookmark_not_found"
             | "collection_not_found"
+            | "chat_archive_not_found"
             | "note_not_found"
             | "record_not_found"
             | "page_not_found" => StatusCode::NOT_FOUND,
@@ -190,6 +192,7 @@ fn routes(app: App, port: u16, control: Control, desktop: bool) -> Router {
     let api = Router::new()
         .merge(library::routes())
         .merge(collections::routes())
+        .merge(chat_archives::routes())
         .merge(records::routes())
         .merge(studies::routes())
         .merge(artifacts::routes())

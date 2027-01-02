@@ -1,5 +1,7 @@
 //! A single modal serves the workbench and the reader. All lookups stay in
 //! the current owner, including callbacks that resume after another dialog.
+mod archives;
+
 use super::{ALL, Paper, Surface, Thread, Threads, Workspace, panel, request, threads};
 use crate::{dialog::Dialog, dom::*, reader};
 use std::cell::Cell;
@@ -46,6 +48,7 @@ pub(super) fn controls(view: Surface) {
 
 fn reset_list() {
     OPEN.set(None);
+    archives::clear();
     reset("thread-list");
     set("thread-search", "");
     text("thread-heading", "切换对话");
@@ -182,12 +185,19 @@ fn draw(view: Surface) {
                 },
             ),
             ("rename", "重命名"),
+            ("archive", "保存到存档"),
             ("delete", "删除"),
         ] {
-            button(&tools, key, label).set_class_name("");
+            let action = button(&tools, key, label);
+            action.set_class_name("");
+            if key == "archive" && state.history.log.is_empty() {
+                flag(&action, "disabled", true);
+                attr(&action, "title", "有已完成的问答后才能保存");
+            }
         }
     }
-    text("thread-status", "仅保留在当前窗口，可导出问答。");
+    class(&el("thread-status"), "error", false);
+    text("thread-status", "仅在本窗口保留。点「···」可保存到工作区。");
 }
 
 pub(super) fn open(view: Surface) {
@@ -199,6 +209,8 @@ pub(super) fn open(view: Surface) {
         return;
     }
     panel::close(view, false);
+    // A close event may still be queued when the picker is reopened.
+    archives::clear();
     set("thread-search", "");
     text(
         "thread-heading",
@@ -249,7 +261,9 @@ fn navigate(event: web_sys::Event) {
     if key.is_composing() || key.key_code() == 229 || key.default_prevented() {
         return;
     }
-    let options = query("#thread-list .thread-select");
+    let options = query(
+        "#thread-window:not([hidden]) .thread-select, #archive-list:not([hidden]) .thread-select",
+    );
     if options.is_empty() {
         return;
     }
@@ -257,7 +271,7 @@ fn navigate(event: web_sys::Event) {
         .iter()
         .position(|node| node.matches(":focus").unwrap_or(false));
     let search = target(&event, "#thread-search").is_some();
-    if !search && active.is_none() {
+    if !search && active.is_none() && target(&event, "#archive-search").is_none() {
         return;
     }
     let next = match key.key().as_str() {
@@ -278,6 +292,7 @@ fn navigate(event: web_sys::Event) {
 }
 
 pub(super) fn mount() -> Ui {
+    archives::mount()?;
     for view in [Workspace, Paper] {
         click(view.name("chat-threads", "reader-threads"), move || {
             open(view)
@@ -347,6 +362,7 @@ pub(super) fn mount() -> Ui {
                 refocus(view, id);
             }
             "rename" => rename(view, thread),
+            "archive" => archives::save(thread),
             "delete" => request::delete(view, thread),
             _ => {}
         }
