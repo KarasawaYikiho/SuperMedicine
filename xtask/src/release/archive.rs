@@ -269,7 +269,11 @@ pub(super) fn verify(
             .iter()
             .filter(|name| name.starts_with("external-tools/") && name.ends_with("/tool.yaml"))
             .count();
-        check_programs(&dir.path().join(&release.folder), expected_tools)?;
+        check_programs(
+            &dir.path().join(&release.folder),
+            expected_tools,
+            &release.version,
+        )?;
         write_new(&report_path, &serde_json::to_vec_pretty(&report)?)?;
     } else {
         regular(&report_path, 1024 * 1024)?;
@@ -285,7 +289,7 @@ pub(super) fn verify(
     Ok(report)
 }
 
-fn program(dir: &Path, name: &str, args: &[&str]) -> Result<Value> {
+fn stdout(dir: &Path, name: &str, args: &[&str]) -> Result<Vec<u8>> {
     let mut cmd = Command::new(dir.join(name));
     #[cfg(windows)]
     {
@@ -302,10 +306,27 @@ fn program(dir: &Path, name: &str, args: &[&str]) -> Result<Value> {
     if !output.status.success() {
         return Err(format!("smoke check failed: {name}").into());
     }
-    Ok(serde_json::from_slice(&output.stdout)?)
+    Ok(output.stdout)
 }
 
-fn check_programs(dir: &Path, expected_tools: usize) -> Result<()> {
+fn program(dir: &Path, name: &str, args: &[&str]) -> Result<Value> {
+    Ok(serde_json::from_slice(&stdout(dir, name, args)?)?)
+}
+
+pub(super) fn matches_version(output: &[u8], expected: &str) -> bool {
+    let Ok(text) = std::str::from_utf8(output) else {
+        return false;
+    };
+    let mut parts = text.split_ascii_whitespace();
+    parts.next().is_some() && parts.next() == Some(expected) && parts.next().is_none()
+}
+
+fn check_programs(dir: &Path, expected_tools: usize, version: &str) -> Result<()> {
+    for (name, _, _) in BINARIES {
+        if !matches_version(&stdout(dir, name, &["--version"])?, version) {
+            return Err(format!("{name} did not report version {version}").into());
+        }
+    }
     let catalog = program(
         dir,
         "SuperMedicine.exe",

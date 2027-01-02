@@ -1,6 +1,26 @@
 # Changelog
 
-Source version **Beta0.6.22**.
+Source version **Beta0.7.0**.
+
+## [Beta0.7.0]
+
+桌面、网页、终端和命令行现在共用 Rust 工作台。Windows 用户解压后打开 `SuperMedicineGUI.exe` 即可使用。网页由 Rust 编译为 WebAssembly。只有导入相应工具时才需要 Python 或 R。
+
+### 论文与对话
+
+- 在原版 PDF 和可选中文字之间切换，全文查找、保存书签，或把选文连同批注存为笔记。从笔记可回到原页和原句。
+- 对话支持置顶、分支、存档和 Markdown 导出。搜索论文对话时也能找到尚未发送的选文，列表会标明页码。书签写入成功后若列表刷新失败，界面会提示重新打开列表。
+- 点击用量环查看对话预算和摘要，输入 `/compact` 可立即压缩。自动摘要失败时改用本地提取。公式在本机排版，可复制 LaTeX 原文。
+- 支持带路径前缀的本机反向代理、OpenAI 兼容服务和 Ollama 原生接口。原生接口会检查普通回复及每段流式回复的来源标记。
+
+### 研究与数据
+
+- 终端阅读时按 `N` 摘录。实验记录可关联论文，按修订版送审、归档和导出。统计与绘图保留大整数及缺失观测的位置。
+- 支持 HTTPS 跨设备访问、离线备份和恢复。恢复后请重新填写模型密钥并授权本机目录。
+
+**升级前请关闭旧版。** 已使用原生版的用户先[备份资料](docs/guides/INSTALL.md#backup)，再从新解压目录启动或更新安装。旧 Python 版用户请保留原目录，另选空目录安装，按[迁移指南](docs/guides/INSTALL.md#native)导入资料。
+
+[核对下载文件](docs/guides/INSTALL.md#verify) · [论文阅读器](docs/guides/WEB.md#论文阅读器) · [对话与上下文](docs/guides/WEB.md#对话与上下文) · [终端快捷键](docs/examples/README.md#在终端工作台操作)
 
 ## [Beta0.6.22]
 

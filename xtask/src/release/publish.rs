@@ -15,7 +15,30 @@ pub(super) use github::run;
 mod checks {
     use super::*;
     use serde_json::Value;
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    #[derive(Default)]
+    pub(super) struct Catalog {
+        pub(super) existing: Option<Value>,
+        pub(super) published: BTreeSet<String>,
+    }
+    impl Catalog {
+        pub(super) fn include(&mut self, item: &Value, release: &Release) -> Result<()> {
+            let tag = item["tag_name"].as_str().ok_or("invalid catalog entry")?;
+            if tag == release.tag {
+                if self.existing.is_some() {
+                    return Err("multiple GitHub releases reference the requested tag".into());
+                }
+                self.existing = Some(item.clone());
+            } else if item["draft"] == false
+                && item["prerelease"] == false
+                && item["published_at"].is_string()
+            {
+                self.published.insert(tag.to_owned());
+            }
+            Ok(())
+        }
+    }
     pub(super) fn release_id(value: &Value) -> Result<u64> {
         value["id"]
             .as_u64()
@@ -60,6 +83,39 @@ mod checks {
         use super::*;
         use serde_json::json;
         #[test]
+        fn comparisons_use_only_earlier_published_releases_in_this_history() {
+            let r = Release::names("0.7.0", "f".repeat(40), true);
+            let mut catalog = Catalog::default();
+            for tag in ["Beta0.5.9", "Beta0.5.10", "Beta0.6.2", "Beta0.8.0"] {
+                catalog
+                    .include(
+                        &json!({"tag_name":tag,"draft":false,"prerelease":false,
+                    "published_at":"2026-01-01T00:00:00Z"}),
+                        &r,
+                    )
+                    .unwrap();
+            }
+            for tag in ["Beta0.6.0", "Beta0.7.0"] {
+                catalog
+                    .include(&json!({"tag_name":tag,"draft":true,"prerelease":false}), &r)
+                    .unwrap();
+            }
+            catalog
+                .include(
+                    &json!({"tag_name":"Beta0.6.3","draft":false,"prerelease":true,
+                "published_at":"2026-01-01T00:00:00Z"}),
+                    &r,
+                )
+                .unwrap();
+            let merged =
+                "Beta0.5.9\nBeta0.5.10\nBeta0.6.0\nBeta0.6.1\nBeta0.6.3\nBeta0.7.0\nBeta0.8.0";
+            assert_eq!(r.previous(merged, &catalog.published), Some("Beta0.5.10"));
+            assert_eq!(r.previous(merged, &BTreeSet::new()), None);
+            assert_eq!(catalog.existing.as_ref().unwrap()["draft"], true);
+            let duplicate = json!({"tag_name":"Beta0.7.0","draft":false,"prerelease":false});
+            assert!(catalog.include(&duplicate, &r).is_err());
+        }
+        #[test]
         fn only_matching_releases_with_exact_assets_can_advance() {
             let r = Release::names("0.6.3", "f".repeat(40), true);
             let mut data = json!({"id":7,"name":r.title,"target_commitish":r.sha,"tag_name":r.tag,
@@ -81,7 +137,7 @@ mod checks {
 #[cfg(feature = "publish")]
 mod github {
     use super::{
-        checks::{release_id, validate},
+        checks::{Catalog, release_id, validate},
         *,
     };
     use crate::release::{REPO, archive, git_text, hash_file};
@@ -122,18 +178,16 @@ mod github {
             }
             Ok(())
         }
-        fn existing(&self, release: &Release) -> Result<Option<Value>> {
+        fn catalog(&self, release: &Release) -> Result<Catalog> {
+            let mut catalog = Catalog::default();
             for page in 1..=1000 {
                 let list = self.get(&format!("releases?per_page=100&page={page}"))?;
                 let entries = list.as_array().ok_or("unexpected release catalog")?;
                 for item in entries {
-                    let tag = item["tag_name"].as_str().ok_or("invalid catalog entry")?;
-                    if tag == release.tag {
-                        return Ok(Some(item.clone()));
-                    }
+                    catalog.include(item, release)?;
                 }
                 if entries.len() < 100 {
-                    return Ok(None);
+                    return Ok(catalog);
                 }
             }
             Err("incomplete release catalog".into())
@@ -182,13 +236,14 @@ mod github {
             token: env::var("GH_TOKEN")?,
         };
         api.check_tag(root, release)?;
-        if let Some(existing) = api.existing(release)? {
+        let catalog = api.catalog(release)?;
+        if let Some(existing) = catalog.existing {
             validate(&existing, release, release_id(&existing)?, false, &digests)?;
             api.check_tag(root, release)?;
             println!("[INFO]RELEASE_ALREADY_VERIFIED: {}", release.tag);
             return Ok(());
         }
-        let body = release.notes(root)?;
+        let body = release.notes(root, &catalog.published)?;
         api.check_tag(root, release)?;
         let draft = api.send(api.client.post(Api::url("releases")).json(&json!({
             "tag_name":release.tag,"name":release.title,"target_commitish":release.sha,

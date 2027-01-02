@@ -1,6 +1,6 @@
 # 安装、迁移和卸载
 
-SuperMedicine **Beta0.6.22**.
+SuperMedicine **Beta0.7.0**.
 
 [操作指南](WEB.md) · [First workspace](getting-started.md) · [排查启动问题](#troubleshooting)
 
@@ -51,7 +51,11 @@ Expand-Archive -LiteralPath $zip -DestinationPath .\SuperMedicineDownload
 <a id="backup"></a>
 ## 备份、换机与更新
 
-关闭桌面、终端和 Web 服务。先确认现用数据目录。`--data-dir` 优先于 `SM_DATA_DIR`。首次核对旧目录时使用 `diagnose data`，它不会补建缺失的数据库。`init` 则会初始化目录。
+关闭桌面、终端和 Web 服务。旧 Python 版用户请保留原目录，另选空目录安装，再按[旧项目迁移步骤](#native)导入资料。
+
+原生版正常启动时依次采用 `--data-dir`、`SM_DATA_DIR` 和系统默认目录。Windows 默认目录通常为 `%LOCALAPPDATA%\SuperMedicine\SuperMedicine\data\native`，其中应有 `library.sqlite3` 和 `research.sqlite3`。
+
+从新解压目录运行下列命令。`diagnose data`、`backup create` 和 `backup restore` 均须明确传入 `--data-dir`。首次核对原目录时请用 `diagnose data`，它不会补建缺失的数据库。`init` 则会初始化目录。
 
 ### 在原设备创建备份
 

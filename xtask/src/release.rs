@@ -9,6 +9,7 @@ use crate::{Result, local, read, version};
 use regex::Regex;
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeSet,
     env,
     fs::{self, File, OpenOptions},
     io::{Read, Write},
@@ -20,6 +21,7 @@ const OUT: &str = "release-artifacts";
 const REPO: &str = "KarasawaYikiho/SuperMedicine";
 
 struct Release {
+    version: String,
     tag: String,
     title: String,
     archive: String,
@@ -31,6 +33,7 @@ impl Release {
     fn names(number: &str, sha: String, tagged: bool) -> Self {
         let tag = format!("Beta{number}");
         Self {
+            version: format!("{number}-beta.0"),
             title: format!("Beta {number}"),
             archive: format!("SuperMedicine.{tag}.zip"),
             folder: format!("SuperMedicine v{number}b0"),
@@ -87,18 +90,23 @@ impl Release {
         );
         Ok(())
     }
-    fn notes(&self, root: &Path) -> Result<String> {
+    fn previous<'a>(&self, tags: &'a str, published: &BTreeSet<String>) -> Option<&'a str> {
+        let order = tag_order(&self.tag)?;
+        tags.lines()
+            .filter(|tag| published.contains(*tag))
+            .filter_map(|tag| Some((tag_order(tag)?, tag)))
+            .filter(|(n, _)| *n < order)
+            .max()
+            .map(|(_, tag)| tag)
+    }
+
+    fn notes(&self, root: &Path, published: &BTreeSet<String>) -> Result<String> {
         let section = section(&read(root, "CHANGELOG.md")?, &self.tag)?;
         let site = format!("https://github.com/{REPO}");
         let mut body = release_links(&section, &format!("{site}/blob/{}", self.tag))?;
-        let order = tag_order(&self.tag).ok_or("invalid version label")?;
+        // A merged tag alone does not mean users received a release.
         let tags = git_text(root, &["tag", "--merged", "HEAD", "--list", "Beta*"])?;
-        let previous = tags
-            .lines()
-            .filter_map(|t| Some((tag_order(t)?, t)))
-            .filter(|(n, _)| *n < order)
-            .max();
-        if let Some((_, tag)) = previous {
+        if let Some(tag) = self.previous(&tags, published) {
             body.push_str(&format!(
                 "\n\n[完整变更 · {tag} → {}]({site}/compare/{tag}...{})",
                 self.tag, self.tag
@@ -217,13 +225,13 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
     let out = local(root, OUT)?;
     match cmd.as_str() {
         "validate" => {
-            release.notes(root)?;
+            release.notes(root, &BTreeSet::new())?;
             release.outputs()?;
         }
         "notes" => {
             write_new(
                 &local(root, "release-notes.md")?,
-                release.notes(root)?.as_bytes(),
+                release.notes(root, &BTreeSet::new())?.as_bytes(),
             )?;
         }
         "build" => {

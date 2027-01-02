@@ -1,6 +1,28 @@
 use super::*;
 
 #[test]
+fn every_extracted_entrypoint_must_report_the_exact_package_version() {
+    let release = Release::names("0.7.0", "1".repeat(40), true);
+    assert!(archive::matches_version(
+        b"SuperMedicineGUI 0.7.0-beta.0\r\n",
+        &release.version
+    ));
+    for invalid in [
+        "supermedicine 0.7.0",
+        "supermedicine 0.7.0-beta.01",
+        "supermedicine 0.6.9-beta.0",
+        "supermedicine 0.7.0-beta.0\nwarning",
+        "0.7.0-beta.0",
+        "",
+    ] {
+        assert!(!archive::matches_version(
+            invalid.as_bytes(),
+            &release.version
+        ));
+    }
+}
+
+#[test]
 fn historical_beta_names_do_not_follow_cargo_suffixes() {
     let r = Release::names("0.6.3", "1".repeat(40), true);
     assert_eq!(r.tag, "Beta0.6.3");
