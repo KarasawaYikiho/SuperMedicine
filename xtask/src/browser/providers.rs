@@ -89,6 +89,10 @@ pub(super) fn check(page: &mut Page, model: &Model) -> Result<()> {
     page.click("[data-tab=settings]")?;
     page.click("[data-settings=models]")?;
     page.text("#llm-current-info", "demo · local")?;
+    #[cfg(windows)]
+    page.text("#credential-storage", "Windows 为当前用户加密")?;
+    #[cfg(unix)]
+    page.text("#credential-storage", "独立的密钥文件加密")?;
     page.click("#btn-add-llm")?;
     page.value("#llm-api-format", "openai")?;
     page.fill("#llm-provider-name", "local-service")?;

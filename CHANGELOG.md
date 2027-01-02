@@ -1,6 +1,15 @@
 # Changelog
 
-Source version **Beta0.6.14**.
+Source version **Beta0.6.15**.
+
+## [Beta0.6.15]
+
+- 新增离线检查、备份、校验和恢复命令。换机时可核对两库记录数量，保留原文和证据定位。恢复到新目录后可先检查再切换。
+- 离线备份移除已保存的模型密钥和本机目录授权。Linux 和 macOS 可用独立密钥文件加密保存模型密钥。Windows 继续使用当前用户的 DPAPI。
+- 可用 `init --import-llm-env` 明确保存并选中环境中的模型服务。普通启动仍临时使用这份配置。
+- 模型设置和系统诊断显示密钥保护方式。命令行拒绝空白、多行或超长密钥，保留原配置。
+
+[备份与恢复](docs/guides/INSTALL.md#backup) · [保存模型密钥](docs/guides/INSTALL.md#model-keys)
 
 ## [Beta0.6.14]
 

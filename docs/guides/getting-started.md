@@ -27,6 +27,6 @@ supermedicine -w reading collection list
 supermedicine -w reading experience list
 ```
 
-If the workspace is missing, compare the data directory reported by `supermedicine init` with the location used to start the desktop or browser service.
+If a workspace is missing, check the startup arguments and `SM_DATA_DIR`. Close the app and run `supermedicine diagnose data --data-dir PATH` to [check the original directory](INSTALL.md#backup) without creating any files.
 
 [More examples](../examples/README.md) · [Chinese workbench guide](WEB.md)

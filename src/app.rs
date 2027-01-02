@@ -275,7 +275,7 @@ impl App {
         let workspaces = self.library.workspaces()?;
         Ok(json!({
             "version":env!("CARGO_PKG_VERSION"), "runtime":"rust",
-            "credential_storage":if cfg!(windows) {"windows_dpapi_user"} else {"local_plaintext"},
+            "credential_storage":self.research.credential_storage(),
             "capabilities":["library","reader","chat","history","experiences","models","diagnostics","online","logs","statistics","tools","figure","standards","self-evolution","monitor","collections","records","studies","permissions","external-tools","adapters"],
             "workspace_count":workspaces.len(),"paper_count":workspaces.iter().map(|w|w.paper_count).sum::<u64>(),
             "config_initialized":model.configured,"llm_provider":model.provider,"model":model,
@@ -309,6 +309,7 @@ impl App {
             report["exists"] = json!(true);
             report["checked_at"] = json!(now);
             report["log_limit"] = json!(self.library.log_limit()?);
+            report["credential_storage"] = json!(self.research.credential_storage());
             Ok(report)
         };
         if topic == "config" {
@@ -316,6 +317,7 @@ impl App {
         }
         let model = self.research.status();
         let llm = json!({"ok":model.configured,"provider":model.provider,"model":model.model,
+            "credential_storage":self.research.credential_storage(),"key_locked":model.key_locked,
             "checked_at":now,"network_tested":false,"missing":if model.configured {vec![]} else {vec!["服务配置或密钥"]}});
         if topic == "llm" {
             return Ok(llm);

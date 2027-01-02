@@ -1,6 +1,6 @@
 # Security policy
 
-This policy applies to **Beta0.6.14**.
+This policy applies to **Beta0.6.15**.
 
 ## Report a problem
 
@@ -10,7 +10,9 @@ If a credential was exposed, revoke it at the provider and replace the saved val
 
 ## Protect your work
 
-- Keep local databases, backups, downloaded originals and exported notes in directories accessible to authorized users. Windows protects saved model keys with user-scoped DPAPI. On other platforms saved keys are local plaintext. Prefer process environment variables on shared machines.
+- Keep databases, backups, downloaded originals and notes in private directories. The [offline backup](docs/guides/INSTALL.md#backup) omits saved provider keys and local path permissions. Papers, notes, conversations and imported script snapshots retain their contents. Protect the backup and store its SHA-256 receipt separately.
+- Windows uses user-scoped DPAPI for saved model keys. Linux and macOS use AES-256-GCM with a separate [private key file](docs/guides/INSTALL.md#model-keys). Keep it outside the data directory. On Unix, use `llm protect-legacy-keys` to migrate eligible plaintext entries, then check each provider. Rotate exposed keys and secure any older copies.
+- A normal launch leaves environment credentials in memory. Use `init --import-llm-env` only when you want to save and select the complete provider profile. Keep credentials out of command arguments, shell history and screenshots.
 - Use the exact address printed at startup. HTTP listens on loopback by default. Other processes running under your account can access local services.
 - For [access from another device](docs/guides/INSTALL.md#https), bind one IP and use a trusted certificate and a random access key. Restrict both secret files to the service account. Everyone with the key can change or delete all workspaces and use the selected model. Separate trust groups need independent data directories and keys.
 - A browser sign-out clears the current tab. To revoke access across devices, stop the server, replace the key file and restart. Keep the access key out of URLs, command arguments and logs.

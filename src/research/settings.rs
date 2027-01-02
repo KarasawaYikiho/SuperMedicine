@@ -15,9 +15,14 @@ use uuid::Uuid;
 
 use super::harness::{connect, digest};
 use super::{Research, ResearchError as E, Result};
-use super::{credentials::Binding, guard};
+use super::{
+    credentials::{Binding, Store, valid_plaintext},
+    guard,
+};
 
 mod environment;
+#[cfg(any(unix, test))]
+mod legacy_keys;
 mod sources;
 use environment::{RetrievalLimits, finite, unsigned};
 use sources::{Route, Sources};
@@ -361,7 +366,7 @@ impl Native {
     }
 }
 
-fn native(conn: &Connection, id: &str) -> Result<Option<Native>> {
+fn native(conn: &Connection, id: &str, store: &Store) -> Result<Option<Native>> {
     use rusqlite::types::ValueRef;
     let mut stmt =
         conn.prepare("SELECT model,format,url,key,revision FROM providers WHERE name=?1")?;
@@ -420,7 +425,7 @@ fn native(conn: &Connection, id: &str) -> Result<Option<Native>> {
             format: api_format,
             revision,
         }
-        .read(stored)
+        .read(store, stored)
     });
     if credential
         .as_deref()
@@ -457,6 +462,15 @@ fn select(conn: &Connection, id: &str) -> Result<()> {
 }
 
 impl Research {
+    /// Explicit opt-in only. Opening a Unix database never migrates plaintext.
+    pub fn protect_legacy_model_keys(&self) -> Result<usize> {
+        #[cfg(any(unix, test))]
+        if matches!(self.store, Store::File(_)) {
+            return legacy_keys::protect(self);
+        }
+        Err(E::KeyFile)
+    }
+
     /// A conversation can span provider switches. Check the readable keys in
     /// both configuration sources in place, including shadowed native profiles.
     pub(crate) fn check_archive_credential<'a>(
@@ -471,11 +485,19 @@ impl Research {
         }
         let mut db = connect(&self.db)?;
         let tx = db.transaction()?;
-        let mut stmt = tx.prepare("SELECT name FROM providers WHERE key<>''")?;
+        let mut stmt = tx.prepare("SELECT name,key FROM providers WHERE key<>''")?;
         let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {
+            // A locked legacy value must still be redacted from archives.
+            // Never turn it into a grant for a model request.
+            if let Ok(key) = row.get_ref(1)?.as_str()
+                && valid_plaintext(key)
+                && fields.clone().any(|text| text.contains(key))
+            {
+                return Err(E::Sensitive);
+            }
             if let Ok(id) = row.get_ref(0)?.as_str()
-                && let Some(Native::Valid(profile)) = native(&tx, id)?
+                && let Some(Native::Valid(profile)) = native(&tx, id, &self.store)?
                 && matches(&profile)
             {
                 return Err(E::Sensitive);
@@ -540,7 +562,7 @@ impl Research {
         if let Some(profile) = self.external.profiles.get(&id) {
             return Ok(Some(profile.clone()));
         }
-        match native(&tx, &id)? {
+        match native(&tx, &id, &self.store)? {
             Some(Native::Valid(profile)) => Ok(Some(profile)),
             Some(Native::Hidden) => Err(E::Storage),
             Some(Native::Repair(_)) | None => Ok(None),
@@ -583,7 +605,7 @@ impl Research {
         })? {
             let Some(id) = id? else { continue };
             if let std::collections::btree_map::Entry::Vacant(entry) = profiles.entry(id) {
-                let stored = native(&tx, entry.key())?.ok_or(E::Storage)?;
+                let stored = native(&tx, entry.key(), &self.store)?.ok_or(E::Storage)?;
                 if !matches!(stored, Native::Hidden) {
                     let selected = current.as_ref() == Some(entry.key());
                     entry.insert(stored.info(selected)?);
@@ -595,6 +617,49 @@ impl Research {
 
     pub fn save_provider(&self, edit: ProviderEdit) -> Result<ProviderInfo> {
         self.write_provider(edit, |_| true)
+    }
+
+    /// Only an explicit CLI import may persist a fully environment-supplied
+    /// provider. Never fill missing fields from YAML or saved credentials.
+    pub fn import_environment_provider(&self) -> Result<()> {
+        let source = &self.external.sources;
+        if source.file_loaded
+            || !["SM_LLM_PROVIDER", "SM_LLM_MODEL", "SM_LLM_BASE_URL"]
+                .iter()
+                .all(|key| source.variables.contains(key))
+        {
+            return Err(E::ImportEnvironment);
+        }
+        let profile = self
+            .external
+            .selected
+            .as_ref()
+            .and_then(|id| self.external.profiles.get(id))
+            .filter(|profile| profile.ready())
+            .ok_or(E::ImportEnvironment)?;
+        if !self.store.available() && !profile.api_key.is_empty() {
+            return Err(E::ImportKeyStorage);
+        }
+        let mut conn = connect(&self.db)?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // Check under the same writer lock as the insert, even for a damaged
+        // or hidden record. Never read or transfer a previous credential.
+        if tx
+            .prepare("SELECT 1 FROM providers WHERE name=?1")?
+            .exists([&profile.provider])?
+        {
+            return Err(E::ProviderExists);
+        }
+        if !self.external.startup_selection.load(Ordering::SeqCst) {
+            return Err(E::ModelChanged);
+        }
+        let mut native = profile.clone();
+        native.revision = Uuid::new_v4().to_string();
+        match self.commit_provider(tx, native) {
+            Ok(_) => Ok(()),
+            Err(E::LockedKey | E::KeyFile) => Err(E::ImportKeyStorage),
+            Err(err) => Err(err),
+        }
     }
 
     /// Read only the named native route. SQL checks whether a credential is
@@ -647,7 +712,9 @@ impl Research {
         let mut db = connect(&self.db)?;
         let tx = db.transaction()?;
         let selected = self.selected(&tx)?.as_ref() == Some(&id);
-        let info = native(&tx, &id)?.map(|p| p.info(selected)).transpose()?;
+        let info = native(&tx, &id, &self.store)?
+            .map(|p| p.info(selected))
+            .transpose()?;
         Ok(info.map(|p| {
             let revision = p.revision.clone();
             (p, revision)
@@ -674,7 +741,7 @@ impl Research {
         }
         let mut conn = connect(&self.db)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let prior = native(&tx, &id)?;
+        let prior = native(&tx, &id, &self.store)?;
         if !accepts(prior.as_ref().map(Native::revision).transpose()?) {
             return Err(E::ModelChanged);
         }
@@ -710,7 +777,7 @@ impl Research {
         {
             return Err(E::KeyChange);
         }
-        let mut profile = Profile::new(&edit, credential.to_owned(), Uuid::new_v4().to_string())?;
+        let profile = Profile::new(&edit, credential.to_owned(), Uuid::new_v4().to_string())?;
         if keep
             && !credential.is_empty()
             && prior.as_ref().is_some_and(|p| {
@@ -719,19 +786,27 @@ impl Research {
         {
             return Err(E::KeyChange);
         }
+        self.commit_provider(tx, profile)
+    }
+
+    fn commit_provider(
+        &self,
+        tx: rusqlite::Transaction<'_>,
+        mut profile: Profile,
+    ) -> Result<ProviderInfo> {
         let stored = Binding {
-            provider: &id,
+            provider: &profile.provider,
             url: &profile.base_url,
             format: &profile.api_format,
             revision: &profile.revision,
         }
-        .seal(&profile.api_key)?;
+        .seal(&self.store, &profile.api_key)?;
         tx.execute(
             "INSERT INTO providers(name,model,format,url,key,revision) VALUES(?1,?2,?3,?4,?5,?6)
              ON CONFLICT(name) DO UPDATE SET model=excluded.model, format=excluded.format,
                  url=excluded.url, key=excluded.key, revision=excluded.revision",
             params![
-                id,
+                profile.provider,
                 profile.model,
                 profile.api_format,
                 profile.base_url,
@@ -742,7 +817,7 @@ impl Research {
         // Bind the public revision exactly as native() will on the next read.
         // The credential and database always use the private UUID above.
         External::bind_revision(&mut profile)?;
-        select(&tx, &id)?;
+        select(&tx, &profile.provider)?;
         tx.commit()?;
         self.external
             .startup_selection
@@ -764,7 +839,9 @@ impl Research {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let target = match self.external.profiles.get(&id) {
             Some(p) => Some(p.info(false, true)),
-            None => native(&tx, &id)?.map(|p| p.info(false)).transpose()?,
+            None => native(&tx, &id, &self.store)?
+                .map(|p| p.info(false))
+                .transpose()?,
         };
         if expected.is_some() && target.as_ref().map(|p| p.revision.as_str()) != expected {
             return Err(E::ModelChanged);
@@ -795,7 +872,7 @@ impl Research {
         }
         let mut conn = connect(&self.db)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let stored = native(&tx, &id)?;
+        let stored = native(&tx, &id, &self.store)?;
         let revision = stored.as_ref().map(Native::revision).transpose()?;
         if expected.is_some() && revision != expected {
             return Err(E::ModelChanged);

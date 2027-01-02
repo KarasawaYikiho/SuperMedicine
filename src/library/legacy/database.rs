@@ -1,5 +1,6 @@
-//! Offline inspection of a user-selected old runtime database. Neither the
-//! legacy Python application nor a native data directory is ever opened.
+//! Offline inspection of explicitly selected SQLite files. No application
+//! runtime, native database initialization or configuration is involved.
+mod native;
 mod schema;
 #[cfg(test)]
 mod tests;
@@ -188,25 +189,29 @@ fn header(file: &mut File, len: u64) -> Result<State> {
     if header[68..72] != [0; 4] {
         return Ok(State::Other);
     }
+    Ok(layout(&header, len, LIMIT))
+}
+
+fn layout(header: &[u8; 100], len: u64, limit: u64) -> State {
     let page = match u16::from_be_bytes([header[16], header[17]]) {
         1 => 65536,
         n if n >= 512 && n.is_power_of_two() => u64::from(n),
-        _ => return Ok(State::Damaged),
+        _ => return State::Damaged,
     };
     if !matches!(&header[18..20], [1, 1] | [2, 2]) {
-        return Ok(State::Damaged);
+        return State::Damaged;
     }
     let count = u64::from(u32::from_be_bytes(header[28..32].try_into().unwrap()));
     if !len.is_multiple_of(page) || (header[24..28] == header[92..96] && count * page > len) {
-        return Ok(State::Truncated);
+        return State::Truncated;
     }
     if header[24..28] == header[92..96] && count != 0 && count * page != len {
-        return Ok(State::Damaged);
+        return State::Damaged;
     }
-    if len > LIMIT {
-        return Ok(State::TooLarge);
+    if len > limit {
+        return State::TooLarge;
     }
-    Ok(State::Checked)
+    State::Checked
 }
 
 // The declared size is an exact boundary. A short read, a growing file or
@@ -229,6 +234,17 @@ fn transfer(file: &mut File, len: u64, mut output: impl Write) -> Result<String>
     Ok(hex(&hash.finalize()))
 }
 
+fn unchanged(path: &Path, input: &File, len: u64, hash: &str) -> Result<()> {
+    let mut again = open(path)?;
+    if identity(input)? != identity(&again)? || transfer(&mut again, len, std::io::sink())? != hash
+    {
+        return Err(CHANGED);
+    }
+    check_neighbors(path)?;
+    check_neighbors(&fs::canonicalize(path).map_err(|_| CHANGED)?)?;
+    Ok(())
+}
+
 fn publish(
     path: &Path,
     input: &mut File,
@@ -249,15 +265,10 @@ fn publish(
     } else {
         expected.ok_or(CHANGED)?.to_owned()
     };
-    let mut again = open(path)?;
-    if identity(input)? != identity(&again)?
-        || expected.is_some_and(|digest| digest != hash)
-        || transfer(&mut again, len, std::io::sink())? != hash
-    {
+    if expected.is_some_and(|digest| digest != hash) {
         return Err(CHANGED);
     }
-    check_neighbors(path)?;
-    check_neighbors(&fs::canonicalize(path).map_err(|_| CHANGED)?)?;
+    unchanged(path, input, len, &hash)?;
     if let (Some(staged), Some(dest)) = (staged, target) {
         if destination(dest)? != dest || staged.reopen().is_err() {
             return Err(FAILED);

@@ -52,6 +52,18 @@ pub enum ResearchError {
     AgentLimits,
     #[error("该配置由环境或外部配置文件提供，请在原处修改。")]
     ReadOnly,
+    #[error(
+        "请取消 SM_CONFIG，设置 SM_LLM_PROVIDER、SM_LLM_MODEL 和 SM_LLM_BASE_URL。远程服务还需要 SM_LLM_API_KEY。"
+    )]
+    ImportEnvironment,
+    #[error("本机已保存同名提供商。请使用其他名称导入，或在模型设置中编辑已有记录。")]
+    ProviderExists,
+    #[error(
+        "无法安全导入密钥。请检查本机密钥保护设置，或去掉 --import-llm-env，通过进程环境临时使用模型。"
+    )]
+    ImportKeyStorage,
+    #[error("无法安全使用模型密钥文件。请检查 SM_MODEL_KEY_FILE，或通过进程环境临时使用模型。")]
+    KeyFile,
     #[error("请选择已配置的模型，并为远程服务设置密钥。")]
     Unconfigured,
     #[error("更改服务地址或接口时，请重新输入密钥或明确清除原密钥。")]
@@ -103,6 +115,10 @@ impl ResearchError {
             Self::RetrievalConfig => "invalid_retrieval_limits",
             Self::AgentLimits => "invalid_agent_limits",
             Self::ReadOnly => "read_only_provider",
+            Self::ImportEnvironment => "incomplete_environment_provider",
+            Self::ProviderExists => "provider_already_exists",
+            Self::ImportKeyStorage => "secure_key_import_unavailable",
+            Self::KeyFile => "model_key_file_unavailable",
             Self::Unconfigured => "missing_provider",
             Self::KeyChange => "credential_change_required",
             Self::LockedKey => "credential_unavailable",
@@ -195,6 +211,7 @@ impl Prompt<'_> {
 pub struct Research {
     db: PathBuf,
     external: External,
+    store: credentials::Store,
     pub(crate) progress: progress::Tracker,
 }
 
@@ -233,21 +250,50 @@ impl Research {
     /// The caller owns this private data directory. Never derive it from a
     /// workspace name or from an HTTP request.
     pub fn from_env(root: &Path) -> Result<Self> {
-        Self::open(root, External::load()?)
+        Self::open_with(root, External::load()?, credentials::Store::configured)
     }
 
     pub(crate) fn isolated(root: &Path) -> Result<Self> {
         Self::open(root, External::default())
     }
 
-    fn open(root: &Path, mut external: External) -> Result<Self> {
+    fn open(root: &Path, external: External) -> Result<Self> {
+        Self::open_with(root, external, |_| credentials::Store::isolated())
+    }
+
+    fn open_with(
+        root: &Path,
+        mut external: External,
+        storage: impl FnOnce(&Path) -> credentials::Store,
+    ) -> Result<Self> {
         let db = harness::initialize(root)?;
-        external.add_policy_root(db.parent().ok_or(ResearchError::Storage)?.join("policies"))?;
+        let root = db.parent().ok_or(ResearchError::Storage)?;
+        external.add_policy_root(root.join("policies"))?;
+        let store = storage(root);
         Ok(Self {
             db,
             external,
+            store,
             progress: progress::Tracker::default(),
         })
+    }
+
+    /// The active storage mechanism only. Never expose a path or credential.
+    pub fn credential_storage(&self) -> &'static str {
+        self.store.kind()
+    }
+
+    /// Create once, without activating the file or modifying any existing keys.
+    pub fn create_model_key_file(&self, destination: &Path) -> Result<()> {
+        #[cfg(unix)]
+        {
+            credentials::create(self.db.parent().ok_or(ResearchError::Storage)?, destination)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = destination;
+            Err(ResearchError::KeyFile)
+        }
     }
 
     /// Dropping the future drops the in-flight HTTP request and marks an

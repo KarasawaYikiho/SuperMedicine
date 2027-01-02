@@ -3,7 +3,7 @@
 [English](README.md) · [安装与迁移](docs/guides/INSTALL.md) · [版本记录](CHANGELOG.md)
 
 <!-- BEGIN GENERATED: release-metadata -->
-源码版本 **Beta0.6.14** · [下载发布包](https://github.com/KarasawaYikiho/SuperMedicine/releases)
+源码版本 **Beta0.6.15** · [下载发布包](https://github.com/KarasawaYikiho/SuperMedicine/releases)
 <!-- END GENERATED: release-metadata -->
 
 <a id="product"></a>
@@ -45,6 +45,8 @@
 ## 数据去向
 
 本地阅读、检索和内置统计可离线进行。在线检索会发送检索词。提问时，所选模型会收到问题、相关片段和上下文。自动压缩可能额外请求一次已授权模型，失败时改用本地摘要。使用反向代理前请核对转发目标。
+
+[换机时](docs/guides/INSTALL.md#backup)，先关闭应用并创建离线备份，单独保存校验摘要。恢复到新目录后，核对论文和笔记，重新填写模型密钥并授权本机目录。
 
 <a id="documentation"></a>
 ## 深入使用

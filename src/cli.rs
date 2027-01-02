@@ -1,4 +1,5 @@
 mod archives;
+mod backup;
 mod collections;
 mod external;
 mod figure;
@@ -67,14 +68,21 @@ enum Command {
     },
     /// 检查本地资源和配置，不调用模型
     Diagnose {
-        /// 只检查所选项目，config 显示生效来源和未采用的环境选项
-        #[arg(default_value = "all", value_parser = ["all", "config", "install", "llm"])]
+        /// config 显示配置来源。data 在启动前只读检查 --data-dir 指定的两份数据库
+        #[arg(default_value = "all", value_parser = ["all", "config", "install", "llm", "data"])]
         topic: String,
     },
+    /// 离线备份、验证或恢复全部工作区的两份原生数据库
+    #[command(subcommand)]
+    Backup(backup::Commands),
     /// 用独立临时数据检查内置文献库、工具和审计服务
     Test,
     /// 初始化原生数据目录，检查现有数据库
-    Init,
+    Init {
+        /// 将本次进程中的 SM_LLM_* 配置另存为新模型服务并选中
+        #[arg(long)]
+        import_llm_env: bool,
+    },
     /// 查看设置和日志容量
     #[command(subcommand)]
     Settings(Settings),
@@ -500,6 +508,14 @@ enum Switch {
 }
 #[derive(Subcommand)]
 enum Models {
+    /// 新建模型加密文件。指定数据目录外尚不存在的绝对路径
+    #[cfg(unix)]
+    CreateKeyFile {
+        path: PathBuf,
+    },
+    /// 使用 SM_MODEL_KEY_FILE 保护可识别的旧版明文模型密钥
+    #[cfg(unix)]
+    ProtectLegacyKeys,
     /// 列出本机 Ollama 已安装模型。省略提供商时只读默认服务
     #[command(name = "models")]
     Installed(ollama::Options),
@@ -516,8 +532,10 @@ enum Models {
         base_url: String,
         #[arg(long, default_value = "openai")]
         api_format: String,
+        /// 从标准输入读取一行密钥，最多 4096 个可见 ASCII 字符，不含空格
         #[arg(long, conflicts_with = "clear_api_key")]
         key_stdin: bool,
+        /// 移除该服务已保存的密钥
         #[arg(long)]
         clear_api_key: bool,
     },
@@ -681,6 +699,15 @@ pub fn run() -> Result<()> {
                 .map_err(|_| Error::Internal);
         }
         Command::Test => return print_data(supermedicine::app::self_test()?),
+        Command::Diagnose { topic } if topic == "data" => {
+            backup::require_all_workspaces(cli.workspace.as_deref())?;
+            let root = backup::explicit_root(cli.data_dir.as_deref())?;
+            return print_outcome(Library::inspect_native_data(root));
+        }
+        Command::Backup(cmd) => {
+            backup::require_all_workspaces(cli.workspace.as_deref())?;
+            return backup::run(cmd, cli.data_dir.as_deref());
+        }
         Command::Workspace(Workspaces::InspectLegacyDb {
             source,
             backup,
@@ -738,10 +765,15 @@ pub fn run() -> Result<()> {
             }
         }
         Command::Diagnose { topic } => print_data(app.diagnostics_for(&topic)?),
-        Command::Init => {
+        Command::Init { import_llm_env } => {
             library.health()?;
             app.research.health()?;
-            print_data(json!({"initialized":true,"data_dir":data_root}))
+            if import_llm_env {
+                app.research.import_environment_provider()?;
+                print_data(json!({"initialized":true,"imported_provider":true}))
+            } else {
+                print_data(json!({"initialized":true,"data_dir":data_root}))
+            }
         }
         Command::Settings(Settings::Show) => print_data(app.settings()?),
         Command::Settings(Settings::LogLimit { bytes }) => log_limit(library, bytes),
@@ -1024,6 +1056,7 @@ pub fn run() -> Result<()> {
         }
         Command::Log(cmd) => logs::run(cmd, library, &rt),
         Command::Install { .. }
+        | Command::Backup(_)
         | Command::License { .. }
         | Command::Test
         | Command::Adapter(_)
@@ -1043,6 +1076,16 @@ fn log_limit(library: &Library, bytes: Option<i64>) -> Result<()> {
 fn models(app: &App, cmd: Models, rt: &tokio::runtime::Runtime) -> Result<()> {
     let models = &app.research;
     match cmd {
+        #[cfg(unix)]
+        Models::CreateKeyFile { path } => {
+            models.create_model_key_file(&path)?;
+            print_data(json!({"created":true}))
+        }
+        #[cfg(unix)]
+        Models::ProtectLegacyKeys => {
+            let count = models.protect_legacy_model_keys()?;
+            print_data(json!({"protected":count}))
+        }
         Models::Installed(options) => rt.block_on(ollama::run(models, options)),
         Models::Show { provider } => print_data(
             models
@@ -1073,7 +1116,20 @@ fn models(app: &App, cmd: Models, rt: &tokio::runtime::Runtime) -> Result<()> {
             clear_api_key,
         } => {
             let api_key = if key_stdin {
-                Some(input(4096)?.trim().to_string())
+                let raw = zeroize::Zeroizing::new(input(4098)?);
+                let value = raw
+                    .strip_suffix("\r\n")
+                    .or_else(|| raw.strip_suffix('\n'))
+                    .unwrap_or(&raw);
+                if value.is_empty()
+                    || value.len() > 4096
+                    || !value.bytes().all(|byte| byte.is_ascii_graphic())
+                {
+                    return Err(Error::Invalid(
+                        "请通过标准输入提供一行有效密钥。要移除已保存的密钥，请使用 --clear-api-key。",
+                    ));
+                }
+                Some(value.to_owned())
             } else {
                 None
             };

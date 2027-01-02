@@ -467,10 +467,13 @@ pub async fn status() -> Ui {
     }
     text(
         "credential-storage",
-        if data["credential_storage"] == "windows_dpapi_user" {
-            "密钥由 Windows 为当前用户加密。"
-        } else {
-            "密钥保存在本机数据库，请保护数据目录。"
+        match field(&data, "credential_storage") {
+            "windows_dpapi_user" => "密钥由 Windows 为当前用户加密。",
+            "model_key_file" => "模型密钥使用独立的密钥文件加密。",
+            "unavailable" => {
+                "保存密钥前请设置 SM_MODEL_KEY_FILE 并重启。也可使用临时环境配置或无密钥的本机服务。"
+            }
+            _ => "",
         },
     );
     Ok(())

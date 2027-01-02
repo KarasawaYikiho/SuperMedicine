@@ -74,6 +74,8 @@ PDF 预览的响应头 `X-PDF-Preview` 取值为 `ok`、`bundled-font`（使用�
 
 `api_format` 支持 `openai`、`responses`、`openrouter`、`anthropic` 和 `ollama`。原生 Ollama 接受回环地址，路由为 `/api/chat`，不接受密钥。更换带密钥的服务地址或协议时，必须提交新密钥或指定 `clear_api_key: true`。`invalid_config: true` 表示原配置需重填，地址和模型不会回显。
 
+本机 `GET /diagnose/config` 返回 `credential_storage`，可取 `windows_dpapi_user`、`model_key_file` 或 `unavailable`。若提供商的 `key_locked` 为 `true`，先核对密钥保护设置或重新输入密钥。受保护的跨设备工作台不提供这些管理接口。
+
 | 读取 Ollama 已安装模型 | 目标 |
 | --- | --- |
 | `GET /llm/ollama/models` | 固定请求 `http://127.0.0.1:11434/api/tags`，不接受地址参数 |

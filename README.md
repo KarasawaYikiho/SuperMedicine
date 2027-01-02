@@ -3,7 +3,7 @@
 [简体中文](README.zh-CN.md) · [Installation and migration](docs/guides/INSTALL.md) · [Changes](CHANGELOG.md)
 
 <!-- BEGIN GENERATED: release-metadata -->
-Source version **Beta0.6.14** · [Downloads](https://github.com/KarasawaYikiho/SuperMedicine/releases)
+Source version **Beta0.6.15** · [Downloads](https://github.com/KarasawaYikiho/SuperMedicine/releases)
 <!-- END GENERATED: release-metadata -->
 
 <a id="product"></a>
@@ -45,6 +45,8 @@ Click the ring beside the editor or enter `/context` to set a history budget. Us
 ## Where data goes
 
 Local reading, retrieval and built-in statistics work offline. Online searches send the search terms to the selected service. Model requests include the question, relevant excerpts and context. Automatic compaction may make an additional request to the authorized model and falls back to a local summary on failure. Check the forwarding destination of any local proxy.
+
+To [move your work](docs/guides/INSTALL.md#backup), close the app, create an offline backup and keep the receipt separately. Restore into a new directory, check your papers and notes, then enter model keys and approve local folders again.
 
 <a id="documentation"></a>
 ## Learn more

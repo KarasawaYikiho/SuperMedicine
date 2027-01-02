@@ -4,6 +4,7 @@ use crate::research::AskOptions;
 use axum::{Json, Router, http::HeaderMap};
 use serde_json::json;
 
+mod import;
 mod ollama;
 mod sources;
 
@@ -475,7 +476,7 @@ async fn repair_rechecks_a_broken_protocol_and_never_reuses_a_decryptable_old_ke
         url: &original.base_url,
         revision: &revision,
     }
-    .seal("synthetic-private-old")
+    .seal(&app.store, "synthetic-private-old")
     .unwrap();
     db.execute(
         "UPDATE providers SET format=?1,key=?2",

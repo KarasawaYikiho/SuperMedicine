@@ -84,19 +84,41 @@ fn matches(db: &Connection) -> Result<bool> {
     )
 }
 
-// Only the private in-memory image is opened by SQLite. The original may
-// retain WAL format after a clean shutdown. sqlite3_deserialize cannot open
-// that format, so normalize only the in-memory pager flags, after the caller
-// has ruled out sidecars. Backups always use the unmodified source bytes.
-pub(super) fn inspect(bytes: &[u8]) -> Result<Option<Value>> {
+// No SQLite handle ever sees a source path. Disable views, triggers and
+// schema trust before opening the read-only snapshot.
+pub(super) fn image(stream: impl Read, len: usize) -> Result<Connection> {
+    let db = private_image(stream, len, true)?;
+    db.execute_batch("PRAGMA query_only=ON;")?;
+    Ok(db)
+}
+
+// Only the backup sanitizer edits a disposable RAM copy. No source path is
+// registered with SQLite, even for a failed or interrupted export.
+pub(super) fn backup_image(stream: impl Read, len: usize) -> Result<Connection> {
+    let db = private_image(stream, len, false)?;
+    db.execute_batch(
+        "PRAGMA journal_mode=MEMORY; PRAGMA secure_delete=ON; PRAGMA foreign_keys=ON;",
+    )?;
+    Ok(db)
+}
+
+fn private_image(stream: impl Read, len: usize, read_only: bool) -> Result<Connection> {
     let mut db = Connection::open_in_memory()?;
     db.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
     db.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
     db.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER, false)?;
     db.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_VIEW, false)?;
+    db.deserialize_read_exact("main", stream, len, read_only)?;
+    db.execute_batch("PRAGMA temp_store=MEMORY;")?;
+    Ok(db)
+}
+
+// Only the old Python format is known to retain WAL flags on clean shutdown.
+// Normalize its private pager flags after ruling out sidecars. Backups always
+// use the unmodified source bytes.
+pub(super) fn inspect(bytes: &[u8]) -> Result<Option<Value>> {
     let stream = bytes[..18].chain(&[1, 1][..]).chain(&bytes[20..]);
-    db.deserialize_read_exact("main", stream, bytes.len(), true)?;
-    db.execute_batch("PRAGMA temp_store=MEMORY; PRAGMA query_only=ON;")?;
+    let db = image(stream, bytes.len())?;
     if !matches(&db)? {
         return Ok(None);
     }

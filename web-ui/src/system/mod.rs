@@ -326,7 +326,14 @@ fn diagnostic(topic: &str, section: &Value) {
             if !name.is_empty() && !endpoint::sensitive(name) && !endpoint::sensitive(model) {
                 child(&container, "p", "", &format!("{name} · {model}"));
             }
-            if !ok {
+            if section["key_locked"] == true {
+                child(
+                    &container,
+                    "p",
+                    "text-error",
+                    "密钥已锁定，请检查模型服务的密钥保护设置。",
+                );
+            } else if !ok {
                 child(&container, "p", "text-error", "请检查服务配置和密钥。");
             }
             if section["network_tested"] != true {

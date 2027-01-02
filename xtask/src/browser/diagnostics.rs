@@ -38,6 +38,18 @@ pub(super) fn check(page: &mut Page, isolated: bool) -> Result<()> {
     page.text(DETAILS, "SM_LLM_MODEL")?;
     page.text(DETAILS, "SM_DATA_DIR")?;
     page.text(DETAILS, "数据目录")?;
+    page.text(DETAILS, "保存密钥")?;
+    #[cfg(windows)]
+    page.text(DETAILS, "Windows 当前用户加密")?;
+    #[cfg(unix)]
+    page.text(
+        DETAILS,
+        if isolated {
+            "加密存储不可用"
+        } else {
+            "独立密钥文件加密"
+        },
+    )?;
     page.text(DETAILS, "检索与任务限制")?;
     if isolated {
         page.text(TOGGLE, "2 项未采用")?;

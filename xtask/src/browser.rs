@@ -156,10 +156,34 @@ fn isolated(exe: &Path, folder: &Path) -> Command {
     cmd
 }
 
-fn cli(app: &Path, dir: &Path, group: &str, args: &[&str]) -> Result<serde_json::Value> {
-    let out = isolated(app, dir)
+// Keep the synthetic encryption key out of the browser's environment.
+fn app_process(app: &Path, dir: &Path) -> Command {
+    let mut cmd = isolated(app, dir);
+    cmd.env("SM_DATA_DIR", dir.join("data"));
+    #[cfg(unix)]
+    if dir.join("model.key").is_file() {
+        cmd.env("SM_MODEL_KEY_FILE", dir.join("model.key"));
+    }
+    cmd
+}
+
+#[cfg(unix)]
+fn create_test_key(app: &Path, dir: &Path) -> Result<()> {
+    let out = app_process(app, dir)
         .current_dir(dir)
-        .env("SM_DATA_DIR", dir.join("data"))
+        .args(["llm", "create-key-file"])
+        .arg(dir.join("model.key"))
+        .stdin(Stdio::null())
+        .output()?;
+    if !out.status.success() || !out.stderr.is_empty() || !dir.join("model.key").is_file() {
+        return Err("Unable to prepare the isolated credential store".into());
+    }
+    Ok(())
+}
+
+fn cli(app: &Path, dir: &Path, group: &str, args: &[&str]) -> Result<serde_json::Value> {
+    let out = app_process(app, dir)
+        .current_dir(dir)
         .arg(group)
         .args(args)
         .stdin(Stdio::null())
@@ -207,17 +231,25 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
     )?;
     let chrome = executable(root, args, "--chrome", "CHROME_PATH", chrome_paths())?;
     let folder = tempfile::Builder::new().prefix("sm-browser-").tempdir()?;
+    #[cfg(unix)]
+    let canonical = folder.path().canonicalize()?;
+    #[cfg(unix)]
+    let dir = canonical.as_path();
+    #[cfg(not(unix))]
     let dir = folder.path();
     let downloads = dir.join("downloads");
     fs::create_dir(&downloads)?;
     if scenario == Some("access") {
         return auth::run(&app, &chrome, dir, &downloads);
     }
+    #[cfg(unix)]
+    if !diagnostics_only {
+        create_test_key(&app, dir)?;
+    }
     let model = fixture::Model::start()?;
-    let mut server = isolated(&app, dir);
+    let mut server = app_process(&app, dir);
     server
         .args(["web", "--port", "0", "--allow-shutdown"])
-        .env("SM_DATA_DIR", dir.join("data"))
         .env("SM_LLM_BASE_URL", model.url())
         .env("SM_LLM_PROVIDER", "demo")
         .env("SM_LLM_MODEL", "local")

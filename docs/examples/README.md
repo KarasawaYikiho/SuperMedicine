@@ -61,7 +61,22 @@ Ollama 原生接口使用本机回环地址，支持自定义端口和代理前�
 supermedicine llm models local-ollama --select MODEL --revision REVISION --confirm local-ollama
 ```
 
-远程服务使用 HTTPS。添加密钥时使用 `--key-stdin`，提问时需要明确授权 `--allow-remote`。可用 `--agents multi` 为一次请求开启多角色复核。若一次请求中断，用原问题和相同配置加 `--resume` 请求恢复。
+远程服务使用 HTTPS。添加密钥时用 `--key-stdin` 从标准输入读取一行，最多 4096 个可见 ASCII 字符，不含空格。清除旧密钥用 `--clear-api-key`。提问时需要明确授权 `--allow-remote`。可用 `--agents multi` 为一次请求开启多角色复核。若一次请求中断，用原问题和相同配置加 `--resume` 请求恢复。
+
+<a id="model-import"></a>
+## 保存环境中的模型配置
+
+默认启动只在本次进程中使用环境配置。如果要把一条服务配置保存到本机并选中，在未设置 `SM_CONFIG` 的新终端中指定完整的服务名称、模型和地址。以下示例使用无密钥的本机服务。
+
+```powershell
+$env:SM_LLM_PROVIDER = "local-demo"
+$env:SM_LLM_MODEL = "local-model"
+$env:SM_LLM_BASE_URL = "http://127.0.0.1:1234/v1"
+$env:SM_LLM_API_FORMAT = "openai"
+supermedicine init --import-llm-env
+```
+
+关闭该终端，在新终端执行 `supermedicine llm show local-demo` 核对。已有同名服务会保留。远程服务还需通过安全的环境配置提供 `SM_LLM_API_KEY`。Linux 和 macOS 先[设置密钥文件](../guides/INSTALL.md#model-keys)。
 
 ## 读取对话存档
 

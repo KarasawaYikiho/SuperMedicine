@@ -1,6 +1,6 @@
 # 安装、迁移和卸载
 
-SuperMedicine **Beta0.6.14**.
+SuperMedicine **Beta0.6.15**.
 
 [操作指南](WEB.md) · [First workspace](getting-started.md) · [排查启动问题](#troubleshooting)
 
@@ -48,12 +48,55 @@ Expand-Archive -LiteralPath $zip -DestinationPath .\SuperMedicineDownload
 
 在另一台设备打开终端显示的 HTTPS 地址，核对证书后[登录工作台](WEB.md#login)。无法连接时，检查地址、证书和防火墙。服务只绑定单个具体 IP。要轮换访问密钥，按 Ctrl+C 停止服务，替换文件后重新启动。
 
-## 备份与更新
+<a id="backup"></a>
+## 备份、换机与更新
 
-1. 运行 `.\SuperMedicine.exe init` 读取数据目录位置。此命令会初始化尚不存在的目录。`SM_DATA_DIR` 或 `--data-dir` 可指定其他位置，所有入口应使用同一路径。
-2. 退出桌面、终端和 Web 服务，复制整个数据目录。请同时保留外部配置、原始文件和旧项目备份。
-3. 核对并完整解压新版本。便携用户从新目录启动。已安装用户从新解压目录启动安装器，选择现有安装位置并确认更新。
-4. 查看工作区与文献数量，打开有记录的页面，检查模型和笔记。Windows 保存的密钥与当前用户绑定，换机或换账户后可能需要重填。
+关闭桌面、终端和 Web 服务。先确认现用数据目录。`--data-dir` 优先于 `SM_DATA_DIR`。首次核对旧目录时使用 `diagnose data`，它不会补建缺失的数据库。`init` 则会初始化目录。
+
+### 在原设备创建备份
+
+备份包含全部工作区和共享记录。请确认接收方有权查看全部内容。将路径换成实际值，先建好私有父目录 `D:\Backup`，备份使用一个新目录。检查两库的 `inspection` 均为 `checked`，并核对工作区、论文、笔记和问答数量。若数量为零，先与原设备记录比对。
+
+```powershell
+.\SuperMedicine.exe diagnose data --data-dir D:\Research\Current
+.\SuperMedicine.exe backup create D:\Backup\Review --data-dir D:\Research\Current --confirm
+```
+
+在另一处保存命令返回的 `manifest_sha256`。将备份目录中的 `library.sqlite3`、`research.sqlite3` 和 `manifest.json` 一起复制到新设备。备份包含论文原件、笔记、对话存档和已导入的工具快照。资料正文和脚本中自行填写的信息会原样保留，请妥善保管。
+
+### 在新设备核验和恢复
+
+使用原设备记录的摘要。目标目录须尚不存在，父目录须已存在。每条命令成功后再继续。
+
+```powershell
+$digest = Read-Host "原设备的 manifest_sha256"
+.\SuperMedicine.exe backup verify D:\Backup\Review --sha256 $digest
+.\SuperMedicine.exe backup restore D:\Backup\Review --data-dir D:\Research\Restored --sha256 $digest --confirm
+.\SuperMedicine.exe diagnose data --data-dir D:\Research\Restored
+```
+
+核对两库数量后，用 `.\SuperMedicine.exe --data-dir D:\Research\Restored web` 打开新目录，抽查原文、笔记和引用位置。确认后再调整启动参数或 `SM_DATA_DIR`。恢复不会切换当前目录。
+
+模型密钥需要重填，目录权限恢复为沙箱模式。另行核对外部配置、策略文件、工具源目录、解释器和依赖，再按需授权。
+
+单库超过 256 MiB、存在 SQLite 日志或目录仍在使用时，保留完整原目录和所有旁路文件。先确认程序正常退出，再检查。更新本机版本前也请备份。便携版从新的解压目录启动，已安装版本用新安装器选择现有安装位置并确认更新。
+
+<a id="model-keys"></a>
+## 保存模型密钥
+
+Windows 使用当前用户的 DPAPI。Linux 和 macOS 先在数据目录之外创建独立密钥文件。以下命令只在首次配置时创建文件。
+
+```sh
+mkdir -p "$HOME/.supermedicine-keys"
+chmod 700 "$HOME/.supermedicine-keys"
+supermedicine llm create-key-file "$HOME/.supermedicine-keys/model.key"
+export SM_MODEL_KEY_FILE="$HOME/.supermedicine-keys/model.key"
+supermedicine diagnose config
+```
+
+以后每次启动前，将 `SM_MODEL_KEY_FILE` 指向同一文件的绝对路径。该文件须由当前用户拥有，权限为 `0400` 或 `0600`，路径中不得使用符号链接。请与数据库分开保管。文件缺失或错误时，已保存的密钥会锁定。无密钥的本机模型和临时环境配置仍可使用。
+
+Linux 和 macOS 从旧版升级后，先备份，再运行 `supermedicine llm protect-legacy-keys` 加密可识别的旧明文密钥。用 `supermedicine llm list` 检查每个服务。若 `key_locked` 仍为 `true`，核对密钥文件，或在模型设置中重新填写密钥。
 
 <a id="native"></a>
 ## 从旧项目迁入
@@ -116,6 +159,6 @@ cargo run --locked -- web
 | 校验值不一致 | 重新下载同一版本的 ZIP 和校验值。 |
 | 桌面窗口无法打开 | 检查 WebView2，用 `supermedicine test` 检查本地服务，也可先使用 Web 入口。 |
 | 端口已占用 | 运行 `supermedicine web --port 0`，使用终端打印的地址。 |
-| 新版本工作区为空 | 对照两个入口的 `init` 输出，检查 `SM_DATA_DIR` 和启动参数。 |
+| 新版本工作区为空 | 检查 `SM_DATA_DIR` 和启动参数，用 `diagnose data --data-dir 目录` 核对原目录。 |
 | PDF 提示需要 OCR | 用「原版」查看扫描页。需要检索或问答时，在本机生成带文字层的副本并重新导入。 |
 | 安装器拒绝更新 | 检查选中的目录和安装记录。旧 Python 安装请保留原目录，另选空目录并按迁移步骤处理。 |

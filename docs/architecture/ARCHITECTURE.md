@@ -43,6 +43,10 @@ The Ollama model list loads on request. Initial setup uses the standard loopback
 
 Changing the display name of a workspace does not grant access to another instance. Recreating the same ID produces a new instance. The migration reader verifies originals, metadata and legacy journal snapshots before committing an imported workspace.
 
+Offline inspection and backup run before normal application startup. They check the database identities, schemas, integrity and counts on bounded memory copies. Export rebuilds the two images after removing saved model keys and resetting path permissions. Restore verifies a separately recorded manifest digest, writes to a private sibling directory and publishes it only at an unused destination. The application keeps its current data directory.
+
+Saved model credentials use the current Windows account or an independent Unix key file. Each protected value is bound to the provider, endpoint, protocol and revision. A locked credential blocks model requests. A profile intentionally created without a key can still use a local model. Environment profiles remain temporary until the user requests an explicit import.
+
 Saving a conversation creates a read-only record bound to the workspace instance. The first save creates the archive table. A single write transaction checks the count and byte limits and inserts the record. The native client and WebAssembly share the same public fields and Markdown exporter. Branches refer to earlier turn numbers. A saved record cannot resume a model session or enter retrieval.
 
 Bookmarks store a paper reference, page, byte range and digest. Rebuilding page rows preserves these references. The reader verifies the text again before showing an excerpt. Deleting the paper removes its bookmarks. A cancelled Web import can stop during parsing or before the transaction claims the write. Once claimed, the original and its index commit together.

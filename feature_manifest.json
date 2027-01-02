@@ -901,14 +901,15 @@
     {
       "feature_id": "config_env:SM_* environment variables",
       "category": "config_env",
-      "entrypoint": "SM_LLM_PROVIDER | SM_LLM_MODEL | SM_LLM_BASE_URL | SM_LLM_API_KEY | SM_LLM_API_FORMAT",
-      "expected_result": "Resolves supported provider environment settings in memory.",
+      "entrypoint": "SM_LLM_PROVIDER | SM_LLM_MODEL | SM_LLM_BASE_URL | SM_LLM_API_KEY | SM_LLM_API_FORMAT | supermedicine init --import-llm-env",
+      "expected_result": "Resolve recognized provider settings in memory. Save and select a complete environment profile only on explicit import, without changing project YAML.",
       "rust": {
         "status": "partial",
         "evidence": [
-          "settings"
+          "settings",
+          "credential_storage"
         ],
-        "gap": "Unrecognized SM_ keys do not override the configuration. Initialization does not write environment credentials to a project configuration."
+        "gap": "Unrecognized SM_ keys do not override the configuration."
       }
     },
     {
@@ -928,7 +929,7 @@
       "feature_id": "config_env:SM_LLM_API_KEY",
       "category": "config_env",
       "entrypoint": "SM_LLM_API_KEY | supermedicine llm add --key-stdin",
-      "expected_result": "Uses a process-only key for a complete environment route or an unchanged remote YAML route. A local YAML mapping requires its own explicit key binding. Only an explicit provider edit persists a key.",
+      "expected_result": "Resolve an environment key for a complete route or an unchanged remote YAML route. A local YAML mapping requires its own explicit key binding. Persist a key only after an explicit provider edit or environment import.",
       "rust": {
         "status": "replacement",
         "evidence": [
@@ -5084,6 +5085,80 @@
       }
     },
     {
+      "feature_id": "cli:diagnose data",
+      "category": "cli",
+      "entrypoint": "supermedicine diagnose data --data-dir SOURCE",
+      "expected_result": "Check both native databases offline, report counts and distinguish missing, live, oversized, damaged or incompatible stores without creating or upgrading them.",
+      "rust": {
+        "status": "implemented",
+        "evidence": [
+          "native_backup"
+        ]
+      }
+    },
+    {
+      "feature_id": "cli:backup create",
+      "category": "cli",
+      "entrypoint": "supermedicine backup create DEST --data-dir SOURCE --confirm",
+      "expected_result": "Export two verified images and a checksum manifest into a new private directory. Omit saved provider keys, remove path grants and reset folder permissions to sandbox mode.",
+      "rust": {
+        "status": "implemented",
+        "evidence": [
+          "native_backup"
+        ]
+      }
+    },
+    {
+      "feature_id": "cli:backup verify",
+      "category": "cli",
+      "entrypoint": "supermedicine backup verify SOURCE [--sha256 DIGEST]",
+      "expected_result": "Check the receipt, exact database pair, structure and removal of saved keys and directory permissions. Reject a mismatch against a separately recorded digest.",
+      "rust": {
+        "status": "implemented",
+        "evidence": [
+          "native_backup"
+        ]
+      }
+    },
+    {
+      "feature_id": "cli:backup restore",
+      "category": "cli",
+      "entrypoint": "supermedicine backup restore SOURCE --data-dir DEST --sha256 DIGEST --confirm",
+      "expected_result": "Restore the pinned backup into a new directory. Preserve the source, active data directory, original papers and saved evidence positions.",
+      "rust": {
+        "status": "implemented",
+        "evidence": [
+          "native_backup",
+          "credential_storage"
+        ]
+      }
+    },
+    {
+      "feature_id": "cli:init --import-llm-env",
+      "category": "cli",
+      "entrypoint": "supermedicine init --import-llm-env",
+      "expected_result": "Save and select a new complete environment profile. Reject duplicate names, mixed YAML settings, missing fields and persistence of an unprotected key.",
+      "rust": {
+        "status": "implemented",
+        "evidence": [
+          "credential_storage",
+          "config_sources"
+        ]
+      }
+    },
+    {
+      "feature_id": "config_env:SM_MODEL_KEY_FILE",
+      "category": "config_env",
+      "entrypoint": "Unix SM_MODEL_KEY_FILE | supermedicine llm create-key-file FILE | supermedicine llm protect-legacy-keys",
+      "expected_result": "Protect saved provider keys using an independent private key file on Unix. Migrate eligible plaintext entries only on request. Preserve locked credentials and allow keyless local profiles. Windows uses DPAPI.",
+      "rust": {
+        "status": "implemented",
+        "evidence": [
+          "credential_storage"
+        ]
+      }
+    },
+    {
       "feature_id": "llm:profile-repair",
       "category": "llm",
       "entrypoint": "Web / Desktop > 设置 > 模型服务 > 重新配置 | Terminal > edit",
@@ -5679,6 +5754,29 @@
           "xtask/src/browser/diagnostics.rs"
         ],
         "verify": "Compare the CLI, terminal and browser with environment overrides, rejected relaxations, a local proxy and a saved provider. Verify only recognized labels are shown."
+      },
+      "credential_storage": {
+        "files": [
+          "src/cli.rs",
+          "src/research/credentials.rs",
+          "src/research/credentials/key_file.rs",
+          "src/research/settings.rs",
+          "src/research/settings/legacy_keys.rs",
+          "shared/config_sources.rs",
+          "web-ui/src/projects.rs"
+        ],
+        "verify": "Open a synthetic environment profile before and after an explicit import. Compare the saved selection and locked state across processes, wrong private files, invalid inputs and a restored backup. No key value or path should appear in diagnostics."
+      },
+      "native_backup": {
+        "files": [
+          "src/cli/backup.rs",
+          "src/library/legacy/database/native.rs",
+          "src/library/legacy/database/native/backup.rs",
+          "src/library/legacy/database/native/backup/image.rs",
+          "src/library/legacy/database/native/backup/output.rs",
+          "src/library/legacy/database/native/backup/restore.rs"
+        ],
+        "verify": "Use a synthetic library with papers, a saved collection, a provider and path permissions. Compare file bytes and exported evidence after a verified restore. Refuse missing databases, live journals, wrong receipts, retained credentials, extra files, nested outputs and overwrites."
       },
       "legacy_database": {
         "files": [
